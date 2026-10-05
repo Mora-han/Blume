@@ -156,6 +156,14 @@ struct EditableFeedItem<Content: View>: View {
     }
 }
 
+/// 布局宽度基数：同一个数字被多处布局判据引用时，只留这一份出处。
+enum LayoutMetrics {
+    /// 内容区宽度上限，`contentWidth()` 的字面来源。
+    /// 播放页判断「单栏两侧留白是否过多」（要不要切两栏）时也用它算画面实际宽度——
+    /// 窗口够宽时画面是被这条上限卡住的，不减去它就会把留白算少、该切两栏时不切。
+    static let contentMaxWidth: CGFloat = 980
+}
+
 /// 内容区统一宽度：上限 980pt、可用宽度内占满（居中），窄屏顶到边。
 ///
 /// 这两行 frame 在 16 个页面里各写了一遍（`.frame(maxWidth: 980)` 紧跟
@@ -163,7 +171,7 @@ struct EditableFeedItem<Content: View>: View {
 /// 再占满，否则限宽会被 `.infinity` 覆盖、内容区永远只有 980 而不居中。
 extension View {
     func contentWidth(alignment: Alignment = .center) -> some View {
-        frame(maxWidth: 980)
+        frame(maxWidth: LayoutMetrics.contentMaxWidth)
             .frame(maxWidth: .infinity, alignment: alignment)
     }
 }

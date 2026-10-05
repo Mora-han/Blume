@@ -259,23 +259,50 @@ struct VideoDetailView: View {
 
     /// 播放页主体。
     ///
-    /// - iPad（规则宽度 + 屏幕够宽）：两栏 —— 左「画面 + 视频信息」、右「评论」，
-    ///   两块各自独立滚动，一屏同时能看到简介与评论。
-    /// - 其余（macOS / iPhone / 窄 iPad）：原来那一栏纵向排布，画面固定在顶部。
+    /// - 宽屏（iPad 规则宽度 + 屏幕够宽；macOS 拉宽到单栏留白过多时）：两栏 ——
+    ///   左「画面 + 视频信息」、右「评论」，两块各自独立滚动，画面铺满左栏不留白边。
+    /// - 其余（窄 iPad / iPhone / 窄 macOS 窗口）：原来那一栏纵向排布，画面固定在顶部。
+    ///
+    /// 用 `GeometryReader` 而不是先量后布局：宽度在首帧就已经拿到，
+    /// 不会先按单栏画一帧再跳成两栏。两端共用一个判据 `useWideLayout`。
     @ViewBuilder
     private func content(_ view: VideoDetailData.VideoView) -> some View {
-        #if os(iOS)
-        // 用 `GeometryReader` 而不是先量后布局：宽度在首帧就已经拿到，
-        // 不会先按单栏画一帧再跳成两栏。
         GeometryReader { proxy in
-            if horizontalSizeClass == .regular, proxy.size.width >= Self.twoColumnMinWidth {
-                wideContent(view, width: proxy.size.width)
+            if useWideLayout(size: proxy.size) {
+                wideContent(view, size: proxy.size)
             } else {
                 stackedContent(view)
             }
         }
+    }
+
+    /// 是否切两栏布局。
+    ///
+    /// - iOS：保持原有判据不变——横向规则宽度（排除 iPhone 与窄分屏）+ 内容区够宽
+    ///   （820pt 硬底线，见 `twoColumnMinWidth`）。
+    /// - macOS：「窗口拉宽到一定程度」的自适应判据。单栏下画面宽度 = min(整行宽,
+    ///   `contentWidth()` 的 980 上限, 可用高度下的 16:9 宽)：窗口一高，画面卡在
+    ///   宽度上限、两侧留白；窗口一宽，画面占满整行、下方信息区只挤在底部。
+    ///   两种情况都浪费宽度。当画面两侧的**留白合计超过 220pt**（单侧 110pt，
+    ///   视觉上已是明显的空带）就切两栏——画面右移到左栏铺满，评论吃掉右侧空白，
+    ///   正好消除留白。窄窗留白不足则维持单栏，行为与改造前完全一致。
+    private func useWideLayout(size: CGSize) -> Bool {
+        #if os(iOS)
+        return horizontalSizeClass == .regular && size.width >= Self.twoColumnMinWidth
         #else
-        stackedContent(view)
+        guard size.width >= Self.twoColumnMinWidth else { return false }
+        // 单栏非紧凑高度下的纵向预算：画面顶距 24 + 固定空隙 18 + 信息区最低 360。
+        // （紧凑高度走 isCompactHeight 分支、画面随内容滚动，不参与本判据。）
+        let stackedContentHeight = max(size.height - 24 - 18 - 360, 200)
+        // 画面受高度限制时的 16:9 宽度；不受限则取整行宽
+        let heightBoundWidth = stackedContentHeight * 16 / 9
+        // 宽度侧还有一道硬上限：单栏画面裹在 `.contentWidth()` 里，最宽只有 980pt。
+        // 窗口高到 16:9 宽超过 980 时卡住画面的是这道上限（± 两侧 24pt 内边距），
+        // 漏掉它就会把 1512pt 窗口的 532pt 空带算成「整行占满」而误留单栏。
+        let stackedWidth = min(size.width - 48,
+                               LayoutMetrics.contentMaxWidth,
+                               heightBoundWidth)
+        return (size.width - stackedWidth) > 220
         #endif
     }
 
@@ -391,24 +418,41 @@ struct VideoDetailView: View {
         }
     }
 
-    #if os(iOS)
-    /// iPad 宽屏两栏：左「画面 + 视频信息」，右「评论」，各自独立滚动。
-    private func wideContent(_ view: VideoDetailData.VideoView, width: CGFloat) -> some View {
+    /// 宽屏两栏：左「画面 + 视频信息」，右「评论」，各自独立滚动。
+    /// iPad 规则宽度与拉宽后的 macOS 窗口共用（判据见 `useWideLayout`）。
+    private func wideContent(_ view: VideoDetailData.VideoView, size: CGSize) -> some View {
+        let width = size.width
         // 评论栏宽度 = 分隔线位置：越宽分隔线越靠左、左栏画面越小。
         // 0.38/460 那版画面几乎占到 2/3 屏、和评论栏比例失衡；放宽到 0.44（上限 560）
         // 后 1408pt 横屏下画面 848pt、评论 560pt，两侧更接近、看起来更和谐。
         let commentWidth = min(max(width * 0.44, 340), 560)
+        #if os(iOS)
+        let playerTopPadding: CGFloat = 16
+        let playerHorizontalPadding: CGFloat = 0
+        #else
+        // macOS 保持与单栏一致的画面内缩（左右 24、顶 24），不贴窗口边。
+        let playerTopPadding: CGFloat = 24
+        let playerHorizontalPadding: CGFloat = 24
+        #endif
         return HStack(alignment: .top, spacing: 0) {
-            // 左栏：画面固定在顶部（通栏、无内缩，尽可能大），下面的视频信息自己滚动
+            // 左栏：画面固定在顶部（同宽内缩尽可能大），下面的视频信息自己滚动
             VStack(spacing: 0) {
                 playerSection
+                    #if os(iOS)
                     // 高度只由宽度推导（16:9），**不接受竖向压缩**：横屏两栏下左栏非常宽
                     // （1408pt 屏减去 460pt 评论栏 = 947pt），竖向预算不够时 `.fit` 会把
                     // 画面缩小并按 VStack 默认对齐**居中**——实测用户横屏截图里画面只剩
                     // 721×406、左右各 112pt 白边。fixedSize 之后压缩只由下面的滚动区
                     // 承担（它本来就可压缩），画面永远铺满左栏、紧贴评论分隔线。
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 16)
+                    #else
+                    // macOS 窗口可任意拉矮：画面高度封顶（窗口高 - 300），给下方信息
+                    // 滚动区保底 284pt。超宽矮窗下画面只缩一次、缩到高度上限就停
+                    // （不再按 VStack 居中漂移），评论栏吃掉右侧留白，整页不溢出窗口底。
+                    .frame(maxHeight: max(size.height - 300, 120))
+                    #endif
+                    .padding(.top, playerTopPadding)
+                    .padding(.horizontal, playerHorizontalPadding)
 
                 Color.clear
                     .frame(height: 16)
@@ -455,7 +499,6 @@ struct VideoDetailView: View {
             }
         }
     }
-    #endif
 
     // MARK: - 分P选集
 
