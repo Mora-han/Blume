@@ -12,8 +12,11 @@
         0 尺寸 → 整块不显示。所以这里用经典的「固定 rect + autoresizingMask」（translates=YES），
         图案视图铺满整屏 + scaleAspectFit，版面完全由素材决定。
 
-     「按屏幕比例留白」因此烘在素材里：画布 1149×1305，图案只占画布宽度的 68%，其余透明。
-     任何屏幕比例下铺满整屏等比缩放后，图案都居中且占屏宽 68%。应用内遮罩
+     「按屏幕比例留白」因此烘在素材里：画布 1149×2253（宽高比 0.51），图案占画布宽的 67.4%、
+     画布高的 57.8%，其余透明。铺满整屏等比缩放后：手机屏（宽高比 < 0.51，实测 0.46）按宽度
+     贴满 → 图案占屏宽 67.4%；iPad 屏更宽（≥ 0.51，11" 实测 0.69）改成按高度贴满 → 图案自动
+     缩到屏宽约 50%、屏高约 58%。两种比例下图案都居中：手机上被动不到，iPad 上不会顶满。
+     应用内遮罩
      （Sources/BilibiliClientiOS/App/LaunchOverlay.swift）用同一条规则画同一张图，
      于是两层交接看不到任何变化。
 
@@ -51,7 +54,7 @@
         </scene>
     </scenes>
     <resources>
-        <image name="splash-art.png" width="1149" height="1305"/>
+        <image name="splash-art.png" width="1149" height="2253"/>
         <namedColor name="LaunchBackground">
             <color red="1" green="1" blue="1" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
         </namedColor>
