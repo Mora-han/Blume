@@ -45,8 +45,15 @@ targets:
         type: folder
       - path: assets/Bilibiliclient.icon
         buildPhase: resources
-      # 开屏资源（LaunchBackground 命名色 + 开屏图案 SplashPoster1~5）：底色由 Info.plist 的
-      # UILaunchScreen 按资源名引用，图案由应用内遮罩按资源名取，都必须编进 Assets.car。
+      # 系统启动屏：storyboard 源文件在 iOSResources/ 下，Xcode 编译成 .app 根目录的
+      # LaunchScreen.storyboardc（脚本那条路径用 ibtool 手工做同样的事，见 build_ios_app.sh）。
+      - path: iOSResources/LaunchScreen.storyboard
+        buildPhase: resources
+      # 开屏图案：必须是包里的散图（storyboard 只能按文件名取启动屏图案，从 Assets.car 按名字
+      # 引用取不到，实测两种写法都是空白），拷进 .app 根目录，应用内遮罩读同一份。
+      - path: iOSResources/splash-art.png
+        buildPhase: resources
+      # 开屏底色：命名色 LaunchBackground（白/黑两种外观）。storyboard 按名字引用，必须编进 Assets.car。
       # 生成工程后需重跑：`xcodegen generate`（另见 scripts/gen_xcode_project.sh）。
       - path: assets/LaunchScreen.xcassets
         buildPhase: resources

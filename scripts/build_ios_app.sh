@@ -19,10 +19,21 @@ APP_NAME="BilibiliClient"
 PRODUCT="BilibiliClientiOS"          # Package.swift 里的 iOS executableTarget
 ICON_NAME="Bilibiliclient"
 ICON_SOURCE="assets/Bilibiliclient.icon"
-# 启动屏资源（命名色 LaunchBackground + 开屏图案 SplashPoster1~5）：Info.plist 的
-# UILaunchScreen 只能按资源名引用，所以必须编进 Assets.car，做法是与图标同一趟 actool。
+# 启动屏底色（命名色 LaunchBackground，白/黑两种外观）：storyboard 按名字引用，必须编进
+# Assets.car，做法是与图标同一趟 actool。
 ASSET_CATALOG="assets/LaunchScreen.xcassets"
 ACTOOL="${ACTOOL:-/Applications/Xcode-beta.app/Contents/Developer/usr/bin/actool}"
+# 系统启动屏本体（storyboard 源文件）。iOS 只认编译产物，必须用 ibtool 编出来再放进包：
+# 放在包根目录与 Base.lproj/ 都能被认到（两个位置都实测过），这里跟 Xcode 自己编译 storyboard
+# 的产物布局保持一致，放包根。
+STORYBOARD_SOURCE="iOSResources/LaunchScreen.storyboard"
+STORYBOARD_NAME="LaunchScreen"
+IBTOOL="${IBTOOL:-/Applications/Xcode-beta.app/Contents/Developer/usr/bin/ibtool}"
+# 开屏图案。实测这个渲染器取得到**包里的散图**，取不到 Assets.car 里按名字引用的图案
+# （image="SplashArt" 与 <imageReference> 两种写法都试过，启动屏那几帧一片空白且不报错），
+# 所以它作为散图拷进 .app 根目录、storyboard 用 image="splash-art.png" 引用；应用内遮罩
+# 也读同一份文件，不做两份图。
+SPLASH_ART="iOSResources/splash-art.png"
 VERSION="$(cat version.txt)"
 BUILD="${BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
 
@@ -90,7 +101,7 @@ mkdir -p "$APP_DIR"
 cp "$BIN_PATH" "$APP_DIR/$APP_NAME"
 
 # ---- 图标 + 启动屏资源：图标沿用 macOS 的 Icon Composer 资源，actool 直接出 iOS 尺寸与
-# ---- CFBundleIcons；启动屏的命名色与 logo 在同一趟里编进同一个 Assets.car ----
+# ---- CFBundleIcons；启动屏的命名色与图案在同一趟里编进同一个 Assets.car ----
 ICON_BUILD_DIR="$(mktemp -d)"
 "$ACTOOL" --compile "$ICON_BUILD_DIR" \
   --platform "$SDK_NAME" \
@@ -109,6 +120,16 @@ done
 
 # actool 产出的 CFBundleIcons / CFBundleIcons~ipad 直接并进 Info.plist
 ICON_PLIST="$ICON_BUILD_DIR/partial.plist"
+
+# ---- 系统启动屏：ibtool 编译 storyboard ----
+# 编译产物放包根（.storyboardc），与 Xcode 编译同一份源文件的落点一致：
+# 源文件在 iOSResources/ 下，与 Xcode 工程共用（project.yml 里作为资源引用，Xcode 自己会编）。
+rm -rf "$APP_DIR/$STORYBOARD_NAME.storyboardc"
+"$IBTOOL" --compile "$APP_DIR/$STORYBOARD_NAME.storyboardc" "$STORYBOARD_SOURCE" >/dev/null
+test -d "$APP_DIR/$STORYBOARD_NAME.storyboardc"
+# 图案作为散图放 .app 根目录：storyboard 里那句 image="splash-art.png" 是按文件名找的。
+cp "$SPLASH_ART" "$APP_DIR/"
+
 # 与 Xcode 工程（project.yml 的 PRODUCT_BUNDLE_IDENTIFIER）保持一致，
 # 否则侧载装的版本和 Xcode 真机调试的版本会被当成两个不同的 App。
 BUNDLE_ID="${BUNDLE_ID:-com.mora.BilibiliClient}"
@@ -136,15 +157,13 @@ plist = {
     # 1=iPhone、2=iPad（MeloX 同款 1,2）
     "UIDeviceFamily": [1, 2],
     # 启动屏：这个键必须存在，否则会跑在兼容模式（iPhone 应用放大模式）下。
-    # 这里只给底色、不给图：系统启动屏是编译期定死的静态图，而开屏图案现在可以在
-    # 「设置 → 开屏遮罩」里指定某一张或全随机，静态图没法跟着变（硬放一张的话，随机
-    # 模式下会在启动屏与应用内遮罩交接的那一瞬间看到换图）。图案交给应用内遮罩
-    # （Sources/BilibiliClientiOS/App/LaunchOverlay.swift），底色两层共用
-    # assets/LaunchScreen.xcassets 里的命名色 LaunchBackground —— 白/黑两种外观，
-    # 与首屏的系统背景色一致，于是「系统启动屏 → 应用内遮罩 → 首屏」三层同一个底色。
-    "UILaunchScreen": {
-        "UIColorName": "LaunchBackground",
-    },
+    # 走 storyboard（iOSResources/LaunchScreen.storyboard，由脚本用 ibtool 编成包根的
+    # LaunchScreen.storyboardc）而不是 UILaunchScreen 字典：UILaunchScreen 只能表达
+    # 「底色 + 一张按原尺寸居中、不拉伸的图」，图案没法跟着屏幕比例缩放；storyboard 里
+    # 放一个铺满整屏、等比缩放的 imageView 就能做到（留白烘在素材画布里，见
+    # assets/LaunchScreen.README.md）。storyboard 只描述静态版面：图案、底色、占位比例
+    # 都与应用内遮罩（LaunchOverlay.swift）逐项对齐，两层交接看不到变化，图案从第一帧就在。
+    "UILaunchStoryboardName": "LaunchScreen",
     "UISupportedInterfaceOrientations": [
         "UIInterfaceOrientationPortrait",
         "UIInterfaceOrientationLandscapeLeft",

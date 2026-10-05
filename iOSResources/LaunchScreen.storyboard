@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- iOS 系统启动屏（UILaunchStoryboardName = LaunchScreen，见 Xcode/Info.plist 与
+     scripts/build_ios_app.sh）。
+
+     只描述「底色 + 一张图案」。两条实测出来的规矩（iOS 26 模拟器，逐帧核过像素）：
+
+     1) 图案必须是**包里的散图**（iOSResources/splash-art.png，拷在 .app 根目录），
+        用 image="splash-art.png" 引用。从 Assets.car 按名字取图案在这里取不到——不管写成
+        image="SplashArt" 属性还是 <imageReference> 子元素，启动屏那几帧都是空白，且不报错。
+        （命名色例外：bg 用 Assets.car 里的 LaunchBackground 能正常解析，深色也生效。）
+     2) 不能用 Auto Layout 约束：启动屏渲染器不给带约束的子视图做布局，带约束的视图会被解成
+        0 尺寸 → 整块不显示。所以这里用经典的「固定 rect + autoresizingMask」（translates=YES），
+        图案视图铺满整屏 + scaleAspectFit，版面完全由素材决定。
+
+     「按屏幕比例留白」因此烘在素材里：画布 1149×1305，图案只占画布宽度的 68%，其余透明。
+     任何屏幕比例下铺满整屏等比缩放后，图案都居中且占屏宽 68%。应用内遮罩
+     （Sources/BilibiliClientiOS/App/LaunchOverlay.swift）用同一条规则画同一张图，
+     于是两层交接看不到任何变化。
+
+     storyboard 是编译期产物：读不到设置、也不会动；任何动态都归应用内遮罩。 -->
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" launchScreen="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="Launch-vc">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Named colors" minToolsVersion="9.0"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <!--开屏-->
+        <scene sceneID="Launch-scene">
+            <objects>
+                <viewController id="Launch-vc" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="Launch-view">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFit" image="splash-art.png" translatesAutoresizingMaskIntoConstraints="YES" id="Launch-art">
+                                <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                                <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                            </imageView>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="Launch-safe"/>
+                        <color key="backgroundColor" name="LaunchBackground"/>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="Launch-first-responder" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="53" y="375"/>
+        </scene>
+    </scenes>
+    <resources>
+        <image name="splash-art.png" width="1149" height="1305"/>
+        <namedColor name="LaunchBackground">
+            <color red="1" green="1" blue="1" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+        </namedColor>
+    </resources>
+</document>
