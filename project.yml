@@ -45,8 +45,8 @@ targets:
         type: folder
       - path: assets/Bilibiliclient.icon
         buildPhase: resources
-      # 启动屏资源（LaunchBackground 命名色 + LaunchLogo 居中图）：Info.plist 的
-      # UILaunchScreen 只能按资源名引用，必须作为资源编进 Assets.car。
+      # 开屏资源（LaunchBackground 命名色 + 开屏图案 SplashPoster1~5）：底色由 Info.plist 的
+      # UILaunchScreen 按资源名引用，图案由应用内遮罩按资源名取，都必须编进 Assets.car。
       # 生成工程后需重跑：`xcodegen generate`（另见 scripts/gen_xcode_project.sh）。
       - path: assets/LaunchScreen.xcassets
         buildPhase: resources

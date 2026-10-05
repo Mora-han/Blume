@@ -19,7 +19,7 @@ APP_NAME="BilibiliClient"
 PRODUCT="BilibiliClientiOS"          # Package.swift 里的 iOS executableTarget
 ICON_NAME="Bilibiliclient"
 ICON_SOURCE="assets/Bilibiliclient.icon"
-# 启动屏资源（命名色 LaunchBackground + 居中 logo LaunchLogo）：Info.plist 的
+# 启动屏资源（命名色 LaunchBackground + 开屏图案 SplashPoster1~5）：Info.plist 的
 # UILaunchScreen 只能按资源名引用，所以必须编进 Assets.car，做法是与图标同一趟 actool。
 ASSET_CATALOG="assets/LaunchScreen.xcassets"
 ACTOOL="${ACTOOL:-/Applications/Xcode-beta.app/Contents/Developer/usr/bin/actool}"
@@ -136,19 +136,14 @@ plist = {
     # 1=iPhone、2=iPad（MeloX 同款 1,2）
     "UIDeviceFamily": [1, 2],
     # 启动屏：这个键必须存在，否则会跑在兼容模式（iPhone 应用放大模式）下。
-    # 底色与居中 logo 都取自 assets/LaunchScreen.xcassets（本脚本随图标一起用 actool 编入
-    # Assets.car）。命名色写成白/黑两种外观，与首屏的系统背景色一致 —— 这样
-    # 「系统启动屏 → 应用内遮罩 → 首屏」三层交接是同一个底色，看不到闪烁。
-    # 不给 UIImageRespectsSafeAreaInsets：默认 true（图居中、避开安全区）正是我们要的；
-    # 想改成整幅铺满的底图才需要设 false，那要求图片按机型出，不建议。
+    # 这里只给底色、不给图：系统启动屏是编译期定死的静态图，而开屏图案现在可以在
+    # 「设置 → 开屏遮罩」里指定某一张或全随机，静态图没法跟着变（硬放一张的话，随机
+    # 模式下会在启动屏与应用内遮罩交接的那一瞬间看到换图）。图案交给应用内遮罩
+    # （Sources/BilibiliClientiOS/App/LaunchOverlay.swift），底色两层共用
+    # assets/LaunchScreen.xcassets 里的命名色 LaunchBackground —— 白/黑两种外观，
+    # 与首屏的系统背景色一致，于是「系统启动屏 → 应用内遮罩 → 首屏」三层同一个底色。
     "UILaunchScreen": {
-        # 底色与居中 logo 都取自 assets/LaunchScreen.xcassets（本脚本随图标一起用 actool 编入
-        # Assets.car）。命名色写成白/黑两种外观，与首屏的系统背景色一致 —— 这样
-        # 「系统启动屏 → 应用内遮罩 → 首屏」三层交接是同一个底色，看不到闪烁。
-        # 不给 UIImageRespectsSafeAreaInsets：默认 true（图居中，避开安全区）正是我们要的；
-        # 想改成整幅铺满的底图才需要设 false，那要求图片按机型出，不建议。
         "UIColorName": "LaunchBackground",
-        "UIImageName": "LaunchLogo",
     },
     "UISupportedInterfaceOrientations": [
         "UIInterfaceOrientationPortrait",

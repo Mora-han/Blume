@@ -38,6 +38,44 @@
 			<key>Type</key>
 			<string>PSGroupSpecifier</string>
 			<key>FooterText</key>
+			<string>「随机播放」每次冷启动随机换一张（启动后不再变）；改动在下次冷启动生效。</string>
+			<key>Title</key>
+			<string>开屏</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSMultiValueSpecifier</string>
+			<key>DefaultValue</key>
+			<string>random</string>
+			<key>Key</key>
+			<string>splashImage</string>
+			<key>Title</key>
+			<string>开屏图案</string>
+			<key>Titles</key>
+			<array>
+				<string>随机播放</string>
+				<string>关闭</string>
+				<string>2233 款式一</string>
+				<string>2233 款式二</string>
+				<string>2233 款式三</string>
+				<string>2233 款式四</string>
+				<string>Slogan</string>
+			</array>
+			<key>Values</key>
+			<array>
+				<string>random</string>
+				<string>off</string>
+				<string>poster1</string>
+				<string>poster2</string>
+				<string>poster3</string>
+				<string>poster4</string>
+				<string>poster5</string>
+			</array>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>FooterText</key>
 			<string>“两列列表”在 iPhone 竖屏下会被自动降级为单列。</string>
 			<key>Title</key>
 			<string>视频显示</string>
