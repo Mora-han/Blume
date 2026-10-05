@@ -31,10 +31,13 @@ struct VideoDetailView: View {
     @State private var playerArea = PlayerAreaFrameBox()
     /// 当前选中的分P cid（nil = 播放详情默认分P，即第一个分P）
     @State private var selectedPageCid: Int?
-    /// 当前落在哪一档版式（单栏 / 两栏）。判据本身由尺寸算出，这个状态只用来记档位，
-    /// 好在阈值附近留出回差（见 `shouldUseWideLayout`）：没有它，拖动窗口停在临界点上时
-    /// 一两个点的抖动就会反复触发整棵子树的交叉淡化，比硬切还难看。
+    /// 当前落在哪一档版式（单栏 / 两栏）。判据本身由尺寸算出，这个状态只用来记档位：
+    /// 好留出回差（见 `shouldUseWideLayout`），也是换档动画的事务来源——
+    /// 版式只有在 `withAnimation` 里被它改掉，才能真的插值着过去。
     @State private var isWideLayout = false
+    /// 尺寸是否已经量过第一轮。第一轮只定档、不带画（否则开着宽窗口进播放页会先
+    /// 按单栏画一帧再跳成两栏）。
+    @State private var hasMeasuredLayout = false
     @AppStorage("danmakuEnabled") private var danmakuEnabled = true
     @AppStorage("danmakuSpeed") private var danmakuSpeed = DanmakuSpeed.normal.rawValue
     @AppStorage("danmakuOpacity") private var danmakuOpacity = DanmakuSettings.default.opacity
@@ -274,34 +277,45 @@ struct VideoDetailView: View {
     /// 播放页主体。
     ///
     /// - 宽屏（iPad 规则宽度 + 屏幕够宽；macOS 拉宽到单栏留白过多时）：两栏 ——
-    ///   左「画面 + 视频信息」、右「评论」，两块各自独立滚动，画面铺满左栏不留白边。
+    ///   左「画面 + 视频信息」、右「评论」。
     /// - 其余（窄 iPad / iPhone / 窄 macOS 窗口）：原来那一栏纵向排布，画面固定在顶部。
     ///
-    /// 用 `GeometryReader` 而不是先量后布局：宽度在首帧就已经拿到，
-    /// 不会先按单栏画一帧再跳成两栏。两端共用一个判据 `shouldUseWideLayout`。
-    ///
-    /// 换档时给一次交叉淡化（`Motion.layoutSwitch`）——单栏与两栏是两棵结构完全不同的
-    /// 子树（评论从「视频下方」搬到「右侧一列」），中间没有可插值的量，SwiftUI 只能整棵
-    /// 换。淡入淡出至少让旧版式退场、新版式进场连成一拍，而不是硬切一下；
-    /// 顺带把「换档时画面视图被重建」那一下黑闪盖掉。
+    /// 用 `GeometryReader` 而不是先量后布局：宽度在首帧就已经拿到。
+    /// 判据（`shouldUseWideLayout`）只负责在尺寸跨过阈值时把 `isWideLayout` 翻一格，
+    /// **翻的这一下必须包在 `withAnimation` 里**——版式是靠状态驱动的：
+    /// 右栏宽度、左栏收到的宽度、评论列表挂在哪一列，全都由这一个 Bool 决定，
+    /// 把它放进显式动画事务，SwiftUI 才会逐帧插值着挪过去（见 `adaptiveContent`）。
+    /// 反过来，靠 `.animation(_:value:)` 挂在一个由尺寸算出来的值上只能做到
+    /// 「整棵子树换掉 + 交叉淡化」，画面会瞬间跳位——那正是之前"很突兀"的原因。
     @ViewBuilder
     private func content(_ view: VideoDetailData.VideoView) -> some View {
         GeometryReader { proxy in
-            let wide = shouldUseWideLayout(size: proxy.size, currentlyWide: isWideLayout)
+            // 还没量过第一轮时直接用尺寸算出的档位渲染：宽窗口首帧就是两栏，不闪单栏
+            let target = shouldUseWideLayout(size: proxy.size, currentlyWide: isWideLayout)
+            let wide = hasMeasuredLayout ? isWideLayout : target
             Group {
-                if wide {
-                    wideContent(view, size: proxy.size)
-                        .transition(.opacity)
+                if isCompactHeight, !wide {
+                    // iPhone 横屏：可用高度不够，画面随内容滚动，不参与两栏
+                    compactContent(view)
                 } else {
-                    stackedContent(view)
-                        .transition(.opacity)
+                    adaptiveContent(view, size: proxy.size, wide: wide)
                 }
             }
-            // 动画只挂在「换不换档」这一个值上：窗口拖动过程中尺寸是逐帧来的，
-            // 给它加动画等于让版式追着弹簧走，会比鼠标慢半拍。
-            .animation(reduceMotion ? nil : Motion.layoutSwitch, value: wide)
-            .onChange(of: wide) { _, newValue in isWideLayout = newValue }
+            .onChange(of: target, initial: true) { _, newValue in
+                if !hasMeasuredLayout {
+                    // 首次定档：不动画（此时渲染用的就是 target，改了也不会跳）
+                    hasMeasuredLayout = true
+                    isWideLayout = newValue
+                } else if newValue != isWideLayout {
+                    withAnimation(layoutAnimation) { isWideLayout = newValue }
+                }
+            }
         }
+    }
+
+    /// 换档动画：减弱动态效果时压到 0.18s 直淡（版式仍然要换，但不做大幅位移）。
+    private var layoutAnimation: Animation {
+        reduceMotion ? .easeInOut(duration: 0.18) : Motion.layoutSwitch
     }
 
     /// 是否切两栏布局。判据是纯函数（尺寸 → 档位），但**带上当前档位**做回差：
@@ -345,80 +359,120 @@ struct VideoDetailView: View {
         return size.width - stackedWidth
     }
 
-    /// 单栏：macOS 与 iPhone / 窄 iPad 共用。画面固定在页面顶部，下方内容整体滚动。
+    /// iPhone 横屏（垂直方向紧凑）：可用高度只有 ~330pt，把画面钉在顶部会占掉 16:9
+    /// 所需的一大半，剩下的信息区被压到放不下。此时改成画面占满整幅宽度、随内容一起
+    /// 滚动 —— 看画面时它就在最上方，往下读评论时它自然滚走。
+    private func compactContent(_ view: VideoDetailData.VideoView) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                playerSection
+                videoInfoSection(view)
+
+                Divider()
+
+                commentHeader
+                commentSection(view)
+
+                Spacer(minLength: 40)
+            }
+            .contentWidth(alignment: .leading)
+            .padding(.bottom, 24)
+        }
+    }
+
+    /// 画面块：单栏与两栏共用**同一份**修饰链。
     ///
-    /// 例外是 iPhone 横屏（垂直方向紧凑）：可用高度只有 ~330pt，把画面钉在顶部会
-    /// 占掉 16:9 所需的一大半，剩下的信息区被压到放不下。此时改成画面占满整幅宽度、
-    /// 随内容一起滚动 —— 看画面时它就在最上方，往下读评论时它自然滚走。
-    private func stackedContent(_ view: VideoDetailData.VideoView) -> some View {
-        // 紧凑宽度下 24pt 的左右留白对 390pt 的屏来说太多，画面会明显窄一圈
-        let horizontalPadding: CGFloat = horizontalSizeClass == .compact ? 16 : 24
-        // 画面单独一组内缩，与下方信息区脱钩：iOS 通栏（顶到内容区左右边缘），
-        // 画面拿到该宽度下能有的最大尺寸；macOS 仍保留左右留白，避免贴到窗口边。
+    /// 这是换档能滑过去的前提——两栏不再是另一棵子树，画面始终挂在 `adaptiveContent`
+    /// 左列的同一层，换档只改上级给它的宽度，于是它逐帧插值到新尺寸；
+    /// 也不会像以前那样在换档瞬间重建 `AVPlayerView`（黑闪 + 弹幕层重挂）。
+    private var playerBlock: some View {
+        // 紧凑宽度下 24pt 的左右留白对 390pt 的屏来说太多，画面会明显窄一圈；
+        // iOS 画面通栏（顶到内容区左右边缘）、macOS 保留左右留白避免贴窗口边。
         #if os(iOS)
-        let playerHorizontalPadding: CGFloat = 0
-        let playerTopPadding: CGFloat = 16
+        let horizontalPadding: CGFloat = 0
+        let topPadding: CGFloat = 16
         #else
-        let playerHorizontalPadding: CGFloat = horizontalPadding
-        let playerTopPadding: CGFloat = 24
+        let horizontalPadding: CGFloat = 24
+        let topPadding: CGFloat = 24
         #endif
-        return Group {
-            if isCompactHeight {
+        return playerSection
+            .contentWidth()
+            .padding(.horizontal, horizontalPadding)
+            .padding(.top, topPadding)
+            #if os(iOS)
+            // 高度只由宽度推导（16:9），不接受竖向压缩：否则竖向预算不足时 `.fit`
+            // 会把画面缩小、按 VStack 默认对齐居中，左右各留一条白边。
+            .fixedSize(horizontal: false, vertical: true)
+            #endif
+    }
+
+    /// 评论栏宽度 = 分隔线位置：越宽分隔线越靠左、左栏画面越小。
+    /// 0.38/460 那版画面几乎占到 2/3 屏、和评论栏比例失衡；放宽到 0.44（上限 560）
+    /// 后 1408pt 横屏下画面 848pt、评论 560pt，两侧更接近、看起来更和谐。
+    private static func commentColumnWidth(for width: CGFloat) -> CGFloat {
+        min(max(width * 0.44, 340), 560)
+    }
+
+    /// 非紧凑高度下的版式：单栏与两栏是**同一棵视图树**，档位只决定右栏宽度。
+    ///
+    /// - `wide == false`：右栏宽度 0（内容不渲染），评论挂在左栏信息区下面，即原来的单栏。
+    /// - `wide == true`：右栏宽度 = `commentColumnWidth`，左栏被挤窄、评论移到右侧一列。
+    ///
+    /// 之所以合成一棵树：单栏与两栏原本是两棵结构完全不同的子树，换档只能整棵替换，
+    /// 画面会瞬间从 707pt 跳到 472pt（同一窗口高度下）、评论从下方消失再从右侧冒出来，
+    /// 怎么看都是硬切——淡入淡出只能把这道接缝糊一下，糊不掉那段位移。
+    /// 现在右栏宽度是个普通可动画量（0 ↔ 560），在 `withAnimation` 事务里改档位，
+    /// 画面与信息区就真的会滑过去/缩过去。只有评论列表本身换了父级（下方 ↔ 右侧），
+    /// 那部分靠淡入淡出——它周围本来就是留白，看不出接缝。
+    private func adaptiveContent(_ view: VideoDetailData.VideoView,
+                                 size: CGSize,
+                                 wide: Bool) -> some View {
+        let commentWidth = wide ? Self.commentColumnWidth(for: size.width) : 0
+        // 信息区左右内缩：单栏沿用 24（与画面同宽对齐）；两栏沿用原来的 20。
+        let infoPadding: CGFloat = wide ? 20 : (horizontalSizeClass == .compact ? 16 : 24)
+        return HStack(alignment: .top, spacing: 0) {
+            // 左栏：画面固定在顶部，下面的视频信息自己滚动
+            VStack(spacing: 0) {
+                playerBlock
+
+                // 固定空隙：不属于滚动内容，滚动时始终保留在视频与内容之间
+                Color.clear
+                    .frame(height: 18)
+
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        playerSection
                         videoInfoSection(view)
 
-                        Divider()
-
-                        commentHeader
-                        commentSection(view)
-
-                        Spacer(minLength: 40)
-                    }
-                    .contentWidth(alignment: .leading)
-                    .padding(.bottom, 24)
-                }
-            } else {
-                VStack(spacing: 0) {
-                    // 视频固定在页面顶部：滚动时保持原位完整可见，下方内容独立滑动
-                    #if os(iOS)
-                    playerSection
-                        .contentWidth()
-                        .padding(.horizontal, playerHorizontalPadding)
-                        .padding(.top, playerTopPadding)
-                        // 同 wideContent：高度只由宽度推导，竖向预算不足时也不缩不小图居中
-                        // （矮窗口/分屏多任务下会走到这里）。macOS 窗口可任意拉矮，
-                        // 保持旧行为让画面随窗口收缩，避免内容溢出窗口底。
-                        .fixedSize(horizontal: false, vertical: true)
-                    #else
-                    playerSection
-                        .contentWidth()
-                        .padding(.horizontal, playerHorizontalPadding)
-                        .padding(.top, playerTopPadding)
-                    #endif
-
-                    // 固定空隙：不属于滚动内容，滚动时始终保留在视频与内容之间
-                    Color.clear
-                        .frame(height: 18)
-
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 18) {
-                            videoInfoSection(view)
-
+                        if !wide {
                             Divider()
 
                             commentHeader
                             commentSection(view)
-
-                            Spacer(minLength: 40)
                         }
-                        .contentWidth()
-                        .padding(.horizontal, horizontalPadding)
-                        .padding(.bottom, 24)
+
+                        Spacer(minLength: 40)
                     }
+                    .contentWidth(alignment: wide ? .leading : .center)
+                    .padding(.horizontal, infoPadding)
+                    .padding(.bottom, 24)
                 }
             }
+            .frame(maxWidth: .infinity)
+
+            // 分隔线：单栏时只有 1pt 宽、透明。让它一直占着位置，免得动画中途才插进来
+            Divider()
+                .opacity(wide ? 1 : 0)
+
+            // 右栏：宽度是动画量。单栏时放透明占位，免得多出一份 0 宽的排版
+            VStack(spacing: 0) {
+                if wide {
+                    commentColumn(view)
+                } else {
+                    Color.clear
+                }
+            }
+            .frame(width: commentWidth)
+            .clipped()
         }
     }
 
@@ -454,64 +508,6 @@ struct VideoDetailView: View {
                 }
             }
             .padding(.top, 14)
-        }
-    }
-
-    /// 宽屏两栏：左「画面 + 视频信息」，右「评论」，各自独立滚动。
-    /// iPad 规则宽度与拉宽后的 macOS 窗口共用（判据见 `useWideLayout`）。
-    private func wideContent(_ view: VideoDetailData.VideoView, size: CGSize) -> some View {
-        let width = size.width
-        // 评论栏宽度 = 分隔线位置：越宽分隔线越靠左、左栏画面越小。
-        // 0.38/460 那版画面几乎占到 2/3 屏、和评论栏比例失衡；放宽到 0.44（上限 560）
-        // 后 1408pt 横屏下画面 848pt、评论 560pt，两侧更接近、看起来更和谐。
-        let commentWidth = min(max(width * 0.44, 340), 560)
-        #if os(iOS)
-        let playerTopPadding: CGFloat = 16
-        let playerHorizontalPadding: CGFloat = 0
-        #else
-        // macOS 保持与单栏一致的画面内缩（左右 24、顶 24），不贴窗口边。
-        let playerTopPadding: CGFloat = 24
-        let playerHorizontalPadding: CGFloat = 24
-        #endif
-        return HStack(alignment: .top, spacing: 0) {
-            // 左栏：画面固定在顶部（同宽内缩尽可能大），下面的视频信息自己滚动
-            VStack(spacing: 0) {
-                playerSection
-                    #if os(iOS)
-                    // 高度只由宽度推导（16:9），**不接受竖向压缩**：横屏两栏下左栏非常宽
-                    // （1408pt 屏减去 460pt 评论栏 = 947pt），竖向预算不够时 `.fit` 会把
-                    // 画面缩小并按 VStack 默认对齐**居中**——实测用户横屏截图里画面只剩
-                    // 721×406、左右各 112pt 白边。fixedSize 之后压缩只由下面的滚动区
-                    // 承担（它本来就可压缩），画面永远铺满左栏、紧贴评论分隔线。
-                    .fixedSize(horizontal: false, vertical: true)
-                    #else
-                    // macOS 窗口可任意拉矮：画面高度封顶（窗口高 - 300），给下方信息
-                    // 滚动区保底 284pt。超宽矮窗下画面只缩一次、缩到高度上限就停
-                    // （不再按 VStack 居中漂移），评论栏吃掉右侧留白，整页不溢出窗口底。
-                    .frame(maxHeight: max(size.height - 300, 120))
-                    #endif
-                    .padding(.top, playerTopPadding)
-                    .padding(.horizontal, playerHorizontalPadding)
-
-                Color.clear
-                    .frame(height: 16)
-
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        videoInfoSection(view)
-                        Spacer(minLength: 24)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 24)
-                }
-            }
-            .frame(maxWidth: .infinity)
-
-            Divider()
-
-            commentColumn(view)
-                .frame(width: commentWidth)
         }
     }
 

@@ -5,11 +5,11 @@ enum Motion {
     /// 悬停反馈：轻快、干净
     static let hover = Animation.spring(response: 0.28, dampingFraction: 0.8)
 
-    /// 版式切换（单栏 ↔ 两栏）：两棵结构完全不同的子树之间没有可插值的量，
-    /// 只能整棵换掉再交叉淡化。窗口拖动过阈值是**不可逆的一次性跳变**，
-    /// 用弹性曲线收尾比 easeInOut 少了「到位即停」的机械感；响应时间取长一点，
-    /// 让画面从旧位置滑到新位置的过程看得出来，而不是一闪。
-    static let layoutSwitch = Animation.spring(response: 0.32, dampingFraction: 0.88)
+    /// 播放页版式换档（单栏 ↔ 两栏）：右栏宽度在 0 与评论栏宽度之间插值，
+    /// 左栏画面被挤着滑/缩过去。窗口拖动过阈值是一次性的档位跳变，用弹簧收尾比
+    /// easeInOut 少了「到位即停」的机械感；响应取 0.35s——够长到看得出位移过程，
+    /// 又不至于让手上还在拖的窗口显得拖沓。阻尼接近临界，不做过冲抖动。
+    static let layoutSwitch = Animation.spring(response: 0.35, dampingFraction: 0.9)
 }
 
 // MARK: - 悬停反馈
