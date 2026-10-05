@@ -17,6 +17,8 @@ struct VideoDetailView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     /// 高度类：iPhone 横屏为 compact。用来切横屏的播放页布局。
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    /// 「减弱动态效果」开启时不做版式交叉淡化，直接换（与 `HoverScaleModifier` 同一约定）。
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// iPhone 横屏（垂直方向紧凑）：此时可用高度不足以同时容纳 16:9 画面与信息区。
     private var isCompactHeight: Bool { verticalSizeClass == .compact }
@@ -29,6 +31,10 @@ struct VideoDetailView: View {
     @State private var playerArea = PlayerAreaFrameBox()
     /// 当前选中的分P cid（nil = 播放详情默认分P，即第一个分P）
     @State private var selectedPageCid: Int?
+    /// 当前落在哪一档版式（单栏 / 两栏）。判据本身由尺寸算出，这个状态只用来记档位，
+    /// 好在阈值附近留出回差（见 `shouldUseWideLayout`）：没有它，拖动窗口停在临界点上时
+    /// 一两个点的抖动就会反复触发整棵子树的交叉淡化，比硬切还难看。
+    @State private var isWideLayout = false
     @AppStorage("danmakuEnabled") private var danmakuEnabled = true
     @AppStorage("danmakuSpeed") private var danmakuSpeed = DanmakuSpeed.normal.rawValue
     @AppStorage("danmakuOpacity") private var danmakuOpacity = DanmakuSettings.default.opacity
@@ -256,6 +262,14 @@ struct VideoDetailView: View {
     /// iPad 两栏布局的最小宽度。低于它就说明是「竖屏窄 iPad、分屏、Stage Manager 小窗」——
     /// 硬拆两栏会两边都挤，不如回到单栏。
     private static let twoColumnMinWidth: CGFloat = 820
+    /// 已经两栏时往回退的宽度：比进档阈值低 40pt，形成回差（见 `shouldUseWideLayout`）。
+    private static let twoColumnExitWidth: CGFloat = 780
+    /// macOS 进两栏的留白阈值：单栏画面两侧留白合计超过它（单侧 110pt，视觉上已是
+    /// 明显的空带）就切两栏——画面右移到左栏铺满，评论吃掉右侧空白，正好消除留白。
+    private static let twoColumnEnterWhitespace: CGFloat = 220
+    /// macOS 退出两栏的留白阈值：低 60pt 形成回差。窗口拖到临界点、鼠标带一两个点的
+    /// 抖动时，判据在这里被「锁住」，不会来回切。
+    private static let twoColumnExitWhitespace: CGFloat = 160
 
     /// 播放页主体。
     ///
@@ -264,46 +278,71 @@ struct VideoDetailView: View {
     /// - 其余（窄 iPad / iPhone / 窄 macOS 窗口）：原来那一栏纵向排布，画面固定在顶部。
     ///
     /// 用 `GeometryReader` 而不是先量后布局：宽度在首帧就已经拿到，
-    /// 不会先按单栏画一帧再跳成两栏。两端共用一个判据 `useWideLayout`。
+    /// 不会先按单栏画一帧再跳成两栏。两端共用一个判据 `shouldUseWideLayout`。
+    ///
+    /// 换档时给一次交叉淡化（`Motion.layoutSwitch`）——单栏与两栏是两棵结构完全不同的
+    /// 子树（评论从「视频下方」搬到「右侧一列」），中间没有可插值的量，SwiftUI 只能整棵
+    /// 换。淡入淡出至少让旧版式退场、新版式进场连成一拍，而不是硬切一下；
+    /// 顺带把「换档时画面视图被重建」那一下黑闪盖掉。
     @ViewBuilder
     private func content(_ view: VideoDetailData.VideoView) -> some View {
         GeometryReader { proxy in
-            if useWideLayout(size: proxy.size) {
-                wideContent(view, size: proxy.size)
-            } else {
-                stackedContent(view)
+            let wide = shouldUseWideLayout(size: proxy.size, currentlyWide: isWideLayout)
+            Group {
+                if wide {
+                    wideContent(view, size: proxy.size)
+                        .transition(.opacity)
+                } else {
+                    stackedContent(view)
+                        .transition(.opacity)
+                }
             }
+            // 动画只挂在「换不换档」这一个值上：窗口拖动过程中尺寸是逐帧来的，
+            // 给它加动画等于让版式追着弹簧走，会比鼠标慢半拍。
+            .animation(reduceMotion ? nil : Motion.layoutSwitch, value: wide)
+            .onChange(of: wide) { _, newValue in isWideLayout = newValue }
         }
     }
 
-    /// 是否切两栏布局。
+    /// 是否切两栏布局。判据是纯函数（尺寸 → 档位），但**带上当前档位**做回差：
+    /// 进档用较高的阈值、退档用较低的阈值，中间那段落差里维持原样。
     ///
-    /// - iOS：保持原有判据不变——横向规则宽度（排除 iPhone 与窄分屏）+ 内容区够宽
-    ///   （820pt 硬底线，见 `twoColumnMinWidth`）。
+    /// - iOS：横向规则宽度（排除 iPhone 与窄分屏）+ 内容区够宽（820pt 进档 / 780pt 退档，
+    ///   见 `twoColumnMinWidth`）。分屏拖动时同样不会在 820 上反复切。
     /// - macOS：「窗口拉宽到一定程度」的自适应判据。单栏下画面宽度 = min(整行宽,
     ///   `contentWidth()` 的 980 上限, 可用高度下的 16:9 宽)：窗口一高，画面卡在
     ///   宽度上限、两侧留白；窗口一宽，画面占满整行、下方信息区只挤在底部。
-    ///   两种情况都浪费宽度。当画面两侧的**留白合计超过 220pt**（单侧 110pt，
-    ///   视觉上已是明显的空带）就切两栏——画面右移到左栏铺满，评论吃掉右侧空白，
-    ///   正好消除留白。窄窗留白不足则维持单栏，行为与改造前完全一致。
-    private func useWideLayout(size: CGSize) -> Bool {
+    ///   两种情况都浪费宽度。留白超过 220pt 进两栏、掉到 160pt 以下才退回单栏，
+    ///   窄窗留白不足则维持单栏，行为与改造前完全一致。
+    ///
+    /// 首次渲染时 `isWideLayout` 是 false，走的是「进档」分支——窗口本来就很宽时首帧
+    /// 直接就是两栏，不会有单栏闪一帧；回差只会让**退出**比进入晚一点，不影响首帧。
+    private func shouldUseWideLayout(size: CGSize, currentlyWide: Bool) -> Bool {
         #if os(iOS)
-        return horizontalSizeClass == .regular && size.width >= Self.twoColumnMinWidth
+        guard horizontalSizeClass == .regular else { return false }
+        return size.width >= (currentlyWide ? Self.twoColumnExitWidth : Self.twoColumnMinWidth)
         #else
         guard size.width >= Self.twoColumnMinWidth else { return false }
+        let whitespace = stackedWhitespace(size: size)
+        return whitespace > (currentlyWide ? Self.twoColumnExitWhitespace
+                                           : Self.twoColumnEnterWhitespace)
+        #endif
+    }
+
+    /// 单栏下画面两侧的留白合计（macOS 判据用）。
+    ///
+    /// 画面宽度取三个上限里最小的那个：整行宽（左右各 24pt 内边距）、`contentWidth()`
+    /// 的 980pt、以及可用高度下 16:9 能撑到的宽度。漏掉 980 这道就会把 1512pt 窗口的
+    /// 532pt 空带算成「整行占满」而误留单栏。
+    private func stackedWhitespace(size: CGSize) -> CGFloat {
         // 单栏非紧凑高度下的纵向预算：画面顶距 24 + 固定空隙 18 + 信息区最低 360。
         // （紧凑高度走 isCompactHeight 分支、画面随内容滚动，不参与本判据。）
         let stackedContentHeight = max(size.height - 24 - 18 - 360, 200)
-        // 画面受高度限制时的 16:9 宽度；不受限则取整行宽
         let heightBoundWidth = stackedContentHeight * 16 / 9
-        // 宽度侧还有一道硬上限：单栏画面裹在 `.contentWidth()` 里，最宽只有 980pt。
-        // 窗口高到 16:9 宽超过 980 时卡住画面的是这道上限（± 两侧 24pt 内边距），
-        // 漏掉它就会把 1512pt 窗口的 532pt 空带算成「整行占满」而误留单栏。
         let stackedWidth = min(size.width - 48,
                                LayoutMetrics.contentMaxWidth,
                                heightBoundWidth)
-        return (size.width - stackedWidth) > 220
-        #endif
+        return size.width - stackedWidth
     }
 
     /// 单栏：macOS 与 iPhone / 窄 iPad 共用。画面固定在页面顶部，下方内容整体滚动。

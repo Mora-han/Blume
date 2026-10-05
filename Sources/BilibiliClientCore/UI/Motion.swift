@@ -4,6 +4,12 @@ import SwiftUI
 enum Motion {
     /// 悬停反馈：轻快、干净
     static let hover = Animation.spring(response: 0.28, dampingFraction: 0.8)
+
+    /// 版式切换（单栏 ↔ 两栏）：两棵结构完全不同的子树之间没有可插值的量，
+    /// 只能整棵换掉再交叉淡化。窗口拖动过阈值是**不可逆的一次性跳变**，
+    /// 用弹性曲线收尾比 easeInOut 少了「到位即停」的机械感；响应时间取长一点，
+    /// 让画面从旧位置滑到新位置的过程看得出来，而不是一闪。
+    static let layoutSwitch = Animation.spring(response: 0.32, dampingFraction: 0.88)
 }
 
 // MARK: - 悬停反馈
