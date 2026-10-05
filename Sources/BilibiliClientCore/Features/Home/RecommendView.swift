@@ -129,6 +129,10 @@ struct RecommendView: View {
             errorMessage = error.localizedDescription
         }
         isLoading = false
+        // 第一页有结果了（拿到内容，或者明确失败到能显示错误视图）→ 收起 iOS 的开屏遮罩。
+        // 判据放在这里而不是 `isLoading` 上：`hasLoaded` 是「已尝试过」语义，且失败也必须收
+        // 遮罩，否则接口一挂就永远停在开屏上。
+        LaunchReadiness.shared.markFirstScreenSettled()
         // 首屏就绪后立即预载下一页，让内容缓冲领先于滚动位置
         if hasMore && !items.isEmpty {
             Task { await loadMore() }

@@ -19,6 +19,9 @@ APP_NAME="BilibiliClient"
 PRODUCT="BilibiliClientiOS"          # Package.swift 里的 iOS executableTarget
 ICON_NAME="Bilibiliclient"
 ICON_SOURCE="assets/Bilibiliclient.icon"
+# 启动屏资源（命名色 LaunchBackground + 居中 logo LaunchLogo）：Info.plist 的
+# UILaunchScreen 只能按资源名引用，所以必须编进 Assets.car，做法是与图标同一趟 actool。
+ASSET_CATALOG="assets/LaunchScreen.xcassets"
 ACTOOL="${ACTOOL:-/Applications/Xcode-beta.app/Contents/Developer/usr/bin/actool}"
 VERSION="$(cat version.txt)"
 BUILD="${BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
@@ -86,17 +89,21 @@ rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR"
 cp "$BIN_PATH" "$APP_DIR/$APP_NAME"
 
-# ---- 图标：沿用 macOS 的 Icon Composer 资源，actool 直接出 iOS 尺寸与 CFBundleIcons ----
+# ---- 图标 + 启动屏资源：图标沿用 macOS 的 Icon Composer 资源，actool 直接出 iOS 尺寸与
+# ---- CFBundleIcons；启动屏的命名色与 logo 在同一趟里编进同一个 Assets.car ----
 ICON_BUILD_DIR="$(mktemp -d)"
 "$ACTOOL" --compile "$ICON_BUILD_DIR" \
   --platform "$SDK_NAME" \
   --minimum-deployment-target 26.0 \
   --app-icon "$ICON_NAME" \
   --output-partial-info-plist "$ICON_BUILD_DIR/partial.plist" \
-  "$ICON_SOURCE" >/dev/null
+  "$ICON_SOURCE" \
+  "$ASSET_CATALOG" >/dev/null
 test -f "$ICON_BUILD_DIR/Assets.car"
 cp "$ICON_BUILD_DIR/Assets.car" "$APP_DIR/Assets.car"
-for png in "$ICON_BUILD_DIR"/*.png; do
+# 只把图标那几张散落 PNG 拷到 .app 根目录：partial.plist 的 CFBundleIcons 是按文件名引用的，
+# 缺了它们图标不显示。启动屏资源留在 Assets.car 里按名字取，不需要散拷。
+for png in "$ICON_BUILD_DIR"/"$ICON_NAME"*.png; do
   [ -f "$png" ] && cp "$png" "$APP_DIR/"
 done
 
@@ -128,8 +135,21 @@ plist = {
     "MinimumOSVersion": "26.0",
     # 1=iPhone、2=iPad（MeloX 同款 1,2）
     "UIDeviceFamily": [1, 2],
-    # 空启动屏：没有它会跑在兼容模式（iPhone 应用放大模式）下
-    "UILaunchScreen": {},
+    # 启动屏：这个键必须存在，否则会跑在兼容模式（iPhone 应用放大模式）下。
+    # 底色与居中 logo 都取自 assets/LaunchScreen.xcassets（本脚本随图标一起用 actool 编入
+    # Assets.car）。命名色写成白/黑两种外观，与首屏的系统背景色一致 —— 这样
+    # 「系统启动屏 → 应用内遮罩 → 首屏」三层交接是同一个底色，看不到闪烁。
+    # 不给 UIImageRespectsSafeAreaInsets：默认 true（图居中、避开安全区）正是我们要的；
+    # 想改成整幅铺满的底图才需要设 false，那要求图片按机型出，不建议。
+    "UILaunchScreen": {
+        # 底色与居中 logo 都取自 assets/LaunchScreen.xcassets（本脚本随图标一起用 actool 编入
+        # Assets.car）。命名色写成白/黑两种外观，与首屏的系统背景色一致 —— 这样
+        # 「系统启动屏 → 应用内遮罩 → 首屏」三层交接是同一个底色，看不到闪烁。
+        # 不给 UIImageRespectsSafeAreaInsets：默认 true（图居中，避开安全区）正是我们要的；
+        # 想改成整幅铺满的底图才需要设 false，那要求图片按机型出，不建议。
+        "UIColorName": "LaunchBackground",
+        "UIImageName": "LaunchLogo",
+    },
     "UISupportedInterfaceOrientations": [
         "UIInterfaceOrientationPortrait",
         "UIInterfaceOrientationLandscapeLeft",

@@ -30,6 +30,10 @@ struct BilibiliClientiOSApp: App {
             RootView()
                 .environmentObject(session)
                 .environmentObject(router)
+                // 冷启动开屏遮罩：首屏第一页有结果就淡出（见 LaunchOverlay）。
+                // 用 overlay 而不是替换 RootView：首屏在遮罩底下照常发起请求，遮罩只负责
+                // 盖住骨架屏那段时间，不参与任何加载编排。
+                .overlay { LaunchOverlay() }
         }
     }
 }

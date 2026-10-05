@@ -29,6 +29,10 @@ targets:
   BilibiliClientIOS:
     type: application
     platform: iOS
+    # 产品名必须在这里声明（而不是只写在 settings.base.PRODUCT_NAME）：XcodeGen 生成
+    # pbxproj 的产品引用与 scheme 的 BuildableName 时读的是它，读不到就会写成 target 名
+    # （BilibiliClientIOS.app），与 PRODUCT_NAME = BilibiliClient 冲突 → Xcode 里产物对不上。
+    productName: BilibiliClient
     sources:
       # 同步文件夹：直接引用现有源码，不复制。也只引用这两个目录，
       # 避免把 macOS target / 共享层源码重复编进 App。
@@ -40,6 +44,11 @@ targets:
         buildPhase: resources
         type: folder
       - path: assets/Bilibiliclient.icon
+        buildPhase: resources
+      # 启动屏资源（LaunchBackground 命名色 + LaunchLogo 居中图）：Info.plist 的
+      # UILaunchScreen 只能按资源名引用，必须作为资源编进 Assets.car。
+      # 生成工程后需重跑：`xcodegen generate`（另见 scripts/gen_xcode_project.sh）。
+      - path: assets/LaunchScreen.xcassets
         buildPhase: resources
     dependencies:
       - package: BilibiliClientPackage
