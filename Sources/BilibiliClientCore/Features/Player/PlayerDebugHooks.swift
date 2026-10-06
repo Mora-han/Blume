@@ -58,6 +58,26 @@ enum PlayerDebugHooks {
 
     static func arm(controller: AVPlayerViewController) {
         guard let mode else { return }
+        switch mode {
+        case "probecycle":
+            // 自绘控制栏需要的私有 selector 清单（一次性输出）
+            probeSelectors(controller)
+            // 全屏周期内每 0.1s 记录一次 inline 视图的几何与视图链——退出动画
+            // 「缩错位置」的根因就看它在全屏期间/恢复时还挂没挂在窗口上
+            startFrameWatch(controller)
+            // 走自绘控制栏同一颗入口（关掉系统控件条后系统按钮已不存在）
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                log("cycle: toggleFullscreen (enter)")
+                IOSPlayerSurface.toggleFullscreen(controller)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
+                log("cycle: toggleFullscreen (exit)")
+                IOSPlayerSurface.toggleFullscreen(controller)
+            }
+            return
+        default:
+            break
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
             switch mode {
             case "dump": dump(controller)
@@ -71,6 +91,61 @@ enum PlayerDebugHooks {
                     tapFullscreen(controller)
                 }
             }
+        }
+    }
+
+    /// 打印 AVPlayerViewController 上与全屏/画中画/路由相关的实例方法
+    private static func probeSelectors(_ controller: AVPlayerViewController) {
+        var count: UInt32 = 0
+        guard let list = class_copyMethodList(type(of: controller), &count) else { return }
+        defer { free(list) }
+        var hits: [String] = []
+        for i in 0..<Int(count) {
+            let sel = method_getName(list[i])
+            let name = NSStringFromSelector(sel)
+            let lower = name.lowercased()
+            if lower.contains("full") || lower.contains("pip") || lower.contains("picture")
+                || lower.contains("route") || lower.contains("airplay") {
+                hits.append(name)
+            }
+        }
+        log("probe: \(count) methods, candidates: \(hits.sorted().joined(separator: ", "))")
+        // 常见猜测逐个 responds 验证
+        for name in ["enterFullScreen:", "enterFullScreenAnimated:completionHandler:",
+                     "enterFullScreenWithCompletion:",
+                     "exitFullscreen:", "exitFullScreen:", "exitFullScreenAnimated:completionHandler:",
+                     "exitFullScreenWithCompletion:", "toggleFullScreen:",
+                     "setFullscreen:", "pictureInPictureButtonTapped:",
+                     "_fullScreenButtonWasPressed:", "_doneButtonWasPressed"] {
+            log("probe responds[\(name)] = \(controller.responds(to: NSSelectorFromString(name)))")
+        }
+    }
+
+    /// 每 0.1s 记录 inline 视图的几何与视图链（重点：全屏期间谁还持有它、退出恢复瞬间
+    /// frame/父链变成什么样——退出动画「缩错位置」的根因就在恢复的这一拍）
+    private static func startFrameWatch(_ controller: AVPlayerViewController) {
+        let started = Date()
+        Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { timer in
+            guard Date().timeIntervalSince(started) < 16 else {
+                timer.invalidate()
+                return
+            }
+            let view = controller.view!
+            let inWindow = view.convert(view.bounds, to: nil)
+            var chain: [String] = []
+            var node = view.superview
+            while let current = node, chain.count < 6 {
+                chain.append("\(type(of: current))")
+                node = current.superview
+            }
+            let bar = controller.contentOverlayView?.subviews
+                .compactMap { $0 as? PlayerControlsHostView }.first
+            log("frame t=\(String(format: "%.1f", Date().timeIntervalSince(started)))"
+                + " bounds=\(view.frame) inWindow=\(inWindow)"
+                + " window=\(view.window == nil ? "nil" : "\(view.window!.frame)")"
+                + " chain=[\(chain.joined(separator: "->"))]"
+                + " bar=[\(bar?.debugBarInfo ?? "no-host")]"
+                + " presenting=\(controller.presentingViewController.map { "\(type(of: $0))" } ?? "nil")")
         }
     }
 
@@ -153,7 +228,7 @@ enum PlayerDebugHooks {
         return lines
     }
 
-    private static func log(_ message: String) {
+    static func log(_ message: String) {
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(logName)
         let line = "\(Date()) \(message)\n"

@@ -40,7 +40,9 @@ struct VideoPlayerSurface: View {
                                  onSponsorDismiss: { playerController.dismissSponsorNotice() },
                                  // 长按画面 2 倍速：复用 macOS 长按右方向键的同一套入口
                                  onBeginHoldFastForward: { playerController.beginHoldFastForward() },
-                                 onEndHoldFastForward: { playerController.endHoldFastForward() })
+                                 onEndHoldFastForward: { playerController.endHoldFastForward() },
+                                 // 自绘控制栏：与 macOS 同一份配置，移动端另带 AirPlay 入口
+                                 controls: controls)
                     .id(player)
                 #endif
             }
@@ -50,9 +52,9 @@ struct VideoPlayerSurface: View {
         .clipped()
     }
 
-    #if os(macOS)
-    /// 自绘控制栏的输入：动作直接挂到 PlayerController，弹幕开关写回 @AppStorage。
-    /// iOS 用 AVPlayerViewController 自带控件，不需要这条配置。
+    /// 控制栏的输入：动作直接挂到 PlayerController，弹幕开关写回 @AppStorage。
+    /// macOS 与 iOS 共用——移动端关掉系统控件条后由同一份配置驱动自绘栏
+    /// （iOS 侧额外补了 AirPlay 路由入口，见 PlayerControlBar）。
     private var controls: PlayerBarConfig {
         var config = PlayerBarConfig()
         config.isLive = false
@@ -73,7 +75,6 @@ struct VideoPlayerSurface: View {
         config.onSetSpeed = { playerController.setSpeed($0) }
         return config
     }
-    #endif
 }
 
 /// 播放区域左上角“在线人数”徽标。

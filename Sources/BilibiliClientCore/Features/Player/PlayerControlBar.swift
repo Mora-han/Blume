@@ -1,7 +1,13 @@
-// 本文件是 macOS 专属播放器实现（AVPlayerView + 自绘控制栏 + 分离窗口）。
-// iOS 用系统 AVPlayerViewController，见 IOSPlayerSurface.swift。
+// 自绘播放控制栏：macOS 与 iOS 共用的状态中枢与栏体（进度 / 倍速 / 弹幕 /
+// 画质 / 画中画 / AirPlay / 全屏）。宿主层按平台分居：macOS 是本文件末尾的
+// AppKit 承载层（悬停显隐 + 双击进出全屏），iOS 是同文件末尾的 UIKit 孪生，
+// 由 IOSPlayerSurface 接线（点按显隐、系统控件条关闭后的全屏入口）。
 #if os(macOS)
 import AppKit
+#else
+import UIKit
+import AVKit
+#endif
 import AVFoundation
 import SwiftUI
 
@@ -174,6 +180,18 @@ final class PlayerBarModel: ObservableObject {
         hideIfIdle()
     }
 
+    /// 点按画面切换控制栏（iOS 自绘控制栏的主交互；暂停态 refresh 会强制常驻）。
+    /// 显示中点一下立即收起，收起中点一下重新浮现并重新计时。
+    func toggleBarOnTap() {
+        if isBarVisible {
+            hideTask?.cancel()
+            hideTask = nil
+            isBarVisible = false
+        } else {
+            pokeActivity()
+        }
+    }
+
     /// 指针悬停在控制栏上：不收起
     func setHoveringBar(_ hovering: Bool) {
         hoveringBar = hovering
@@ -343,6 +361,13 @@ struct PlayerControlBar: View {
                     .controlPill()
                     .help("画中画")
                 }
+
+                #if os(iOS)
+                // 移动端专属：AirPlay 路由入口（macOS 的对应能力在系统播放菜单里）
+                AirPlayRoutePicker()
+                    .frame(height: 24)
+                    .controlPill()
+                #endif
 
                 Button {
                     model.toggleFullscreen()
@@ -532,6 +557,20 @@ extension View {
 
 // MARK: - 空降片段标记
 
+#if os(iOS)
+/// AirPlay 路由选择器（移动端专属入口）。配色跟 `.primary` 一致，随系统深浅走。
+private struct AirPlayRoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.tintColor = .label
+        view.activeTintColor = .label
+        return view
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+#endif
+
 /// 空降片段的色块带，贴在进度条正下方，按时间比例摆放。
 ///
 /// 不叠在系统 `Slider` 上是有原因的：macOS 的 Slider 轨道不透明，
@@ -573,6 +612,7 @@ private struct SponsorMarkerStrip: View {
 
 // MARK: - 承载层
 
+#if os(macOS)
 /// 挂在 `contentOverlayView` 里的控制栏宿主。
 ///
 /// 职责：
@@ -654,6 +694,76 @@ final class PlayerControlsHostView: NSView {
 
     private func isPointInBar(_ windowPoint: NSPoint) -> Bool {
         barView.frame.contains(convert(windowPoint, from: nil))
+    }
+}
+
+#else
+// MARK: - 承载层（iOS）
+
+/// 挂在 `contentOverlayView` 里的控制栏宿主（UIKit 孪生）。
+///
+/// 与 macOS 版职责一一对应，交互按平台习惯换轨：
+/// 1. 底部居中摆放胶囊控制栏——底边约束钉在**安全区**上，全屏时让开 Home 指示条；
+/// 2. 显隐由 `PlayerBarModel` 驱动（点按画面切换，见 `toggleBarOnTap`）；
+/// 3. `hitTest` 只承接落在控制栏上的触摸，画面其余区域穿透给弹幕层与
+///    覆盖层上的点按/长按手势（否则整块覆盖层会吃掉所有触摸）。
+final class PlayerControlsHostView: UIView {
+    private let model: PlayerBarModel
+    /// 栏体寄生在 UIHostingController 里（与空降卡宿主同款做法：**不 addChild**，
+    /// 进系统全屏时宿主视图跟着覆盖层搬家，不触发视图控制器层级检查）
+    private let hosting: UIHostingController<AnyView>
+
+    init(model: PlayerBarModel) {
+        self.model = model
+        // 深色玻璃 + 白色图标：控制栏永远压在画面上，跟系统播放器一个观感；
+        // 否则浅色模式下黑图标叠全屏黑底会整条「隐形」。
+        // ignoresSafeArea：外层已把底边约束钉在安全区上，SwiftUI 内部再内缩一遍
+        // 会把栏撑高一截（实测 44 → 81）。
+        self.hosting = UIHostingController(rootView: AnyView(
+            PlayerControlBar(model: model)
+                .environment(\.colorScheme, .dark)
+                .ignoresSafeArea(.container, edges: .bottom)
+        ))
+        super.init(frame: .zero)
+
+        applyClearLayerBackground()
+        let barView = hosting.view!
+        barView.backgroundColor = .clear
+        barView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(barView)
+        NSLayoutConstraint.activate([
+            barView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            barView.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor,
+                                            constant: -14),
+            barView.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 14),
+            barView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -14),
+            barView.widthAnchor.constraint(lessThanOrEqualToConstant: 680),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// 该点（本视图坐标）是否落在控制栏上：点按显隐、长按 2 倍速都要排除栏内触摸。
+    /// 栏已收起时恒为 false——否则底部那一条隐形区域会永远点不醒控制栏。
+    func isPointInBar(_ point: CGPoint) -> Bool {
+        guard model.isBarVisible else { return false }
+        let barView = hosting.view!
+        return barView.bounds.contains(barView.convert(point, from: self))
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        // 只认领控制栏上的触摸；其余交给下层（弹幕 cell 的点按、覆盖层手势）
+        guard let hit = super.hitTest(point, with: event), hit !== self else { return nil }
+        return hit
+    }
+
+    /// 调试用：宿主与栏体的几何、可见性一目了然（`-playerDebug` 输出）
+    var debugBarInfo: String {
+        let bar = hosting.view!
+        return "host=\(frame) bar=\(bar.frame) inHost=\(bar.convert(bar.bounds, to: nil))"
+            + " vis=\(model.isBarVisible) alpha=\(bar.alpha) hidden=\(bar.isHidden)"
+            + " window=\(bar.window == nil ? "nil" : "ok")"
     }
 }
 #endif
