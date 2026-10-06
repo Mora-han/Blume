@@ -220,10 +220,12 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
         @objc func handleBarTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }
             let point = gesture.location(in: view)
+            // 点在控制面板/中央大键上不算（那是按钮自己的触摸）；画面其余区域
+            // ——包括弹幕墙上——一律切换控制栏。曾经在这里按「hitTest 命中弹幕层
+            // 就跳过」做过排除，但 DanmakuView.hitTest 对空区域返回的是**自身**
+            // （不是 nil），弹幕带覆盖整个画面，导致排除恒成立、栏再也唤不醒。
             if let host = controlsHost,
                host.isPointInControls(host.convert(point, from: view)) { return }
-            if let danmaku,
-               danmaku.hitTest(danmaku.convert(point, from: view), with: nil) != nil { return }
             // 手势回调由 UIKit 在主线程派发，进入 MainActor 语境再动状态中枢
             MainActor.assumeIsolated {
                 controlsModel?.toggleBarOnTap()

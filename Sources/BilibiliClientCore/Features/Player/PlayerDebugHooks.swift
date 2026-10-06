@@ -75,6 +75,19 @@ enum PlayerDebugHooks {
                 IOSPlayerSurface.toggleFullscreen(controller)
             }
             return
+        case "barcycle":
+            // 每 3s 模拟一次画面点按（模拟器注入不了触摸，用这颗钩子验证
+            // 「隐藏 → 再现」的状态与渲染链路），共 6 次
+            var elapsed = 0.0
+            Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { timer in
+                elapsed += 3.0
+                guard elapsed <= 18 else { timer.invalidate(); return }
+                let host = controller.contentOverlayView?.subviews
+                    .compactMap { $0 as? PlayerControlsHostView }.first
+                host?.debugToggleBar()
+                log("barcycle: t=\(elapsed) \(host?.debugBarInfo ?? "no-host")")
+            }
+            return
         default:
             break
         }

@@ -939,5 +939,10 @@ final class PlayerControlsHostView: UIView {
             + " dur=\(String(format: "%.1f", model.duration)) playing=\(model.isPlaying)"
             + " window=\(panel.view!.window == nil ? "nil" : "ok")"
     }
+
+    /// 调试用：模拟一次画面点按（`-playerDebug barcycle` 验证隐藏→再现链路）
+    func debugToggleBar() {
+        MainActor.assumeIsolated { model.toggleBarOnTap() }
+    }
 }
 #endif
