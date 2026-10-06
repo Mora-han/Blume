@@ -221,7 +221,7 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
             guard let view = gesture.view else { return }
             let point = gesture.location(in: view)
             if let host = controlsHost,
-               host.isPointInBar(host.convert(point, from: view)) { return }
+               host.isPointInControls(host.convert(point, from: view)) { return }
             if let danmaku,
                danmaku.hitTest(danmaku.convert(point, from: view), with: nil) != nil { return }
             // 手势回调由 UIKit 在主线程派发，进入 MainActor 语境再动状态中枢
@@ -237,7 +237,7 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
             case .began:
                 // 按在控制栏上不算长按：拖进度条、点按钮时不能误触 2 倍速
                 if let host = controlsHost, let view = gesture.view,
-                   host.isPointInBar(host.convert(gesture.location(in: view), from: view)) {
+                   host.isPointInControls(host.convert(gesture.location(in: view), from: view)) {
                     return
                 }
                 guard !holdActive else { return }

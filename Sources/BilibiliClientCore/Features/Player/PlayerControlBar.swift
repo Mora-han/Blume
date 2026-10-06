@@ -298,89 +298,23 @@ struct PlayerControlBar: View {
     @State private var showDanmakuSettings = false
 
     var body: some View {
+        #if os(macOS)
+        capsuleBar
+        #else
+        sheetBar
+        #endif
+    }
+
+    // MARK: macOS：悬浮玻璃胶囊（悬停显隐 + 双击全屏那套桌面交互）
+
+    private var capsuleBar: some View {
         VStack(spacing: 8) {
             // 顶部一排：整排都是进度（拖动 + 两端时间）
             if model.hasTimeline {
                 progressRow
             }
 
-            // 按钮排
-            HStack(spacing: 8) {
-                Button {
-                    model.togglePlay()
-                } label: {
-                    Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .frame(width: 26, height: 22)
-                }
-                .controlPill()
-                .help(model.isPlaying ? "暂停（空格）" : "播放（空格）")
-
-                if !model.hasTimeline {
-                    liveBadge
-                }
-
-                Spacer(minLength: 10)
-
-                speedButton
-
-                if model.hasDanmakuToggle {
-                    Button {
-                        model.toggleDanmaku()
-                    } label: {
-                        Image(systemName: model.danmakuEnabled ? "text.bubble.fill" : "text.bubble")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 24, height: 22)
-                    }
-                    .controlPill()
-                    .help(model.danmakuEnabled ? "关闭弹幕（⌘D）" : "开启弹幕（⌘D）")
-
-                    Button {
-                        showDanmakuSettings.toggle()
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 24, height: 22)
-                    }
-                    .controlPill()
-                    .help("弹幕设置")
-                }
-
-                if !model.qualities.isEmpty {
-                    qualityMenu
-                }
-
-                if model.supportsPictureInPicture {
-                    Button {
-                        model.togglePictureInPicture()
-                    } label: {
-                        Image(systemName: "pip")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 24, height: 22)
-                    }
-                    .controlPill()
-                    .help("画中画")
-                }
-
-                #if os(iOS)
-                // 移动端专属：AirPlay 路由入口（macOS 的对应能力在系统播放菜单里）
-                AirPlayRoutePicker()
-                    .frame(height: 24)
-                    .controlPill()
-                #endif
-
-                Button {
-                    model.toggleFullscreen()
-                } label: {
-                    Image(systemName: model.isFullscreen
-                          ? "arrow.down.right.and.arrow.up.left"
-                          : "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 24, height: 22)
-                }
-                .controlPill()
-                .help(model.isFullscreen ? "退出全屏（⌘F）" : "全屏（⌘F）")
-            }
+            buttonRow
         }
         .buttonStyle(.plain)
         .foregroundStyle(.primary)
@@ -402,6 +336,204 @@ struct PlayerControlBar: View {
         .offset(y: model.isBarVisible ? 0 : 6)
         .allowsHitTesting(model.isBarVisible)
         .animation(.easeOut(duration: 0.18), value: model.isBarVisible)
+    }
+
+    // MARK: iOS：贴底全宽面板（一比一对照原生控制栏的形态与操作）
+
+    private var sheetBar: some View {
+        VStack(spacing: 10) {
+            if model.hasTimeline {
+                progressRow
+            }
+
+            buttonRow
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+        .padding(.bottom, 10)
+        .frame(maxWidth: .infinity)
+        .background {
+            // 深色玻璃贴底面板：内容停在安全区之上（系统内边距自动让开 Home 指示条），
+            // 背景一路铺到屏幕底缘——与原生控制栏同一套观感
+            UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16, style: .continuous)
+                .fill(.black.opacity(0.45))
+                .background(.ultraThinMaterial)
+                .ignoresSafeArea(edges: .bottom)
+        }
+        .popover(isPresented: $showDanmakuSettings, arrowEdge: .bottom) {
+            DanmakuSettingsCard()
+        }
+        .onChange(of: showDanmakuSettings) { _, open in
+            model.setPanelOpen(open)
+        }
+        .opacity(model.isBarVisible ? 1 : 0)
+        // 收起时向下滑出（原生控制栏的退场方向），浮现同理
+        .offset(y: model.isBarVisible ? 0 : 34)
+        .allowsHitTesting(model.isBarVisible)
+        .animation(.easeOut(duration: 0.2), value: model.isBarVisible)
+    }
+
+    // MARK: 按钮排（两端共用；快进快退与 AirPlay 仅 iOS）
+
+    private var buttonRow: some View {
+        HStack(spacing: 8) {
+            Button {
+                model.togglePlay()
+            } label: {
+                Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 26, height: 22)
+            }
+            .controlPill()
+            .help(model.isPlaying ? "暂停（空格）" : "播放（空格）")
+
+            #if os(iOS)
+            // 原生控制栏的 ±15 秒快进快退
+            if model.hasTimeline {
+                Button {
+                    model.skip(by: -15)
+                } label: {
+                    Image(systemName: "gobackward.15")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 26, height: 22)
+                }
+                .controlPill()
+
+                Button {
+                    model.skip(by: 15)
+                } label: {
+                    Image(systemName: "goforward.15")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 26, height: 22)
+                }
+                .controlPill()
+            }
+            #endif
+
+            if model.isLive {
+                // 只有真直播才挂徽标：点播在时长未知（缓冲/风控拉流失败）时
+                // hasTimeline 也是 false，不能把「暂时没有进度条」显示成「直播」
+                liveBadge
+            }
+
+            Spacer(minLength: 10)
+
+            speedButton
+
+                if model.hasDanmakuToggle {
+                    Button {
+                        model.toggleDanmaku()
+                    } label: {
+                        Image(systemName: model.danmakuEnabled ? "text.bubble.fill" : "text.bubble")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 24, height: 22)
+                    }
+                    .controlPill()
+                    .help(model.danmakuEnabled ? "关闭弹幕（⌘D）" : "开启弹幕（⌘D）")
+
+                    #if os(macOS)
+                    // iOS 把弹幕设置收进「•••」：窄屏按钮排装不下（见溢出菜单）
+                    Button {
+                        showDanmakuSettings.toggle()
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 24, height: 22)
+                    }
+                    .controlPill()
+                    .help("弹幕设置")
+                    #endif
+                }
+
+                #if os(macOS)
+                if !model.qualities.isEmpty {
+                    qualityMenu
+                }
+
+                if model.supportsPictureInPicture {
+                    Button {
+                        model.togglePictureInPicture()
+                    } label: {
+                        Image(systemName: "pip")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 24, height: 22)
+                    }
+                    .controlPill()
+                    .help("画中画")
+                }
+                #endif
+
+                #if os(iOS)
+                // 移动端专属：AirPlay 路由入口（macOS 的对应能力在系统播放菜单里）
+                AirPlayRoutePicker()
+                    .frame(height: 24)
+                    .controlPill()
+
+                // 原生控制栏的「•••」溢出菜单：画质/弹幕设置/画中画这类低频入口
+                // 收进来，按钮排才在 402pt 窄屏上排得开
+                if !model.qualities.isEmpty || model.hasDanmakuToggle
+                    || model.supportsPictureInPicture {
+                    Menu {
+                        if !model.qualities.isEmpty {
+                            Menu("清晰度") {
+                                ForEach(model.qualities) { quality in
+                                    Button {
+                                        model.selectQuality(quality)
+                                    } label: {
+                                        if quality.id == model.currentQualityId {
+                                            Label(quality.name, systemImage: "checkmark")
+                                        } else {
+                                            Text(quality.name)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if model.hasDanmakuToggle {
+                            Button {
+                                model.toggleDanmaku()
+                            } label: {
+                                if model.danmakuEnabled {
+                                    Label("弹幕", systemImage: "checkmark")
+                                } else {
+                                    Text("弹幕")
+                                }
+                            }
+                            Button("弹幕设置") {
+                                showDanmakuSettings = true
+                            }
+                        }
+                        if model.supportsPictureInPicture {
+                            Button("画中画") {
+                                model.togglePictureInPicture()
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 24, height: 22)
+                    }
+                    .menuStyle(.button)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .controlPill()
+                }
+                #endif
+
+                Button {
+                    model.toggleFullscreen()
+                } label: {
+                    Image(systemName: model.isFullscreen
+                          ? "arrow.down.right.and.arrow.up.left"
+                          : "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 24, height: 22)
+                }
+                .controlPill()
+                .help(model.isFullscreen ? "退出全屏（⌘F）" : "全屏（⌘F）")
+        }
     }
 
     // MARK: 进度（顶部整排）
@@ -558,6 +690,32 @@ extension View {
 // MARK: - 空降片段标记
 
 #if os(iOS)
+/// 画面正中的大播放/暂停键：控制层可见时浮现，点它直接切播放；
+/// 点按画面或自动收起时与底部面板一起淡出——原生播放器的核心交互。
+struct MobileCenterPlayButton: View {
+    @ObservedObject var model: PlayerBarModel
+
+    var body: some View {
+        Button {
+            model.togglePlay()
+        } label: {
+            Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                .font(.system(size: 26, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 64, height: 64)
+                .background {
+                    Circle().fill(.black.opacity(0.35))
+                    Circle().fill(.ultraThinMaterial)
+                }
+        }
+        .buttonStyle(.plain)
+        .opacity(model.isBarVisible ? 1 : 0)
+        .scaleEffect(model.isBarVisible ? 1 : 0.7)
+        .allowsHitTesting(model.isBarVisible)
+        .animation(.easeOut(duration: 0.18), value: model.isBarVisible)
+    }
+}
+
 /// AirPlay 路由选择器（移动端专属入口）。配色跟 `.primary` 一致，随系统深浅走。
 private struct AirPlayRoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
@@ -709,61 +867,77 @@ final class PlayerControlsHostView: NSView {
 ///    覆盖层上的点按/长按手势（否则整块覆盖层会吃掉所有触摸）。
 final class PlayerControlsHostView: UIView {
     private let model: PlayerBarModel
-    /// 栏体寄生在 UIHostingController 里（与空降卡宿主同款做法：**不 addChild**，
-    /// 进系统全屏时宿主视图跟着覆盖层搬家，不触发视图控制器层级检查）
-    private let hosting: UIHostingController<AnyView>
+    /// 底部面板与中央大播放键分居两个寄生宿主（都不 addChild：进全屏时视图跟着
+    /// 覆盖层搬家，不触发视图控制器层级检查），几何与点按排除区各自独立。
+    private let panel: UIHostingController<AnyView>
+    private let centerHost: UIHostingController<AnyView>
 
     init(model: PlayerBarModel) {
         self.model = model
-        // 深色玻璃 + 白色图标：控制栏永远压在画面上，跟系统播放器一个观感；
-        // 否则浅色模式下黑图标叠全屏黑底会整条「隐形」。
-        // ignoresSafeArea：外层已把底边约束钉在安全区上，SwiftUI 内部再内缩一遍
-        // 会把栏撑高一截（实测 44 → 81）。
-        self.hosting = UIHostingController(rootView: AnyView(
-            PlayerControlBar(model: model)
-                .environment(\.colorScheme, .dark)
-                .ignoresSafeArea(.container, edges: .bottom)
+        // 深色观感固定：控制栏永远压在画面上，浅色模式黑图标叠全屏黑底会整条隐形
+        self.panel = UIHostingController(rootView: AnyView(
+            PlayerControlBar(model: model).environment(\.colorScheme, .dark)
+        ))
+        self.centerHost = UIHostingController(rootView: AnyView(
+            MobileCenterPlayButton(model: model).environment(\.colorScheme, .dark)
         ))
         super.init(frame: .zero)
 
         applyClearLayerBackground()
-        let barView = hosting.view!
-        barView.backgroundColor = .clear
-        barView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(barView)
+
+        // 内容长高（点播时长就绪后进度排出现）时 intrinsic 高度要跟着刷新，
+        // 否则面板卡在一行高，得等全屏/退屏逼一次重排才纠正
+        panel.sizingOptions = [.intrinsicContentSize]
+
+        // 底部面板：全宽贴宿主底缘，背景自然铺进 Home 指示条安全区，
+        // 内容由 SwiftUI 自身的安全区内边距让开
+        let panelView = panel.view!
+        panelView.backgroundColor = .clear
+        panelView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(panelView)
         NSLayoutConstraint.activate([
-            barView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            barView.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor,
-                                            constant: -14),
-            barView.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 14),
-            barView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -14),
-            barView.widthAnchor.constraint(lessThanOrEqualToConstant: 680),
+            panelView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            panelView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            panelView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+
+        // 中央大播放键：画面正中
+        let centerView = centerHost.view!
+        centerView.backgroundColor = .clear
+        centerView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(centerView)
+        NSLayoutConstraint.activate([
+            centerView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            centerView.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    /// 该点（本视图坐标）是否落在控制栏上：点按显隐、长按 2 倍速都要排除栏内触摸。
-    /// 栏已收起时恒为 false——否则底部那一条隐形区域会永远点不醒控制栏。
-    func isPointInBar(_ point: CGPoint) -> Bool {
+    /// 点按排除区：底部面板与中央大键。栏已收起时恒 false——否则底部那一条
+    /// 隐形区域会永远点不醒控制栏。
+    func isPointInControls(_ point: CGPoint) -> Bool {
         guard model.isBarVisible else { return false }
-        let barView = hosting.view!
-        return barView.bounds.contains(barView.convert(point, from: self))
+        let panelView = panel.view!
+        if panelView.bounds.contains(panelView.convert(point, from: self)) { return true }
+        let centerView = centerHost.view!
+        return centerView.bounds.contains(centerView.convert(point, from: self))
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        // 只认领控制栏上的触摸；其余交给下层（弹幕 cell 的点按、覆盖层手势）
+        // 只认领面板/大键上的触摸；其余交给下层（弹幕 cell 的点按、覆盖层手势）
         guard let hit = super.hitTest(point, with: event), hit !== self else { return nil }
         return hit
     }
 
-    /// 调试用：宿主与栏体的几何、可见性一目了然（`-playerDebug` 输出）
+    /// 调试用：面板与大键的几何、可见性一目了然（`-playerDebug` 输出）
     var debugBarInfo: String {
-        let bar = hosting.view!
-        return "host=\(frame) bar=\(bar.frame) inHost=\(bar.convert(bar.bounds, to: nil))"
-            + " vis=\(model.isBarVisible) alpha=\(bar.alpha) hidden=\(bar.isHidden)"
-            + " window=\(bar.window == nil ? "nil" : "ok")"
+        "panel=\(panel.view!.frame) center=\(centerHost.view!.frame)"
+            + " vis=\(model.isBarVisible)"
+            + " live=\(model.isLive) timeline=\(model.hasTimeline)"
+            + " dur=\(String(format: "%.1f", model.duration)) playing=\(model.isPlaying)"
+            + " window=\(panel.view!.window == nil ? "nil" : "ok")"
     }
 }
 #endif
