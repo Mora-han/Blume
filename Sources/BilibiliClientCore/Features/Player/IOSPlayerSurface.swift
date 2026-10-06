@@ -26,10 +26,6 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
     /// 长按画面 → 2 倍速，松开恢复（见 `handleHoldPress`）；nil = 不接长按
     var onBeginHoldFastForward: (() -> Void)? = nil
     var onEndHoldFastForward: (() -> Void)? = nil
-    /// 自绘控制栏配置：非 nil 时关掉系统控件条、挂上与 macOS 同款的自绘栏
-    /// （进度/倍速/弹幕/画质/画中画/AirPlay/全屏），全屏入口改走 AVKit 转场
-    /// selector、进出场动画保持原生。直播路径不传，沿用系统控件。
-    var controls: PlayerBarConfig? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -57,36 +53,6 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
             context.coordinator.danmaku = danmaku
         }
 
-        // 自绘控制栏：关掉系统控件条，接管进度/倍速/弹幕/画质/画中画/AirPlay/全屏。
-        // 挂在 contentOverlayView 上（弹幕层之上、空降卡之下），进出全屏时随覆盖层
-        // 一起被系统搬进全屏呈现——进出场动画仍是 AVKit 原生的那条路径。
-        if let controls, let overlay = controller.contentOverlayView {
-            controller.showsPlaybackControls = false
-            let model = PlayerBarModel()
-            model.apply(controls)
-            model.bind(player: player)
-            model.supportsPictureInPicture = AVPictureInPictureController.isPictureInPictureSupported()
-            model.onToggleFullscreen = { [weak controller] in
-                guard let controller else { return }
-                IOSPlayerSurface.toggleFullscreen(controller)
-            }
-            model.onTogglePictureInPicture = { [weak controller] in
-                guard let controller else { return }
-                IOSPlayerSurface.perform(controller, selector: "pictureInPictureButtonTapped:")
-            }
-            let host = PlayerControlsHostView(model: model)
-            host.frame = overlay.bounds
-            host.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            overlay.addSubview(host)
-            context.coordinator.controlsModel = model
-            context.coordinator.controlsHost = host
-            // 拖进度条期间把预览时间喂给弹幕层（与 macOS 同一条「拖动跟手」链路）
-            context.coordinator.danmaku?.scrubTime = { [weak model] in
-                guard let model, model.isScrubbing else { return nil }
-                return model.scrubPreview
-            }
-        }
-
         // 空降提示卡片也挂在 contentOverlayView 上：只有这样它才会跟着播放器
         // 一起进系统全屏（页面里的 SwiftUI 浮层在系统全屏时会被留在原地）。
         // 宿主视图按内容自适应尺寸并钉在右上角，因此卡片之外的区域不受影响。
@@ -111,47 +77,21 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
             ])
             context.coordinator.noticeHost = host
         }
-        // 手势双挂点：① controller.view——播放器根视图，页内**任何位置**的触摸
-        // （画面、黑边、letterbox）命中链都包含它，才是原生控制栏「点哪都响应」
-        // 的挂法；仅挂 contentOverlayView 时画面区域的触摸会被覆盖层之外的
-        // AVKit 视图截走（实测：只有非画面区域可唤起）。② contentOverlayView——
-        // 进全屏时它随覆盖层搬进全屏容器，而 controller.view 留在页内，
-        // 全屏里的触摸靠它兜底。一次点按最多命中其中一个挂点的 recognizer，
-        // handleBarTap 用 0.35s 时间戳去重，长按靠 holdActive 幂等。
-        var gestureTargets: [UIView] = [controller.view]
-        if let overlay = controller.contentOverlayView { gestureTargets.append(overlay) }
-        var holdPairs: [(view: UIView, hold: UILongPressGestureRecognizer)] = []
-
-        // 长按画面 2 倍速（松开恢复）；cancelsTouchesInView = false，面板按钮照旧
-        if let begin = onBeginHoldFastForward, let end = onEndHoldFastForward {
-            for target in gestureTargets {
-                let hold = UILongPressGestureRecognizer(
-                    target: context.coordinator,
-                    action: #selector(Coordinator.handleHoldPress(_:))
-                )
-                hold.minimumPressDuration = 0.3
-                hold.cancelsTouchesInView = false
-                target.addGestureRecognizer(hold)
-                holdPairs.append((target, hold))
-                if context.coordinator.holdGesture == nil {
-                    context.coordinator.holdGesture = hold
-                }
-            }
+        // 长按画面 2 倍速（松开恢复）：挂在 contentOverlayView 上——画面区域的
+        // 触摸 hit-test 会落在它（或其子视图）上，而系统控件（进度条/按钮）
+        // 在它之上、触摸不经过它，天然不会在拖进度条时误触发 2 倍速。
+        // cancelsTouchesInView = false：短按切换控件显隐、点击弹幕都完全照旧。
+        if let overlay = controller.contentOverlayView,
+           let begin = onBeginHoldFastForward, let end = onEndHoldFastForward {
+            let hold = UILongPressGestureRecognizer(
+                target: context.coordinator,
+                action: #selector(Coordinator.handleHoldPress(_:))
+            )
+            hold.minimumPressDuration = 0.3
+            hold.cancelsTouchesInView = false
+            overlay.addGestureRecognizer(hold)
             context.coordinator.onBeginHold = begin
             context.coordinator.onEndHold = end
-        }
-
-        // 点按画面切换自绘控制栏显隐。与长按 2 倍速手势互斥：tap 等 hold 先失败
-        // 才触发（快速点按不受影响，按住不放不会在松手时误切栏）。
-        if context.coordinator.controlsModel != nil {
-            for target in gestureTargets {
-                let tap = UITapGestureRecognizer(target: context.coordinator,
-                                                 action: #selector(Coordinator.handleBarTap(_:)))
-                if let hold = holdPairs.first(where: { $0.view === target })?.hold {
-                    tap.require(toFail: hold)
-                }
-                target.addGestureRecognizer(tap)
-            }
         }
 
         // 调试钩子：`-playerDebug dump|fullscreen`（见 `PlayerDebugHooks`），正常启动无此参数
@@ -167,7 +107,6 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
         if controller.player !== player {
             controller.player = player
-            context.coordinator.controlsModel?.bind(player: player)
         }
         guard let danmaku = context.coordinator.danmaku else { return }
         if danmaku.player !== player {
@@ -175,10 +114,6 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
         }
         danmaku.enabled = danmakuEnabled
         danmaku.apply(settings: danmakuSettings)
-        // 控制栏每次更新都吃最新配置（画质列表、空降标记、弹幕开关状态…）
-        if let controls {
-            context.coordinator.controlsModel?.apply(controls)
-        }
 
         if let host = context.coordinator.noticeHost {
             if let sponsorNotice {
@@ -197,11 +132,6 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
                                           coordinator: Coordinator) {
         coordinator.danmaku?.removeFromSuperview()
         coordinator.danmaku = nil
-        coordinator.controlsHost?.removeFromSuperview()
-        coordinator.controlsHost = nil
-        coordinator.controlsModel = nil
-        coordinator.holdGesture = nil
-        coordinator.barTapGesture = nil
         // 只有真的 addChild 过（parent 非空）才走解挂流程，`-noticeMode view` 下不addChild
         if coordinator.noticeHost?.parent != nil {
             coordinator.noticeHost?.willMove(toParent: nil)
@@ -215,53 +145,17 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
         var danmaku: DanmakuOverlayView?
         var noticeHost: UIHostingController<AnyView>?
 
-        // MARK: 自绘控制栏（`controls` 非 nil 时创建）
-        var controlsModel: PlayerBarModel?
-        var controlsHost: PlayerControlsHostView?
-        var holdGesture: UILongPressGestureRecognizer?
-        var barTapGesture: UITapGestureRecognizer?
-
         // MARK: 长按画面 2 倍速
         /// 长按开始/结束的回调（宿主接到 PlayerController 的 hold 入口）
         var onBeginHold: (() -> Void)?
         var onEndHold: (() -> Void)?
         private var holdActive = false
 
-        /// 点按画面：切换控制栏显隐。点在面板/中央大键上的触摸留给按钮自己。
-        @objc func handleBarTap(_ gesture: UITapGestureRecognizer) {
-            guard let view = gesture.view else { return }
-            let point = gesture.location(in: view)
-            // 点在控制面板/中央大键上不算（那是按钮自己的触摸）；画面其余区域
-            // ——包括弹幕墙上——一律切换控制栏。曾经在这里按「hitTest 命中弹幕层
-            // 就跳过」做过排除，但 DanmakuView.hitTest 对空区域返回的是**自身**
-            // （不是 nil），弹幕带覆盖整个画面，导致排除恒成立、栏再也唤不醒。
-            if let host = controlsHost,
-               host.isPointInControls(host.convert(point, from: view)) { return }
-            // 空降提示卡上的触摸留给卡片按钮（卡未展示时零尺寸，不会命中）
-            if let notice = noticeHost,
-               notice.view.bounds.contains(notice.view.convert(point, from: view)) { return }
-            // 双挂点下同一次点按可能被两个 recognizer 各报一次：时间戳去重，
-            // 否则「切隐藏」紧跟「切显现」等于没反应
-            let now = ProcessInfo.processInfo.systemUptime
-            guard now - lastBarToggleAt > 0.35 else { return }
-            lastBarToggleAt = now
-            // 手势回调由 UIKit 在主线程派发，进入 MainActor 语境再动状态中枢
-            MainActor.assumeIsolated {
-                controlsModel?.toggleBarOnTap()
-            }
-        }
-        private var lastBarToggleAt: Double = 0
-
         /// 长按画面：按住 2 倍速，松开/取消时恢复按住前的播放状态。
         /// 与 macOS 长按右方向键同一套语义（暂停中按住 → 以 2 倍速起播）。
         @objc func handleHoldPress(_ gesture: UILongPressGestureRecognizer) {
             switch gesture.state {
             case .began:
-                // 按在控制栏上不算长按：拖进度条、点按钮时不能误触 2 倍速
-                if let host = controlsHost, let view = gesture.view,
-                   host.isPointInControls(host.convert(gesture.location(in: view), from: view)) {
-                    return
-                }
                 guard !holdActive else { return }
                 holdActive = true
                 onBeginHold?()
@@ -367,13 +261,7 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
             _ playerViewController: AVPlayerViewController,
             willBeginFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator
         ) {
-            if PlayerDebugHooks.mode != nil {
-                PlayerDebugHooks.log("delegate: willBeginFullScreenPresentation")
-            }
             PlayerPresentationState.shared.setSystemFullscreen(true)
-            MainActor.assumeIsolated {
-                controlsModel?.setFullscreen(true)
-            }
             // 进入全屏的这一刻再关一次：退出时读这个开关的就是这个实例
             disablePauseOnFullscreenExit(playerViewController)
             startTrackingPlayback(playerViewController)
@@ -385,18 +273,9 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
             _ playerViewController: AVPlayerViewController,
             willEndFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator
         ) {
-            if PlayerDebugHooks.mode != nil {
-                PlayerDebugHooks.log("delegate: willEndFullScreenPresentation")
-            }
             startResumeLoopIfNeeded(playerViewController)
             coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-                if PlayerDebugHooks.mode != nil {
-                    PlayerDebugHooks.log("delegate: willEnd completion")
-                }
                 PlayerPresentationState.shared.setSystemFullscreen(false)
-                MainActor.assumeIsolated {
-                    self?.controlsModel?.setFullscreen(false)
-                }
                 self?.stopTrackingPlayback()
             }
         }
@@ -408,18 +287,6 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
             _ playerViewController: AVPlayerViewController,
             restoreUserInterfaceForFullScreenExitWithCompletionHandler completionHandler: @escaping (Bool) -> Void
         ) {
-            if PlayerDebugHooks.mode != nil {
-                let view = playerViewController.view!
-                var chain: [String] = []
-                var node = view.superview
-                while let current = node, chain.count < 5 {
-                    chain.append("\(type(of: current))")
-                    node = current.superview
-                }
-                PlayerDebugHooks.log("restore: window=\(view.window.map { "\($0.frame)" } ?? "nil")"
-                    + " frame=\(view.frame) inWindow=\(view.convert(view.bounds, to: nil))"
-                    + " chain=[\(chain.joined(separator: "->"))]")
-            }
             // AVKit 以这一刻量到的内嵌视图几何作为退出动画的目标帧。全屏期间整棵
             // 内嵌视图树脱离窗口，同步交差时它常常还没挂回来，目标量错就变成
             // 「先缩到屏幕中间、再跳回原位」的两段式动画。推迟一拍让恢复挂接与
@@ -428,49 +295,6 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
                 completionHandler(true)
             }
         }
-    }
-
-    // MARK: - 全屏 / 画中画入口（探测私有 selector）
-
-    /// 进/出全屏切换。`showsPlaybackControls = false` 后系统按钮不存在，改走
-    /// AVKit 自己的转场 selector（与 macOS 侧 `enterFullScreen:` 的探测是同一套
-    /// 做法），进出场动画仍是系统原生路径。
-    static func toggleFullscreen(_ controller: AVPlayerViewController) {
-        let exiting = PlayerPresentationState.shared.isSystemFullscreen
-        let names = exiting
-            ? ["exitFullscreen:", "exitFullScreenAnimated:completionHandler:",
-               "exitFullScreenWithCompletion:"]
-            : ["enterFullScreen:", "enterFullScreenAnimated:completionHandler:",
-               "enterFullScreenWithCompletion:"]
-        if PlayerDebugHooks.mode != nil {
-            PlayerDebugHooks.log("toggle: exiting=\(exiting) trying=\(names.joined(separator: ","))")
-        }
-        for name in names where perform(controller, selector: name) {
-            if PlayerDebugHooks.mode != nil {
-                PlayerDebugHooks.log("toggle: hit \(name)")
-            }
-            return
-        }
-        if PlayerDebugHooks.mode != nil {
-            PlayerDebugHooks.log("toggle: NO CANDIDATE RESPONDS")
-        }
-    }
-
-    /// 按名字调用控制器上的 selector（单参 sender 或带 Bool + completion 两种形态）；
-    /// 返回是否命中。候选列表里单参形态在前，正常系统上走不到 block 分支。
-    @discardableResult
-    static func perform(_ controller: AVPlayerViewController, selector name: String) -> Bool {
-        let selector = NSSelectorFromString(name)
-        guard controller.responds(to: selector) else { return false }
-        if name.contains("completionHandler") || name.contains("WithCompletion") {
-            typealias Transition = @convention(c) (AnyObject, Selector, Bool,
-                                                   @convention(block) () -> Void) -> Void
-            let call = unsafeBitCast(controller.method(for: selector), to: Transition.self)
-            call(controller, selector, true, {})
-        } else {
-            _ = controller.perform(selector, with: nil)
-        }
-        return true
     }
 }
 #endif

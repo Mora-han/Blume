@@ -259,9 +259,10 @@ public class DanmakuView: PlatformView {
         containerClick.delaysPrimaryMouseButtonEvents = false
         self.addGestureRecognizer(containerClick)
 #else
-        // iOS 不装点按手势：移动端「点按画面 = 切换控制栏」是更上位的交互
-        //（见 IOSPlayerSurface.handleBarTap），弹幕的点按冻结（danmakuDidTap）
-        // 是桌面交互，移动端保持 B 站 app 同款——点哪都只切控制栏
+        let bgTap = UITapGestureRecognizer(target: self, action: #selector(danmakuDidTap(_:)))
+        bgTap.delaysTouchesBegan = false
+        bgTap.delaysTouchesEnded = false
+        self.addGestureRecognizer(bgTap)
 #endif
     }
     
