@@ -216,6 +216,9 @@ final class DanmakuEngine {
     private static let bottomReserve: CGFloat = 40
     /// 播放头跳变超过该值视为 seek（快进/快退/拖进度条/切分P）
     private static let seekThreshold: Double = 3.0
+    /// 暂停下播放头的最小可感知变化：超过即视为 seek（拖进度条时两端都在暂停中
+    /// 逐拍推进播放头，必须每拍回填弹幕才会"跟手"）
+    private static let pausedSeekEpsilon: Double = 0.01
     /// 弹幕最长生存时长：seek 后按它回填画面中部
     private static let maxLife: Double = 10
 
@@ -234,6 +237,10 @@ final class DanmakuEngine {
     /// 当前舞台基准尺寸与缩放比例：弹幕的坐标、字号、轨道都基于它
     private(set) var stageSize: CGSize = .zero
     private var stageScale: CGFloat = 1
+    /// 横滚弹幕的发射入口（舞台坐标，= 屏幕右缘）；见 `setEntryWidth`
+    private var entryWidth: CGFloat = 0
+    /// 弹幕排版缓存：key = 条目 id + 时间 + 滚动时长；见 `makeModel`
+    private var modelCache: [String: BilibiliDanmakuModel] = [:]
     /// 最近一次应用到弹幕视图上的播放倍速（长按右方向键 2 倍速时跟随）
     private var appliedRate: Float = 0
     /// 最近一次应用的外观设置（避免每帧 updateNSView 都重设一遍库属性）
@@ -326,6 +333,8 @@ final class DanmakuEngine {
                 || abs(size.height - stageSize.height) > 0.5 else { return }
         stageSize = size
         stageScale = min(max(size.width / Self.baseWidth, 0.45), 5)
+        // 排版缓存的字号/轨道尺寸都绑在 stageScale 上，换基准后全部作废
+        modelCache.removeAll()
         let frame = CGRect(origin: .zero, size: size)
         for view in views {
             view.frame = frame
@@ -334,6 +343,17 @@ final class DanmakuEngine {
             view.trackHeight = Self.rowHeight * stageScale
             view.recalculateTracks()
         }
+    }
+
+    /// 横滚弹幕的发射入口（舞台坐标）= 视口宽 ÷ 舞台缩放，也就是**屏幕右缘**。
+    ///
+    /// 舞台层按「全屏跟随比例 × 字号缩放」缩放时，舞台右缘落在屏幕内侧
+    /// （默认跟随 0.8、全屏下差约 8%~18% 屏宽），从舞台右缘发射的弹幕会
+    /// 凭空出现在画面里。由 `DanmakuOverlayView.layoutStages` 每次布局同步写入。
+    func setEntryWidth(_ width: CGFloat) {
+        guard width > 1, abs(width - entryWidth) > 0.5 else { return }
+        entryWidth = width
+        for view in views { view.entryX = width }
     }
 
     // MARK: - 每帧推进
@@ -349,8 +369,14 @@ final class DanmakuEngine {
             for view in views { view.playingSpeed = playingRate }
         }
 
-        // seek：清屏并按新播放头回填画面中部（而不是让旧弹幕继续飘走）
-        if playerTime < lastPlayerTime || playerTime - lastPlayerTime > Self.seekThreshold {
+        // seek / 拖进度条：清屏并按新播放头回填（而不是让旧弹幕继续飘走）。
+        // 三种情况都走回填：回退（方向即证据）、前进超过阈值（真 seek）、
+        // **暂停态下的任何可感知变化** —— 拖动进度条时播放头是逐拍连续推进的
+        // （macOS 喂 scrub 预览时间，iOS 系统控件直接 seek），30Hz 逐拍回填
+        // 就是「拉得快弹幕动得快、回拉弹幕倒退」的跟手体验。
+        let delta = playerTime - lastPlayerTime
+        if delta < 0 || delta > Self.seekThreshold
+            || (!isPlaying && abs(delta) > Self.pausedSeekEpsilon) {
             reseed(at: playerTime, isPlaying: isPlaying)
             lastPlayerTime = playerTime
             return
@@ -411,12 +437,26 @@ final class DanmakuEngine {
                 target.shoot(danmaku: model)
             }
         }
-        nextIndex = firstIndex(atOrAfter: time)
+        // 循环退出时 index 正好指向第一条 time > 播放头的弹幕——与上面
+        // `time <= playerTime` 的回填口径严格互补，等于播放头时刻的那条
+        // 不会被下一拍重复发射
+        nextIndex = index
     }
 
     private func makeModel(_ item: DanmakuItem, duration: Double) -> BilibiliDanmakuModel {
-        BilibiliDanmakuModel(item: item, stageScale: stageScale,
-                             duration: duration, renderScale: displayDensity)
+        // 排版缓存：拖进度条时每拍都在回填同一批弹幕，逐拍重建（每条两次
+        // CTLineCreateWithAttributedString）是主要开销。字号/行高绑 stageScale
+        //（setStage 时整表作废），位图密度在命中时对齐当前值。
+        let key = "\(item.id)\u{1F}\(item.time)\u{1F}\(Int(duration * 10))"
+        if let cached = modelCache[key] {
+            cached.renderScale = displayDensity
+            return cached
+        }
+        let model = BilibiliDanmakuModel(item: item, stageScale: stageScale,
+                                         duration: duration, renderScale: displayDensity)
+        if modelCache.count >= 2000 { modelCache.removeAll() }
+        modelCache[key] = model
+        return model
     }
 
     /// 换屏 / 分辨率变化时更新 backing scale（缓存键里带密度，不会误命中旧图）

@@ -154,6 +154,12 @@ final class DanmakuPlayerView: AVPlayerView {
             let view = DanmakuOverlayView(engine: engine, player: player)
             view.enabled = danmakuEnabled
             if let danmakuSettings { view.apply(settings: danmakuSettings) }
+            // 拖进度条期间把预览时间喂给弹幕层：拖动中 player.currentTime 不动，
+            // 弹幕必须按预览时间逐拍回填才会「跟手」（拉快动快、回拉倒退）
+            view.scrubTime = { [weak self] in
+                guard let self, self.controlsModel.isScrubbing else { return nil }
+                return self.controlsModel.scrubPreview
+            }
             view.translatesAutoresizingMaskIntoConstraints = false
             overlay.addSubview(view)
             NSLayoutConstraint.activate([

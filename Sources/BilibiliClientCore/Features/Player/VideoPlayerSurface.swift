@@ -37,7 +37,10 @@ struct VideoPlayerSurface: View {
                                  danmakuSettings: danmakuSettings,
                                  sponsorNotice: playerController.sponsorNotice,
                                  onSponsorUndo: { playerController.undoSponsorAction() },
-                                 onSponsorDismiss: { playerController.dismissSponsorNotice() })
+                                 onSponsorDismiss: { playerController.dismissSponsorNotice() },
+                                 // 长按画面 2 倍速：复用 macOS 长按右方向键的同一套入口
+                                 onBeginHoldFastForward: { playerController.beginHoldFastForward() },
+                                 onEndHoldFastForward: { playerController.endHoldFastForward() })
                     .id(player)
                 #endif
             }

@@ -23,6 +23,9 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
     let sponsorNotice: SponsorNotice?
     let onSponsorUndo: () -> Void
     let onSponsorDismiss: () -> Void
+    /// 长按画面 → 2 倍速，松开恢复（见 `handleHoldPress`）；nil = 不接长按
+    var onBeginHoldFastForward: (() -> Void)? = nil
+    var onEndHoldFastForward: (() -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -74,6 +77,23 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
             ])
             context.coordinator.noticeHost = host
         }
+        // 长按画面 2 倍速（松开恢复）：挂在 contentOverlayView 上——画面区域的
+        // 触摸 hit-test 会落在它（或其子视图）上，而系统控件（进度条/按钮）
+        // 在它之上、触摸不经过它，天然不会在拖进度条时误触发 2 倍速。
+        // cancelsTouchesInView = false：短按切换控件显隐、点击弹幕都完全照旧。
+        if let overlay = controller.contentOverlayView,
+           let begin = onBeginHoldFastForward, let end = onEndHoldFastForward {
+            let hold = UILongPressGestureRecognizer(
+                target: context.coordinator,
+                action: #selector(Coordinator.handleHoldPress(_:))
+            )
+            hold.minimumPressDuration = 0.3
+            hold.cancelsTouchesInView = false
+            overlay.addGestureRecognizer(hold)
+            context.coordinator.onBeginHold = begin
+            context.coordinator.onEndHold = end
+        }
+
         // 调试钩子：`-playerDebug dump|fullscreen`（见 `PlayerDebugHooks`），正常启动无此参数
         PlayerDebugHooks.arm(controller: controller)
         return controller
@@ -124,6 +144,29 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
     final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
         var danmaku: DanmakuOverlayView?
         var noticeHost: UIHostingController<AnyView>?
+
+        // MARK: 长按画面 2 倍速
+        /// 长按开始/结束的回调（宿主接到 PlayerController 的 hold 入口）
+        var onBeginHold: (() -> Void)?
+        var onEndHold: (() -> Void)?
+        private var holdActive = false
+
+        /// 长按画面：按住 2 倍速，松开/取消时恢复按住前的播放状态。
+        /// 与 macOS 长按右方向键同一套语义（暂停中按住 → 以 2 倍速起播）。
+        @objc func handleHoldPress(_ gesture: UILongPressGestureRecognizer) {
+            switch gesture.state {
+            case .began:
+                guard !holdActive else { return }
+                holdActive = true
+                onBeginHold?()
+            case .ended, .cancelled, .failed:
+                guard holdActive else { return }
+                holdActive = false
+                onEndHold?()
+            default:
+                break
+            }
+        }
 
         /// 播放器最近一次**进入暂停**的时刻：系统暂停可能发生在 `willEnd` 回调之前的
         /// 几帧里，光看回调那一刻的状态会漏（见 `wasPlayingBeforeExit`）

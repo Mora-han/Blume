@@ -34,6 +34,12 @@ final class DanmakuOverlayView: PlatformView {
         }
     }
 
+    /// 拖动进度条期间的时间源：返回非 nil 即「正在拖动，弹幕按这个预览时间推进」。
+    ///
+    /// macOS 自绘控制栏拖动中只更新 `scrubPreview`、`player.currentTime()` 纹丝不动，
+    /// 不喂预览时间弹幕就会僵在原地；松手后回 nil，恢复读播放头。
+    var scrubTime: (() -> Double?)?
+
     /// 滚动 + 顶部弹幕舞台：绕画面**上边**缩放
     private let topStage = PlatformView()
     /// 底部固定弹幕舞台：绕画面**下边**缩放
@@ -337,6 +343,10 @@ final class DanmakuOverlayView: PlatformView {
     private func layoutStages(scale: CGFloat, viewport: CGRect) {
         let base = stageSize
         guard base.width > 1, base.height > 1 else { return }
+        // 弹幕横向发射入口 = 视口右缘换算回舞台坐标（舞台按 scale 缩放）。
+        // 少了这一步，「全屏跟随比例 < 1 或字号 ≠ 1」时舞台右缘在屏幕内侧，
+        // 弹幕会凭空出现在画面里而不是贴着屏幕右缘滑入。
+        engine.setEntryWidth(viewport.width / scale)
         #if os(macOS)
         // 绕上边缩放：p → p * scale + (0, baseH * (1 - scale))。
         // 注意 CATransform3DConcat(a, b) 的语义是"先 a 再 b"，所以要写成
@@ -460,9 +470,12 @@ final class DanmakuOverlayView: PlatformView {
     private func tick() {
         guard enabled, let player else { return }
         if let scale = windowScale { engine.setRenderScale(scale) }
-        let time = player.currentTime().seconds
+        // 拖动进度条期间用预览时间当播放头（player.currentTime 不动），
+        // 并按「未播放」喂引擎：弹幕钉在拖动位置、逐拍按 progress 回填
+        let scrubbed = scrubTime?()
+        let time = scrubbed ?? player.currentTime().seconds
         guard time.isFinite else { return }
-        let playing = player.timeControlStatus == .playing
+        let playing = scrubbed == nil && player.timeControlStatus == .playing
 
         if stageNeedsRefresh, CACurrentMediaTime() - viewportChangedAt >= Self.rebuildQuietPeriod {
             let size = stageViewport.size

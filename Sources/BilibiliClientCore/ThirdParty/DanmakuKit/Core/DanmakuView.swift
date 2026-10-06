@@ -226,6 +226,12 @@ public class DanmakuView: PlatformView {
         }
     }
     
+    /// 横滚弹幕的发射入口（舞台坐标）：由 `DanmakuEngine` 按「视口宽 ÷ 舞台缩放」写入，
+    /// 即**屏幕右缘**换算回舞台坐标的位置。舞台层按"全屏跟随比例/字号缩放"缩放时
+    /// 舞台右缘在屏幕内侧，从 `bounds.width` 发射会让弹幕凭空出现在画面里。
+    /// 0 = 未设置，轨道退回 `bounds.width`（原行为）。
+    public var entryX: CGFloat = 0
+
     private var danmakuPool: [String: [DanmakuCell]] = [:]
     
     private var floatingTracks: [DanmakuTrack] = []
@@ -776,6 +782,10 @@ private extension DanmakuView {
             cell = cls.init(frame: frame)
             cell?.model = danmaku
         } else {
+            // 池化复用的 cell 带着上一条弹幕的旧位图：先清掉，否则新位图
+            // 渲染完成前会闪出旧文字（缓存命中时紧随其后的 redraw() 会同步换新图，
+            // 缓存 miss 则 contents 为 nil，触发轨道的「就绪后再启动动画」挂起）。
+            cell?.backingLayer?.contents = nil
             cell?.frame = frame
             cell?.model = danmaku
             delegate?.danmakuView(self, dequeueReusable: cell!)

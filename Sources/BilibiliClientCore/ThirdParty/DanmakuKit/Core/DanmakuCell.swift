@@ -14,10 +14,21 @@ import QuartzCore
 open class DanmakuCell: PlatformView {
 
     public var model: DanmakuCellModel?
-    
+
     public internal(set) var animationTime: TimeInterval = 0
-    
+
     var animationBeginTime: TimeInterval = 0
+
+    /// 位图就绪后要补启动的滚动动画。
+    ///
+    /// 位图是异步渲染的（`DanmakuAsyncLayer` 后台画完再回填 `contents`），
+    /// 若动画在内容就绪前就开跑，首帧可见位置已经滑进右边缘内侧——表现为
+    /// 「弹幕在右侧附近瞬间出现」。轨道在 `addAnimation` 里发现 `contents == nil`
+    /// 时挂起（写入本闭包），`didDisplay(true)` 时取出执行一次。
+    var resumeAnimation: (() -> Void)?
+
+    /// backing layer 的位图是否已就绪（异步渲染回填前为 nil）
+    var contentsReady: Bool { backingLayer?.contents != nil }
 
     #if canImport(UIKit)
     public override class var layerClass: AnyClass {
@@ -59,7 +70,14 @@ open class DanmakuCell: PlatformView {
     
     /// Overriding this method, you can get the timing after the content rendering.
     /// - Parameter finished: False if draw is cancelled
-    open func didDisplay(_ finished: Bool) {}
+    ///
+    /// 内容真正画完时补启动挂起的滚动动画（见 `resumeAnimation`）；
+    /// 被复用取消的那次（finished == false）不启动，等下一次渲染完成再启。
+    open func didDisplay(_ finished: Bool) {
+        guard finished, let resume = resumeAnimation else { return }
+        resumeAnimation = nil
+        resume()
+    }
     
     /// Overriding this method, you can get th timing of danmaku enter track.
     open func enterTrack() {}

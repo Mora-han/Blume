@@ -64,6 +64,15 @@ let FLOATING_ANIMATION_KEY = "FLOATING_ANIMATION_KEY"
 let TOP_ANIMATION_KEY = "TOP_ANIMATION_KEY"
 let DANMAKU_CELL_KEY = "DANMAKU_CELL_KEY"
 
+/// 横滚弹幕的横向起点（舞台坐标）。
+///
+/// 优先用引擎写入的「屏幕右缘」入口（`DanmakuView.entryX`）：舞台层按
+/// "全屏跟随比例 × 字号缩放" 缩放时，舞台右缘会落在屏幕**内侧**，从
+/// `bounds.width` 发射的弹幕会凭空出现在画面里。未设置时退回舞台宽（原行为）。
+private func scrollStartX(_ view: PlatformView) -> CGFloat {
+    max(view.bounds.width, (view as? DanmakuView)?.entryX ?? 0)
+}
+
 //MARK: DanmakuFloatingTrack
 
 class DanmakuFloatingTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
@@ -105,7 +114,9 @@ class DanmakuFloatingTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
         cells.append(danmaku)
         // 两端统一用 `frame`（视图坐标，Y 向下）：`layer.position` 的 Y 方向依赖图层几何，
         // 与 `frame` 未必一致，是 iOS 上弹幕上下颠倒的来源。
-        danmaku.frame = CGRect(x: view!.bounds.width, y: positionY - danmaku.bounds.height / 2.0, width: danmaku.bounds.width, height: danmaku.bounds.height)
+        // 起点用 scrollStartX：贴着**屏幕**右缘发射，而不是舞台右缘
+        let startX = scrollStartX(view!)
+        danmaku.frame = CGRect(x: startX, y: positionY - danmaku.bounds.height / 2.0, width: danmaku.bounds.width, height: danmaku.bounds.height)
         danmaku.model?.track = index
         prepare(danmaku: danmaku)
         addAnimation(to: danmaku)
@@ -119,12 +130,13 @@ class DanmakuFloatingTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
         guard let cellModel = cell.model else { return true }
         
         //1. 获取前一个cell剩余的运动时间
-        let preWidth = view!.bounds.width + cell.frame.width
-        let nextWidth = view!.bounds.width + danmaku.size.width
+        let startX = scrollStartX(view!)
+        let preWidth = startX + cell.frame.width
+        let nextWidth = startX + danmaku.size.width
         let preRight = max(cell.realFrame.maxX, 0)
         let preCellTime = min(preRight / preWidth * CGFloat(cellModel.displayTime), CGFloat(cellModel.displayTime))
         //2. 计算出路程差，减10防止刚好追上
-        let distance = view!.bounds.width - preRight - 10
+        let distance = startX - preRight - 10
         guard distance >= 0 else {
             //路程小于0说明当前轨道有一条弹幕刚发送
             return false
@@ -214,8 +226,11 @@ class DanmakuFloatingTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
     
     func sync(_ danmaku: DanmakuCell, at progress: Float) {
         guard let model = danmaku.model else { return }
-        let totalWidth = view!.frame.width + danmaku.bounds.width
-        let syncFrame = CGRect(x: view!.frame.width - totalWidth * CGFloat(progress), y: positionY - danmaku.bounds.height / 2.0, width: danmaku.bounds.width, height: danmaku.bounds.height)
+        // 起点与总路程都按 scrollStartX 算：progress = 1 时正好落在左缘外（-width），
+        // 与 addAnimation 的时长公式互为逆运算，拖动回填的位置才和动画口径一致
+        let startX = scrollStartX(view!)
+        let totalWidth = startX + danmaku.bounds.width
+        let syncFrame = CGRect(x: startX - totalWidth * CGFloat(progress), y: positionY - danmaku.bounds.height / 2.0, width: danmaku.bounds.width, height: danmaku.bounds.height)
         cells.append(danmaku)
         #if os(macOS)
         danmaku.backingLayer?.opacity = 1
@@ -233,8 +248,9 @@ class DanmakuFloatingTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
     }
     
     func canSync(_ danmaku: DanmakuCellModel, at progress: Float) -> Bool {
-        let totalWidth = view!.frame.width + danmaku.size.width
-        let syncFrame = CGRect(x: view!.frame.width - totalWidth * CGFloat(progress), y: positionY - danmaku.size.height / 2.0, width: danmaku.size.width, height: danmaku.size.height)
+        let startX = scrollStartX(view!)
+        let totalWidth = startX + danmaku.size.width
+        let syncFrame = CGRect(x: startX - totalWidth * CGFloat(progress), y: positionY - danmaku.size.height / 2.0, width: danmaku.size.width, height: danmaku.size.height)
         return cells.first(where: { (cell) -> Bool in
             // realFrame是presentationLayer的frame，只有坐标是可靠的，size并不可靠，因此这里要使用cell设置size
             let cellRealyFrame = CGRect(x: cell.realFrame.midX - cell.bounds.width / 2.0, y: cell.realFrame.midY - cell.bounds.height / 2.0, width: cell.bounds.width, height: cell.bounds.height)
@@ -277,8 +293,23 @@ class DanmakuFloatingTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
     
     private func addAnimation(to danmaku: DanmakuCell) {
         guard let cellModel = danmaku.model else { return }
+        // 位图未就绪（异步渲染还没回填 contents）：挂起启动，等 didDisplay(true)
+        // 补启动——否则首帧可见位置已经滑进右缘内侧，表现为「瞬间出现在画面里」。
+        // 位图缓存命中时 contents 已同步换图，走下面立即开跑，零延迟。
+        guard danmaku.contentsReady else {
+            danmaku.resumeAnimation = { [weak self, weak danmaku] in
+                // cell 可能已被 clean/复用：不在本轨道里就丢弃这次恢复
+                guard let self, let danmaku,
+                      self.cells.contains(where: { $0 === danmaku }) else { return }
+                self.addAnimation(to: danmaku)
+            }
+            return
+        }
+        danmaku.resumeAnimation = nil
         danmaku.animationBeginTime = CFAbsoluteTimeGetCurrent()
-        let rate = max(danmaku.frame.maxX / (view!.bounds.width + danmaku.frame.width), 0)
+        // rate = 剩余路程占比：从 scrollStartX 出发恰好 1，按 progress 回填后恰好 (1-progress)，
+        // 时长 = displayTime × rate / playingSpeed，速度恒为 (startX + width) / displayTime
+        let rate = max(danmaku.frame.maxX / (scrollStartX(view!) + danmaku.frame.width), 0)
         let animation = CABasicAnimation(keyPath: "position.x")
         animation.beginTime = CACurrentMediaTime()
         animation.duration = (cellModel.displayTime * Double(rate)) / Double(playingSpeed)
