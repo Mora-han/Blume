@@ -111,35 +111,47 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
             ])
             context.coordinator.noticeHost = host
         }
-        // 长按画面 2 倍速（松开恢复）：挂在 contentOverlayView 上——画面区域的
-        // 触摸 hit-test 会落在它（或其子视图）上，而系统控件（进度条/按钮）
-        // 在它之上、触摸不经过它，天然不会在拖进度条时误触发 2 倍速。
-        // cancelsTouchesInView = false：短按切换控件显隐、点击弹幕都完全照旧。
-        if let overlay = controller.contentOverlayView,
-           let begin = onBeginHoldFastForward, let end = onEndHoldFastForward {
-            let hold = UILongPressGestureRecognizer(
-                target: context.coordinator,
-                action: #selector(Coordinator.handleHoldPress(_:))
-            )
-            hold.minimumPressDuration = 0.3
-            hold.cancelsTouchesInView = false
-            overlay.addGestureRecognizer(hold)
-            context.coordinator.holdGesture = hold
+        // 手势双挂点：① controller.view——播放器根视图，页内**任何位置**的触摸
+        // （画面、黑边、letterbox）命中链都包含它，才是原生控制栏「点哪都响应」
+        // 的挂法；仅挂 contentOverlayView 时画面区域的触摸会被覆盖层之外的
+        // AVKit 视图截走（实测：只有非画面区域可唤起）。② contentOverlayView——
+        // 进全屏时它随覆盖层搬进全屏容器，而 controller.view 留在页内，
+        // 全屏里的触摸靠它兜底。一次点按最多命中其中一个挂点的 recognizer，
+        // handleBarTap 用 0.35s 时间戳去重，长按靠 holdActive 幂等。
+        var gestureTargets: [UIView] = [controller.view]
+        if let overlay = controller.contentOverlayView { gestureTargets.append(overlay) }
+        var holdPairs: [(view: UIView, hold: UILongPressGestureRecognizer)] = []
+
+        // 长按画面 2 倍速（松开恢复）；cancelsTouchesInView = false，面板按钮照旧
+        if let begin = onBeginHoldFastForward, let end = onEndHoldFastForward {
+            for target in gestureTargets {
+                let hold = UILongPressGestureRecognizer(
+                    target: context.coordinator,
+                    action: #selector(Coordinator.handleHoldPress(_:))
+                )
+                hold.minimumPressDuration = 0.3
+                hold.cancelsTouchesInView = false
+                target.addGestureRecognizer(hold)
+                holdPairs.append((target, hold))
+                if context.coordinator.holdGesture == nil {
+                    context.coordinator.holdGesture = hold
+                }
+            }
             context.coordinator.onBeginHold = begin
             context.coordinator.onEndHold = end
         }
 
         // 点按画面切换自绘控制栏显隐。与长按 2 倍速手势互斥：tap 等 hold 先失败
         // 才触发（快速点按不受影响，按住不放不会在松手时误切栏）。
-        if context.coordinator.controlsModel != nil,
-           let overlay = controller.contentOverlayView {
-            let tap = UITapGestureRecognizer(target: context.coordinator,
-                                             action: #selector(Coordinator.handleBarTap(_:)))
-            if let hold = context.coordinator.holdGesture {
-                tap.require(toFail: hold)
+        if context.coordinator.controlsModel != nil {
+            for target in gestureTargets {
+                let tap = UITapGestureRecognizer(target: context.coordinator,
+                                                 action: #selector(Coordinator.handleBarTap(_:)))
+                if let hold = holdPairs.first(where: { $0.view === target })?.hold {
+                    tap.require(toFail: hold)
+                }
+                target.addGestureRecognizer(tap)
             }
-            overlay.addGestureRecognizer(tap)
-            context.coordinator.barTapGesture = tap
         }
 
         // 调试钩子：`-playerDebug dump|fullscreen`（见 `PlayerDebugHooks`），正常启动无此参数
@@ -215,8 +227,7 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
         var onEndHold: (() -> Void)?
         private var holdActive = false
 
-        /// 点按画面：切换控制栏显隐。点在栏上（拖进度条/按按钮）与点在弹幕 cell 上
-        /// 的触摸都留给各自原有交互，不算切换。
+        /// 点按画面：切换控制栏显隐。点在面板/中央大键上的触摸留给按钮自己。
         @objc func handleBarTap(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view else { return }
             let point = gesture.location(in: view)
@@ -226,11 +237,20 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
             // （不是 nil），弹幕带覆盖整个画面，导致排除恒成立、栏再也唤不醒。
             if let host = controlsHost,
                host.isPointInControls(host.convert(point, from: view)) { return }
+            // 空降提示卡上的触摸留给卡片按钮（卡未展示时零尺寸，不会命中）
+            if let notice = noticeHost,
+               notice.view.bounds.contains(notice.view.convert(point, from: view)) { return }
+            // 双挂点下同一次点按可能被两个 recognizer 各报一次：时间戳去重，
+            // 否则「切隐藏」紧跟「切显现」等于没反应
+            let now = ProcessInfo.processInfo.systemUptime
+            guard now - lastBarToggleAt > 0.35 else { return }
+            lastBarToggleAt = now
             // 手势回调由 UIKit 在主线程派发，进入 MainActor 语境再动状态中枢
             MainActor.assumeIsolated {
                 controlsModel?.toggleBarOnTap()
             }
         }
+        private var lastBarToggleAt: Double = 0
 
         /// 长按画面：按住 2 倍速，松开/取消时恢复按住前的播放状态。
         /// 与 macOS 长按右方向键同一套语义（暂停中按住 → 以 2 倍速起播）。

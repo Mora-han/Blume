@@ -62,6 +62,9 @@ enum PlayerDebugHooks {
         case "probecycle":
             // 自绘控制栏需要的私有 selector 清单（一次性输出）
             probeSelectors(controller)
+            // 手势挂载自检：根视图与覆盖层上各挂了几个 recognizer（点按+长按双挂点）
+            log("gestures: root=\(controller.view.gestureRecognizers?.count ?? 0)"
+                + " overlay=\(controller.contentOverlayView?.gestureRecognizers?.count ?? 0)")
             // 全屏周期内每 0.1s 记录一次 inline 视图的几何与视图链——退出动画
             // 「缩错位置」的根因就看它在全屏期间/恢复时还挂没挂在窗口上
             startFrameWatch(controller)
