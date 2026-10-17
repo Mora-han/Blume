@@ -17,7 +17,12 @@ struct UserActionService {
         // 这两个值在网页上是**恒定的空值**（点了没表情就是空列表），不是动态内容。
         form["dm_img_list"] = "[]"
         form["dm_img_str"] = ""
-        try await APIClient.shared.postForm(path: "/x/web-interface/archive/like", form: form)
+        // `web_location` 是网页端埋点/风控用的页面位置标识（点赞按钮所在的 1315873）。
+        // 网页端的写操作都会带，缺了同样容易被判定为非网页来源。
+        form["web_location"] = "1315873"
+        // 走 WBI 签名：网页端的写操作一律签名（见 `APIClient.postForm(wbi:)`）。
+        try await APIClient.shared.postForm(path: "/x/web-interface/archive/like",
+                                            form: form, wbi: true)
     }
 
     func coin(aid: Int, bvid: String? = nil, multiply: Int) async throws {
@@ -32,7 +37,9 @@ struct UserActionService {
         // 投币同样要带这两个字段，否则回 -401。网页端它们也是恒定空值。
         form["dm_img_list"] = "[]"
         form["dm_img_str"] = ""
-        try await APIClient.shared.postForm(path: "/x/web-interface/coin/add", form: form)
+        form["web_location"] = "1315873"
+        try await APIClient.shared.postForm(path: "/x/web-interface/coin/add",
+                                            form: form, wbi: true)
     }
 
     /// 一键三连：同时点赞、投币 1 枚并收藏到默认收藏夹。
@@ -46,7 +53,9 @@ struct UserActionService {
             "dm_img_str": "",
         ]
         if let bvid, !bvid.isEmpty { form["bvid"] = bvid }
-        try await APIClient.shared.postForm(path: "/x/web-interface/archive/like/triple", form: form)
+        form["web_location"] = "1315873"
+        try await APIClient.shared.postForm(path: "/x/web-interface/archive/like/triple",
+                                            form: form, wbi: true)
     }
 
     func favorite(aid: Int, faved: Bool) async throws {

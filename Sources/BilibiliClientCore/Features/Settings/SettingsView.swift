@@ -326,7 +326,7 @@ struct SettingsView: View {
                 BiliImages.clearCaches()
                 cacheCleared = true
                 Task {
-                    try? await Task.sleep(for: .seconds(1.4))
+                    await Task.biliSleep(seconds: 1.4)
                     cacheCleared = false
                 }
             } label: {
@@ -448,10 +448,10 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .onChange(of: sponsorEnabled) { _, _ in notifySponsorSettingsChanged() }
-        .onChange(of: sponsorMode) { _, _ in notifySponsorSettingsChanged() }
-        .onChange(of: sponsorMutesSegments) { _, _ in notifySponsorSettingsChanged() }
-        .onChange(of: sponsorCategories) { _, _ in notifySponsorSettingsChanged() }
+        .biliOnChange(of: sponsorEnabled) { _, _ in notifySponsorSettingsChanged() }
+        .biliOnChange(of: sponsorMode) { _, _ in notifySponsorSettingsChanged() }
+        .biliOnChange(of: sponsorMutesSegments) { _, _ in notifySponsorSettingsChanged() }
+        .biliOnChange(of: sponsorCategories) { _, _ in notifySponsorSettingsChanged() }
     }
 
     /// 单个分类的开关。分类集合以逗号分隔字符串存，这里做一层读写映射。

@@ -21,7 +21,14 @@ struct VideoDetailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// iPhone 横屏（垂直方向紧凑）：此时可用高度不足以同时容纳 16:9 画面与信息区。
-    private var isCompactHeight: Bool { verticalSizeClass == .compact }
+    ///
+    /// **全屏期间刻意不算紧凑**：单栏（`adaptiveContent`）与横屏（`compactContent`）是
+    /// 两棵结构完全不同的视图树，转横屏一翻这一档，SwiftUI 就会把播放组件整个拆掉重建
+    /// —— 自建全屏的画面正挂在那个控制器上，控制器一死，全屏容器就成了没人 dismiss 的
+    /// 孤儿（表现为「退出全屏后一片黑」）。等全屏退出、状态解除，再让它正常换档。
+    private var isCompactHeight: Bool {
+        verticalSizeClass == .compact && !PlayerPresentationState.shared.isFullscreen
+    }
     /// 全局唯一的播放器：页面被导航栈销毁重建时，播放位置不跟着丢（见 `PlayerController.shared`）。
     @StateObject private var player = PlayerController.shared
     @State private var danmaku = DanmakuEngine()
@@ -126,13 +133,13 @@ struct VideoDetailView: View {
             PlayerDebugHooks.armOrientationIfNeeded()
             #endif
         }
-        .onChange(of: danmakuEnabled) { _, newValue in
+        .biliOnChange(of: danmakuEnabled) { _, newValue in
             PlaybackMenuState.shared.setDanmakuEnabled(newValue)
         }
-        .onChange(of: playbackWindow.isDetached) { _, newValue in
+        .biliOnChange(of: playbackWindow.isDetached) { _, newValue in
             PlaybackMenuState.shared.setDetached(newValue)
         }
-        .onChange(of: router.path.count) { _, newCount in
+        .biliOnChange(of: router.path.count) { _, newCount in
             // 隐藏标签里这一页的 `navBaseCount` 与全局计数是两回事：别的标签把深度动回
             // 这个数时会误判成「回到本页」，于是被暂停的播放器又被 `load()` 拉起来，
             // 出现两个标签同时出声。不可见时一律不响应。
@@ -150,13 +157,13 @@ struct VideoDetailView: View {
         .onDisappear {
             PlaybackMenuState.shared.unbind()
             closePlaybackWindow()
-            // iOS 的系统全屏（`AVPlayerViewController` 自带）会把整页盖住，SwiftUI 因此
-            // 也会发 `onDisappear` —— 可用户并没有离开播放页。按"离开"处理就会：一点
-            // 全屏就暂停、弹幕立刻消失，而且播放器一被拆掉，系统在退出时就失去了可以
-            // 平滑缩回去的落点，原生退出动画只能退化成下滑渐隐。
-            // 全屏中与否由 AVKit 的 delegate 回调给出（见 `IOSPlayerSurface`）；
+            // iOS 的全屏会把播放视图从页面里搬进全屏容器，SwiftUI 因此可能发一次
+            // `onDisappear` —— 可用户并没有离开播放页。按"离开"处理就会：一点
+            // 全屏就暂停、弹幕立刻消失，而且播放器一被拆掉，退出全屏时也失去了
+            // 可以平滑缩回去的落点。
+            // 全屏中与否由发起转场的那一方写进状态（见 `IOSPlayerViewController`）；
             // macOS 没有这个形态，恒为 false，行为与改动前完全一致。
-            guard !PlayerPresentationState.shared.isSystemFullscreen else { return }
+            guard !PlayerPresentationState.shared.isFullscreen else { return }
             // `onDisappear` 既可能是「被新页面盖住 / 切走标签」，也可能是「真的退出
             // 播放页」：两种情况都先原地暂停——进度留着、不再出声，也省掉重新拉流。
             player.pauseForNavigation()
@@ -180,7 +187,7 @@ struct VideoDetailView: View {
             visibilityBaseline = visible
             // keep-alive 之后，标签切走时本页只是被藏起来（不销毁），收不到
             // `onDisappear` —— 必须在这里镜像它的收尾，否则切走后播放器还在出声。
-            guard !PlayerPresentationState.shared.isSystemFullscreen else {
+            guard !PlayerPresentationState.shared.isFullscreen else {
                 return
             }
             if visible {
@@ -190,7 +197,7 @@ struct VideoDetailView: View {
                 pausePlayback()
             }
         }
-        .onChange(of: player.state) { _, state in
+        .biliOnChange(of: player.state) { _, state in
             if state == .ready { bindSystemPlayer() }
         }
         .sheet(isPresented: $showLogin) { LoginView() }
@@ -301,7 +308,7 @@ struct VideoDetailView: View {
                     adaptiveContent(view, size: proxy.size, wide: wide)
                 }
             }
-            .onChange(of: target, initial: true) { _, newValue in
+            .biliOnChange(of: target, initial: true) { _, newValue in
                 if !hasMeasuredLayout {
                     // 首次定档：不动画（此时渲染用的就是 target，改了也不会跳）
                     hasMeasuredLayout = true
@@ -684,10 +691,16 @@ struct VideoDetailView: View {
         player.state == .ready && player.player != nil && !playbackWindow.isOpen
     }
 
-    /// 视频下方那一行：观看人数、弹幕开关、分离窗口与清晰度切换。
-    /// 页内播放时这三个控件原本浮在画面上，现在统一收在这一行里，画面保持干净。
+    /// 视频下方那一行（仅 macOS）：观看人数、弹幕开关、分离窗口与清晰度切换。
+    ///
+    /// iOS 上这一行整行不再出现：弹幕开关、弹幕设置、画质、倍速都已经收进画面里的
+    /// 控制栏（见 `IOSPlayerControlOverlay`），观看人数画在画面左上角，再留一行就是
+    /// 同一批功能摆两处。macOS 保持原样。
     @ViewBuilder
     private var playbackToolbar: some View {
+        #if os(iOS)
+        EmptyView()
+        #else
         if player.player != nil {
             HStack(spacing: 16) {
                 if let text = player.onlineText {
@@ -730,7 +743,7 @@ struct VideoDetailView: View {
                     DanmakuSettingsCard()
                         // iPhone 上 popover 默认会自适应成 sheet / 全屏 cover，
                         // 一个设置小卡片被拉成整屏很突兀；显式要求紧凑宽度下仍按 popover 呈现。
-                        .presentationCompactAdaptation(.popover)
+                        .biliPresentationCompactPopover()
                 }
 
                 // iOS 上这里原本还挂着一个倍速 Menu（因为系统 AVPlayerViewController
@@ -785,6 +798,7 @@ struct VideoDetailView: View {
                 }
             }
         }
+        #endif
     }
 
     private func infoRow(_ view: VideoDetailData.VideoView) -> some View {
@@ -818,7 +832,7 @@ struct VideoDetailView: View {
     /// UP 主头像 + 昵称 + 关注按钮
     @ViewBuilder
     private func ownerSection(_ view: VideoDetailData.VideoView) -> some View {
-        NavigationLink(value: UpRoute(mid: view.owner.mid)) {
+        BiliLink(value: UpRoute(mid: view.owner.mid)) {
             HStack(spacing: 8) {
                 RemoteImage(url: Formatters.https(view.owner.face ?? ""), variant: .avatar)
                     .frame(width: 30, height: 30)
@@ -983,7 +997,7 @@ struct VideoDetailView: View {
             // 不能把 ShareLink 包进 Menu——菜单关闭后分享面板失去锚点，
             // 会改从窗口顶部弹出（上一版的 bug）。
             if let shareURL {
-                ShareLink(item: shareURL) {
+                biliShareButton(item: shareURL) {
                     VStack(spacing: 3) {
                         Image(systemName: "arrowshape.turn.up.right")
                         Text("分享")
@@ -992,8 +1006,8 @@ struct VideoDetailView: View {
                     .foregroundStyle(.primary)
                     .contentShape(Rectangle())
                 }
-                // ShareLink 默认是带底色/边框的按钮样式，在这条「图标+文字」的栏里
-                // 会多出一层遮罩；改成 .plain 与点赞/投币/收藏/稍后再看完全一致。
+                // 新系统是 ShareLink（自带按钮样式，这里改成 .plain 与点赞/投币/收藏/
+                // 稍后再看一致）；iOS 15 是普通按钮 + UIActivityViewController。
                 .buttonStyle(.plain)
                 .hoverScale(scale: 1.06)
                 .help("分享这个视频")
@@ -1048,19 +1062,32 @@ struct VideoDetailView: View {
 
     // MARK: - 长按蓄力反馈
 
-    /// 按下点赞按钮：启动 0.6s 蓄力进度计时，驱动三枚图标逐一亮起。
+    /// 按下点赞按钮：**先确认是长按**，确认后才开始蓄力动画。
+    ///
+    /// 不能一按下就亮动画：`onPressingChanged` 在「按下的瞬间」就回调 true，
+    /// 普通点一下点赞会立刻把蓄力 HUD 弹出来、松手又收掉，看起来就是
+    /// 「点一下闪一下」。所以这里先等一个确认窗口（`chargeConfirmDelay`），
+    /// 窗口内松手就什么都不显示（那只是一次点按，由点按手势处理点赞）；
+    /// 真的按住才亮起，并按剩余时间走完进度。
     private func beginLikeCharge() {
         likeChargeTask?.cancel()
-        likePressActive = true
+        // 还没确认是长按：先保持隐藏，别闪
+        likePressActive = false
         likePressProgress = 0
         likeChargedPulse = false
         likeChargeTask = Task { @MainActor in
+            // 确认窗口：短于此值的按压按点按处理
+            await Task.biliSleep(seconds: Self.chargeConfirmDelay)
+            guard !Task.isCancelled else { return }
+            // 确认是长按了，才亮出蓄力 HUD
+            likePressActive = true
+            let chargeDuration = max(0.6 - Self.chargeConfirmDelay, 0.1)
             let start = Date()
             while !Task.isCancelled {
-                let progress = min(Date().timeIntervalSince(start) / 0.6, 1)
+                let progress = min(Date().timeIntervalSince(start) / chargeDuration, 1)
                 likePressProgress = progress
                 if progress >= 1 { break }
-                try? await Task.sleep(for: .milliseconds(16))
+                await Task.biliSleep(seconds: 0.016)
             }
         }
     }
@@ -1074,6 +1101,10 @@ struct VideoDetailView: View {
         likeChargedPulse = false
     }
 
+    /// 长按蓄力的「确认窗口」：按压短于它按点按处理（不显示蓄力 HUD）。
+    /// 取值要让点按明显不闪，又不至于让真正的长按觉得迟钝。
+    private static let chargeConfirmDelay: TimeInterval = 0.22
+
     /// 蓄满触发三连时的脉冲：胶囊放大一下再回落。
     private func pulseCharged() {
         guard likePressActive else { return }
@@ -1081,7 +1112,7 @@ struct VideoDetailView: View {
             likeChargedPulse = true
         }
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(380))
+            await Task.biliSleep(seconds: 0.38)
             guard !Task.isCancelled else { return }
             withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
                 likeChargedPulse = false
@@ -1425,7 +1456,7 @@ struct VideoDetailView: View {
     /// 视频 TAG 实色小卡片；点击用标签内容进入搜索页。
     private func tagButton(_ tag: VideoTagData) -> some View {
         Button {
-            router.path.append(SearchRoute(query: tag.tagName))
+            router.path.append(AppRoute(search: tag.tagName))
         } label: {
             Text(tag.tagName)
                 .font(.callout)

@@ -5,7 +5,11 @@ let package = Package(
     name: "BilibiliClient",
     // macOS 是原有目标平台；iOS（iPhone / iPad）是新增平台，仅新增声明，
     // 不改变 macOS 侧的构建、产物与发布流程。
-    platforms: [.macOS(.v26), .iOS(.v26)],
+    //
+    // iOS 部署目标下探到 15.0：新系统上继续走原生新 UI（液态玻璃、zoom 转场、
+    // 顶栏共享背景…），旧系统由 `Support/Compat*.swift` 的兼容层逐项降级。
+    // 分档说明见 `Sources/BilibiliClientCore/Support/Compatibility.swift` 顶部。
+    platforms: [.macOS(.v26), .iOS(.v15)],
     // 显式声明产品。虽然 SwiftPM 会为每个 target 隐式生成同名产物，但 Xcode 的
     // 工程引用（`Xcode/BilibiliClient.xcodeproj` 里对 `BilibiliClientCore` 的依赖）
     // 必须能找到显式声明的 library product，否则报 "Missing package product"。
@@ -20,8 +24,6 @@ let package = Package(
         .package(url: "https://github.com/kean/Nuke.git", from: "12.8.0"),
         // 自动更新：EdDSA 签名校验的 appcast + 增量更新（macOS 12+）
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.0"),
-        // 富文本渲染：评论 / 动态 / 简介里的链接、@、表情按 AttributedString 排版
-        .package(url: "https://github.com/gonzalezreal/textual", from: "0.3.0"),
         // 数据结构：Deque 是真正的双端队列，直播弹幕缓冲的出队从 O(n) 降到 O(1)
         .package(url: "https://github.com/apple/swift-collections.git", from: "1.6.0"),
         // 日志门面：统一入口接到系统 os_log（后端见 Core/Support/Logging.swift）
@@ -35,7 +37,6 @@ let package = Package(
             dependencies: [
                 .product(name: "Nuke", package: "Nuke"),
                 .product(name: "NukeUI", package: "Nuke"),
-                .product(name: "Textual", package: "textual"),
                 .product(name: "Collections", package: "swift-collections"),
                 .product(name: "Logging", package: "swift-log"),
             ],

@@ -29,14 +29,14 @@ struct LiveFeedView: View {
                 } else {
                     VideoFeedLayout(mode: displayMode) {
                         ForEach(usableRooms) { room in
-                            NavigationLink(value: LiveRoute(room: room)) {
+                            BiliLink(value: LiveRoute(room: room)) {
                                 LiveCardView(room: room)
                             }
                             .buttonStyle(.plain)
                         }
                     } rowContent: {
                         ForEach(usableRooms) { room in
-                            NavigationLink(value: LiveRoute(room: room)) {
+                            BiliLink(value: LiveRoute(room: room)) {
                                 MediaListRow(
                                     coverURL: room.cover,
                                     title: room.title ?? "未知直播",

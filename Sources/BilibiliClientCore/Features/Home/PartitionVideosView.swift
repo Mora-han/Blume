@@ -35,7 +35,7 @@ struct PartitionVideosView: View {
                     VideoFeedLayout(mode: displayMode) {
                         ForEach(usableVideos.indices, id: \.self) { index in
                             let video = usableVideos[index]
-                            NavigationLink(value: video.bvid ?? "") {
+                            BiliLink(value: video.bvid ?? "") {
                                 VideoCardView(
                                     bvid: video.bvid ?? "",
                                     title: video.title ?? "未知标题",
@@ -52,7 +52,7 @@ struct PartitionVideosView: View {
                     } rowContent: {
                         ForEach(usableVideos.indices, id: \.self) { index in
                             let video = usableVideos[index]
-                            NavigationLink(value: video.bvid ?? "") {
+                            BiliLink(value: video.bvid ?? "") {
                                 MediaListRow(
                                     coverURL: video.pic ?? "",
                                     title: video.title ?? "未知标题",

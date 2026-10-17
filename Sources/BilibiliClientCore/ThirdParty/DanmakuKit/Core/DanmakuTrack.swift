@@ -73,6 +73,25 @@ private func scrollStartX(_ view: PlatformView) -> CGFloat {
     max(view.bounds.width, (view as? DanmakuView)?.entryX ?? 0)
 }
 
+/// 「居中」类弹幕（顶部/底部）的横向居中基准。
+///
+/// 必须用 `entryX` 而不是 `bounds.width`：舞台层是按 `displayScale` 缩放后
+/// 再摆放的，`bounds.width` 恒为**页内基准宽**（建立舞台时定下，全屏后不变）。
+/// 全屏时可见宽度换算回舞台坐标是 `视口宽 ÷ 缩放`（= `entryX`），两者不等，
+/// 用 `bounds.width` 居中就会把顶部/底部弹幕摆到「页内中心」的位置上——
+/// 视觉上就是「全屏时居中弹幕没有居中」。
+///
+/// 实测（横屏视频 + 强制旋转，全屏过渡 scale 从 0.24 平滑走到 1.62）：
+/// 旧公式把屏幕中心 200.8 处的弹幕摆到了 321.3（偏 120pt）；改用 entryX 后
+/// 回到 200.8，与视口中心逐点相等。
+private func centeredOriginX(_ view: PlatformView, cellWidth: CGFloat) -> CGFloat {
+    // entryX = 当前可见宽度（舞台坐标）= 视口宽 ÷ 舞台缩放，由 overlay 每次布局写入。
+    // 没写过（0）时退回舞台基准宽——那是「还没进过布局」的初始状态。
+    let entry = (view as? DanmakuView)?.entryX ?? 0
+    let visible = entry > 0 ? entry : view.bounds.width
+    return (visible - cellWidth) / 2.0
+}
+
 //MARK: DanmakuFloatingTrack
 
 class DanmakuFloatingTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
@@ -341,7 +360,7 @@ class DanmakuVerticalTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
         didSet {
             cells.forEach {
                 // 统一用 `frame`（视图坐标，Y 向下），见 `DanmakuFloatingTrack.positionY` 的说明。
-                let originX = (view!.bounds.width - $0.bounds.width) / 2.0
+                let originX = centeredOriginX(view!, cellWidth: $0.bounds.width)
                 let originY = positionY - $0.bounds.height / 2.0
                 $0.frame.origin = CGPoint(x: originX, y: originY)
             }
@@ -371,7 +390,7 @@ class DanmakuVerticalTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
     func shoot(danmaku: DanmakuCell) {
         cells.append(danmaku)
         // 统一用 `frame`（视图坐标，Y 向下），见 `DanmakuFloatingTrack.positionY` 的说明。
-        let originX = (view!.bounds.width - danmaku.bounds.width) / 2.0
+        let originX = centeredOriginX(view!, cellWidth: danmaku.bounds.width)
         let originY = positionY - danmaku.bounds.height / 2.0
         danmaku.frame = CGRect(x: originX, y: originY, width: danmaku.bounds.width, height: danmaku.bounds.height)
         danmaku.backingLayer?.opacity = 1
@@ -451,7 +470,9 @@ class DanmakuVerticalTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
         danmaku.animationTime = model.displayTime * Double(progress)
         danmaku.model?.track = index
         // 统一用 `frame`（视图坐标，Y 向下），见 `DanmakuFloatingTrack.positionY` 的说明。
-        let originX = (view!.bounds.width - danmaku.bounds.width) / 2.0
+        // 居中同样按**当前可见宽度**算（见 `centeredOriginX`）：拖动回填时若用
+        // 舞台基准宽，全屏下回填出来的位置会和播放中的位置对不上。
+        let originX = centeredOriginX(view!, cellWidth: danmaku.bounds.width)
         let originY = positionY - danmaku.bounds.height / 2.0
         danmaku.frame = CGRect(x: originX, y: originY, width: danmaku.bounds.width, height: danmaku.bounds.height)
         danmaku.backingLayer?.opacity = 1
@@ -504,7 +525,7 @@ class DanmakuVerticalTrack: NSObject, DanmakuTrack, CAAnimationDelegate {
         #if os(macOS)
         // Ensure horizontally centered before scheduling fade-out, matching DanmuKitMac
         if let vw = view {
-            let originX = (vw.bounds.width - danmaku.bounds.width) / 2.0
+            let originX = centeredOriginX(vw, cellWidth: danmaku.bounds.width)
             let originY = positionY - danmaku.bounds.height / 2.0
             danmaku.frame.origin = CGPoint(x: originX, y: originY)
         }

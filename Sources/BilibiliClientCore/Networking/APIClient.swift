@@ -229,15 +229,23 @@ final class APIClient {
     }
 
     /// POST 表单请求（用于观看进度上报等），只校验 code/message。
+    ///
+    /// - Parameter wbi: 是否给表单参数补 WBI 签名（`w_rid` / `wts`）。
+    ///   网页端的点赞/投币/三连这类**写操作**都会签（见 `WBISigner`）；
+    ///   不签的请求在风控看来来源不明，账号一旦被标记就会持续返回
+    ///   -403 / -401 这类风控码——而同样的请求换个没被标记的账号却能成功。
     func postForm(path: String,
                   base: URL = APIConstants.apiBase,
-                  form: [String: String]) async throws {
+                  form: [String: String],
+                  wbi: Bool = false) async throws {
         var request = URLRequest(url: base.appendingPathComponent(path))
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.setValue(APIConstants.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(APIConstants.referer, forHTTPHeaderField: "Referer")
         request.setValue("https://www.bilibili.com", forHTTPHeaderField: "Origin")
+        // 签名必须在拼 body 之前做：签名结果里多出 `w_rid` / `wts` 两个字段
+        let form = wbi ? try await WBISigner.shared.sign(form) : form
         let body = form
             .sorted { $0.key < $1.key }
             .map { "\(Self.encodeFormValue($0.key))=\(Self.encodeFormValue($0.value))" }

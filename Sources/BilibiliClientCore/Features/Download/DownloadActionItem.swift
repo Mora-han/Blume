@@ -29,7 +29,7 @@ struct DownloadActionItem: View {
             card
                 // iPhone 上 popover 会自适应成 sheet：清晰度/进度卡片被拉成整屏很别扭，
                 // 显式要求紧凑宽度下仍按 popover 呈现。
-                .presentationCompactAdaptation(.popover)
+                .biliPresentationCompactPopover()
                 .onDisappear { controller.dismiss() }
         }
     }

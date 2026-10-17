@@ -25,7 +25,7 @@ struct RecommendView: View {
                 } else {
                     VideoFeedLayout(mode: displayMode) {
                         ForEach(items) { item in
-                            NavigationLink(value: item.bvid) {
+                            BiliLink(value: item.bvid) {
                                 VideoCardView(
                                     bvid: item.bvid,
                                     title: item.title,
@@ -46,7 +46,7 @@ struct RecommendView: View {
                         }
                     } rowContent: {
                         ForEach(items) { item in
-                            NavigationLink(value: item.bvid) {
+                            BiliLink(value: item.bvid) {
                                 MediaListRow(
                                     coverURL: item.pic,
                                     title: item.title,

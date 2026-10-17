@@ -1,12 +1,16 @@
 import SwiftUI
-import Textual
 
-/// B 站正文解析器（Textual 的 `MarkupParser`）。
+/// B 站正文解析器：把正文里的**链接 / BV 号 / @提及 / #话题#** 识别出来并套上样式。
 ///
-/// 把正文里的**链接 / BV 号 / @提及 / #话题#** 识别出来并套上样式：
-/// 链接变成可点的 `.link`（走系统 openURL），@ 与 # 用强调色标出，其余原样保留。
-/// 不做 Markdown 解析——B 站正文不是 Markdown，走 Markdown 会把 `*`、`_` 这类字符吃掉。
-struct BilibiliTextParser: MarkupParser {
+/// 输出 `AttributedString`，交给系统 `Text` 渲染：
+/// - 链接与 BV 号挂 `.link`（点击走系统 `openURL`，与 Textual 时期一致）；
+/// - @ 与 # 用强调色标出，其余原样保留；
+/// - 不做 Markdown 解析——B 站正文不是 Markdown，走 Markdown 会把 `*`、`_` 这类字符吃掉。
+///
+/// 为什么不再用 Textual（它自己要求 iOS 18+）：本项目只用到「链接 / 强调色 / 可选中」
+/// 三件事，系统 `Text` + `AttributedString` 全都能表达。换掉之后共享层就能编译到
+/// iOS 15，观感与交互保持一致。
+struct BilibiliTextParser {
     var linkColor: Color = .accentColor
     var mentionColor: Color = .accentColor
     var topicColor: Color = .accentColor
@@ -14,8 +18,10 @@ struct BilibiliTextParser: MarkupParser {
     /// 依次匹配：链接/BV 号、@提及、#话题#
     private static let pattern = #"(https?://[^\s]+|www\.[^\s]+|BV[0-9A-Za-z]{10})|(@[^\s@#，。！？；：、）】]+)|(#(?:[^#\s][^#\n]{0,38})#)"#
 
-    func attributedString(for input: String) throws -> AttributedString {
-        let regex = try NSRegularExpression(pattern: Self.pattern)
+    func attributedString(for input: String) -> AttributedString {
+        guard let regex = try? NSRegularExpression(pattern: Self.pattern) else {
+            return AttributedString(input)
+        }
         let source = input as NSString
         var result = AttributedString()
         var cursor = 0
@@ -54,9 +60,11 @@ struct BilibiliTextParser: MarkupParser {
     }
 }
 
-/// 富文本正文（Textual 渲染）。
+/// 富文本正文。
 ///
-/// 相比裸 `Text`：链接可点、@/# 有样式、文本可选中，多行与 `lineLimit` 行为与 `Text` 一致。
+/// 相比裸 `Text(text)`：链接可点、@/# 有样式、文本可选中；多行与 `lineLimit` 行为与
+/// `Text` 逐项一致——底层就是 `Text`，所以父视图给的排版约束（`fixedSize`、
+/// `lineLimit`、`foregroundStyle`）原样生效，调用点不用改。
 struct RichText: View {
     let text: String
     var font: Font = .callout
@@ -64,7 +72,7 @@ struct RichText: View {
     var selectable = true
 
     var body: some View {
-        InlineText(text, parser: BilibiliTextParser())
+        Text(BilibiliTextParser().attributedString(for: text))
             .font(font)
             .lineSpacing(lineSpacing ?? 0)
             .modifier(RichTextSelection(selectable: selectable))
@@ -76,9 +84,9 @@ private struct RichTextSelection: ViewModifier {
 
     func body(content: Content) -> some View {
         if selectable {
-            content.textual.textSelection(.enabled)
+            content.textSelection(.enabled)
         } else {
-            content.textual.textSelection(.disabled)
+            content.textSelection(.disabled)
         }
     }
 }

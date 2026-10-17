@@ -39,17 +39,14 @@ struct SegmentedPages: View {
                     .zIndex(selection == index ? 1 : 0)
             }
         }
-        .onChange(of: selection) { _, newValue in
+        .biliOnChange(of: selection) { _, newValue in
             visited.insert(newValue)
         }
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
+        .modifier(BiliTopBarContent {
+            ToolbarItem(placement: .biliLeading) {
                 TopSegmentBar(titles: titles, selection: $selection)
             }
-            // 顶栏条目默认自带一层「共享玻璃」，会和这条控件自绘的玻璃叠成两层。
-            // 关掉它，玻璃完全由 `TopSegmentBar` 自己给（见 `RootTopBar` 同处说明）。
-            .sharedBackgroundVisibility(.hidden)
-        }
+        })
     }
 }
 
@@ -131,7 +128,7 @@ struct TopSegmentBar: View {
     private func select(_ index: Int) {
         guard index != selection, titles.indices.contains(index) else { return }
         selectionHaptic()
-        withAnimation(.snappy(duration: 0.28)) { selection = index }
+        withAnimation(.biliSnappy(duration: 0.28)) { selection = index }
     }
 
     /// 切段时那下轻震（系统分段控件的手感）。拖动中每跨过一段只震一次。
@@ -162,13 +159,13 @@ struct TopSegmentBar: View {
                 if target != selection {
                     selectionHaptic()
                     // 拖动中用短动画，灰底紧跟手指；松手再用一次回弹
-                    withAnimation(.snappy(duration: 0.18)) { selection = target }
+                    withAnimation(.biliSnappy(duration: 0.18)) { selection = target }
                 }
             }
             .onEnded { _ in
                 guard isDragging else { return }
                 isDragging = false
-                withAnimation(.snappy(duration: 0.3)) {
+                withAnimation(.biliSnappy(duration: 0.3)) {
                     selection = nearestSegment(center: centerX(selection))
                 }
             }
@@ -177,7 +174,7 @@ struct TopSegmentBar: View {
     // MARK: - 视图
 
     var body: some View {
-        GlassEffectContainer(spacing: 6) {
+        BiliGlassContainer(spacing: 6) {
             HStack(spacing: segmentSpacing) {
                 ForEach(titles.indices, id: \.self) { index in
                     Button { select(index) } label: {
@@ -204,8 +201,7 @@ struct TopSegmentBar: View {
             }
             .fixedSize()
             .padding(innerPadding)
-            .glassEffect(.regular, in: .capsule)
-            .glassEffectID("segmentBar", in: pillNamespace)
+            .biliGlass(Capsule())
         }
         .fixedSize()
         // 手势挂在 GlassEffectContainer 外层。挂在托底玻璃那一层会把它的命中区

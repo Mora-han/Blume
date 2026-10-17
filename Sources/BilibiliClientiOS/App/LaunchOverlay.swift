@@ -1,5 +1,8 @@
 import BilibiliClientCore
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// iOS 冷启动开屏遮罩：盖在首屏之上，等首屏有结果就淡出。
 ///
@@ -29,22 +32,38 @@ struct LaunchOverlay: View {
             ZStack {
                 Color("LaunchBackground", bundle: .main)
 
+                #if canImport(UIKit)
                 if let art = Self.art {
                     Image(uiImage: art)
                         .resizable()
                         .scaledToFit()
                 }
+                #endif
             }
             .ignoresSafeArea()
             .transition(.opacity)
             // 纯装饰：VoiceOver 不该念到开屏上的东西
             .accessibilityHidden(true)
-            .onChange(of: readiness.firstScreenSettled) { _, settled in
+            .biliOnChange(of: readiness.firstScreenSettled) { _, settled in
                 guard settled else { return }
-                withAnimation(reduceMotion ? .linear(duration: 0.12) : .easeOut(duration: 0.28)) {
-                    finished = true
+                dismiss()
+            }
+            .onAppear {
+                // 兜底：遮罩只负责盖住「首屏还在加载」那一小段。若首屏压根不会加载
+                // （例如调试用 `-tab 动态` 直接开在别的标签上，推荐流没有跑），
+                // 这个信号永远不会来——超时自己收起，绝不让用户停在开屏上。
+                guard !LaunchReadiness.shared.firstScreenSettled else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                    guard !LaunchReadiness.shared.firstScreenSettled else { return }
+                    dismiss()
                 }
             }
+        }
+    }
+
+    private func dismiss() {
+        withAnimation(reduceMotion ? .linear(duration: 0.12) : .easeOut(duration: 0.28)) {
+            finished = true
         }
     }
 
@@ -52,8 +71,10 @@ struct LaunchOverlay: View {
     /// 按文件名取包里的文件（从 Assets.car 按名字引用取不到），两层必须用同一份图，才不会在
     /// 交接时换图。也刻意不用 SwiftUI 的 `Image("splash-art.png")`——它解析不到包里的散文件，
     /// 得走 UIKit 自己读。
+    #if canImport(UIKit)
     private static let art: UIImage? = {
         guard let path = Bundle.main.path(forResource: "splash-art", ofType: "png") else { return nil }
         return UIImage(contentsOfFile: path)
     }()
+    #endif
 }

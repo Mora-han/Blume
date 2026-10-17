@@ -75,7 +75,7 @@ final class HLSProxy {
                 port = raw
                 break
             }
-            try? await Task.sleep(for: .milliseconds(50))
+            await Task.biliSleep(seconds: 0.05)
         }
         guard port > 0 else {
             stop()

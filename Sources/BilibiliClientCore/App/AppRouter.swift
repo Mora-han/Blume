@@ -8,12 +8,16 @@ import SwiftUI
 public final class AppRouter: ObservableObject {
     public static let shared = AppRouter()
 
-    /// 主窗口详情区的导航路径
-    @Published public var path = NavigationPath()
+    /// 主窗口详情区的导航路径。
+    ///
+    /// 用 `[AppRoute]` 而不是 `NavigationPath`：后者从 iOS 16 才有，而路径语义两档必须
+    /// 完全一致（详情页靠 `path.count` 判断「被盖住 / 返回」，搜索提交与菜单栏卡片也靠
+    /// 它做程序化导航）。`[AppRoute]` 在两端都能用，`NavigationStack` 也直接接受它。
+    @Published public internal(set) var path: [AppRoute] = []
 
     /// 跳转到指定视频详情：激活主窗口（若被隐藏则一并唤回）并推入对应页面。
     public func openVideo(_ bvid: String) {
-        path.append(bvid)
+        path.append(AppRoute(video: bvid))
         openMain()
     }
 

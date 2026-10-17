@@ -100,7 +100,7 @@ struct LoginView: View {
     private func poll(key: String) async {
         while !Task.isCancelled {
             do {
-                try await Task.sleep(for: .seconds(2))
+                await Task.biliSleep(seconds: 2)
                 switch try await AuthService.poll(key: key) {
                 case .waiting:
                     statusText = "请使用哔哩哔哩 App 扫码"

@@ -3,7 +3,7 @@
 一个原生哔哩哔哩客户端，使用 SwiftUI 构建，同时面向 **macOS 与 iPadOS / iOS**：
 业务代码共享一份（`BilibiliClientCore`），只在真正跨不过去的平台能力处做分支。
 
-> 当前版本：**1.7.7** · 最低系统要求：**macOS 26.0** 或 **iOS / iPadOS 26.0**
+> 当前版本：**1.12.0** · 最低系统要求：**macOS 26.0** 或 **iOS / iPadOS 15.0**
 
 ## 功能
 
@@ -41,17 +41,34 @@
 
 从同一个 Releases 页面下载 `BilibiliClient-<版本>-unsigned.ipa`。
 
-- 要求 **iOS / iPadOS 26.0** 及以上，同时支持 iPhone 与 iPad
+- 要求 **iOS / iPadOS 15.0** 及以上，同时支持 iPhone 与 iPad
 - 这是**未签名包**，系统不会直接安装，需要用自签工具（[AltStore](https://altstore.io)、[Sideloadly](https://sideloadly.io)、TrollStore 或 Xcode）以你自己的 Apple ID 重签名后再装
 - 免费 Apple ID 的签名 7 天后过期，到期重新签一次即可，数据不会丢
 - iOS 版**没有应用内自动更新**（不支持 Sparkle），升级要重新下载 IPA 覆盖安装
 - 功能与 macOS 版一致，播放器、导航等平台差异见下方「平台差异」
 
+### 关于旧系统（iOS 15 ~ 17）
+
+同一份产物在**新系统上保留全部原生新特性**，在旧系统上自动切换到等价实现，功能不缺：
+
+| 能力 | iOS 26（新档） | iOS 15 ~ 17（旧档） |
+| --- | --- | --- |
+| 液态玻璃材质 | 系统 `glassEffect` | `.ultraThinMaterial` + 细描边 |
+| 卡片 → 详情页转场 | App Store 式 zoom 放大 | 系统默认横向 push |
+| 顶栏分段胶囊 / 头像玻璃 | 真液态玻璃 + 系统按压缩放 | 半透明底 + 灰色按下态 |
+| 标签栏 | 新 `Tab` 语法，iPad 可切侧边栏 | 经典底部分页栏 |
+| 空/错误占位 | `ContentUnavailableView` | 同版式自绘 |
+| 分享 | `ShareLink` | `UIActivityViewController` |
+| 滚动几何驱动的自动翻页 | 原生 `onScrollGeometryChange` | 观察 `UIScrollView` 的同义实现 |
+
+全部降级集中在一处：`Sources/BilibiliClientCore/Support/Compatibility.swift` 与
+`CompatNavigation.swift`。想在新系统上预览旧档观感，启动时加 `-legacyUI 1` 即可。
+
 ### **如果提示被系统拦截，打开系统设置，隐私与安全性，找到“安全性”，找到 BilibiliClient，点 “仍要打开”**
 
 ## 从源码运行
 
-要求 macOS 26.0+ / iOS 26.0+、Xcode 26 或匹配版本的 Swift 工具链。
+要求 macOS 26.0+ / iOS 15.0+、Xcode 26 或匹配版本的 Swift 工具链。
 
 ```bash
 # macOS
@@ -104,7 +121,8 @@ provisioning profile（只装了证书、没登录账号时会报 `No Account fo
 
 | | macOS | iPadOS / iOS |
 | --- | --- | --- |
-| 播放器 | `AVPlayerView` + 自绘液态玻璃控制栏 | `AVPlayerViewController` **系统控制栏**（进度/倍速/全屏/画中画），不自绘 |
+| 播放器 | `AVPlayerView` + 自绘液态玻璃控制栏 | 自建播放器：`AVPlayerLayer` + 自绘控制栏（进度/倍速/画质/弹幕/画中画/AirPlay/全屏 + 栏内面板），全屏与投屏为自建 |
+| 弹幕设置 | 控制栏弹出卡片 | 控制栏内横向面板（页内窄画面也放得下） |
 | 把画面带离页面 | 「分离窗口」独立窗口 | 系统**画中画** |
 | 导航 | `NavigationSplitView` 侧边栏 | iPhone 底部标签栏；iPad 顶部标签栏可一键切侧边栏（Apple Music 式） |
 | 登录 | 扫二维码 | 保留二维码；iPhone 上额外提示「请用另一台设备扫码」 |

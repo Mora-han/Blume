@@ -288,7 +288,9 @@ private struct AutoLoadMoreModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onScrollGeometryChange(for: Signal.self) { geometry in
+            // 新系统走原生 `onScrollGeometryChange`；iOS 15~17 由兼容层观察最近的
+            // UIScrollView 给出同一份几何（见 `Support/Compatibility.swift`）。
+            .biliOnScrollGeometry(of: Signal.self) { geometry in
                 Signal(
                     remaining: geometry.contentSize.height - geometry.contentOffset.y - geometry.containerSize.height,
                     offset: geometry.contentOffset.y,
@@ -325,13 +327,11 @@ struct LoginRequiredView: View {
     @Binding var showLogin: Bool
 
     var body: some View {
-        ContentUnavailableView {
-            Label(title, systemImage: systemImage)
-        } description: {
-            Text(message)
-        } actions: {
-            Button("扫码登录") { showLogin = true }
-                .buttonStyle(.borderedProminent)
+        BiliContentUnavailable(title: title,
+                               systemImage: systemImage,
+                               message: message,
+                               actionTitle: "扫码登录") {
+            showLogin = true
         }
     }
 }
@@ -340,20 +340,15 @@ struct LoginRequiredView: View {
 ///
 /// 各列表页原先各写各的：裸 `Text("暂无…")` + `frame(minHeight:)`（高度还各不相同），
 /// 或自拼一份 `Image + Text`。这里收口成与 `LoadErrorView` / `LoginRequiredView`
-/// 同一套 `ContentUnavailableView` 观感——图标 + 标题 + 可选说明，两端一致。
+/// 同一套占位版式（新系统 `ContentUnavailableView`，旧系统同版式自绘）——图标 + 标题
+/// + 可选说明，两端一致。
 struct EmptyStateView: View {
     let title: String
     var systemImage = "tray"
     var message: String?
 
     var body: some View {
-        ContentUnavailableView {
-            Label(title, systemImage: systemImage)
-        } description: {
-            if let message {
-                Text(message)
-            }
-        }
+        BiliContentUnavailable(title: title, systemImage: systemImage, message: message)
     }
 }
 
@@ -363,20 +358,52 @@ struct LoadErrorView: View {
     var retry: () async -> Void
 
     var body: some View {
-        ContentUnavailableView {
-            Label("加载失败", systemImage: "wifi.exclamationmark")
-        } description: {
-            Text(message)
-        } actions: {
-            Button("重试") {
-                Task { await retry() }
-            }
+        BiliContentUnavailable(title: "加载失败",
+                               systemImage: "wifi.exclamationmark",
+                               message: message,
+                               actionTitle: "重试") {
+            Task { await retry() }
         }
     }
 }
 
 /// 流式换行布局：子视图自左向右排布，超出可用宽度自动换行。
-struct FlowLayout: Layout {
+///
+/// 两档实现，调用点（标签 chips、最近搜索）完全不用改：
+/// - iOS 16+ / macOS：走 `Layout` 协议（原生、参与布局、无需回写状态）；
+/// - iOS 15：`Layout` 协议不存在，改用 `_VariadicView` 逐子视图测量后按行重排，
+///   排版规则与原生版逐条一致（同样的 `spacing` 与「放不下就换行」）。
+struct FlowLayout: View {
+    var spacing: CGFloat = 8
+    @ViewBuilder var content: () -> AnyView
+
+    init<Content: View>(spacing: CGFloat = 8, @ViewBuilder content: @escaping () -> Content) {
+        self.spacing = spacing
+        self.content = { AnyView(content()) }
+    }
+
+    var body: some View {
+        if #available(iOS 16.0, macOS 13.0, *) {
+            NativeFlowLayout(spacing: spacing, content: content)
+        } else {
+            LegacyFlowLayout(spacing: spacing, content: content)
+        }
+    }
+}
+
+/// iOS 16+ / macOS：原生 `Layout` 实现。
+@available(iOS 16.0, macOS 13.0, *)
+private struct NativeFlowLayout: View {
+    var spacing: CGFloat = 8
+    let content: () -> AnyView
+
+    var body: some View {
+        NativeFlowLayoutRep(spacing: spacing) { content() }
+    }
+}
+
+@available(iOS 16.0, macOS 13.0, *)
+private struct NativeFlowLayoutRep: Layout {
     var spacing: CGFloat = 8
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -412,5 +439,92 @@ struct FlowLayout: Layout {
             x += size.width + spacing
             rowHeight = max(rowHeight, size.height)
         }
+    }
+}
+
+/// iOS 15：`_VariadicView` 版换行布局。
+///
+/// 每个子视图先用一个隐藏的量尺测出自身尺寸（`fixedSize` 后取宽度），再按同一套
+/// 规则分行。量尺与渲染是同一批子视图实例，`@State`/`@Environment` 都跟着走，
+/// 不会出现「量的是 A、画的是 B」。
+private struct LegacyFlowLayout: View {
+    var spacing: CGFloat = 8
+    let content: () -> AnyView
+
+    var body: some View {
+        GeometryReader { proxy in
+            _VariadicView.Tree(LegacyFlowRoot(spacing: spacing, available: proxy.size.width)) {
+                content()
+            }
+        }
+    }
+}
+
+private struct LegacyFlowRoot: _VariadicView.MultiViewRoot {
+    var spacing: CGFloat
+    var available: CGFloat
+
+    func body(children: _VariadicView.Children) -> some View {
+        let items = Array(children)
+        // 行高按内容自撑：每行用 HStack 排，整体套 VStack，宽度约束来自父级。
+        return LegacyFlowRows(spacing: spacing, available: available, items: items)
+    }
+}
+
+/// 逐条测量宽度后分行。宽度用「放在 10000pt 宽度里量」的方式取得，
+/// 与 `sizeThatFits(.unspecified)` 语义一致（不受父级挤压）。
+private struct LegacyFlowRows: View {
+    var spacing: CGFloat
+    var available: CGFloat
+    let items: [_VariadicView.Children.Element]
+
+    @State private var widths: [Int: CGFloat] = [:]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: spacing) {
+            ForEach(rows.indices, id: \.self) { rowIndex in
+                HStack(spacing: spacing) {
+                    ForEach(rows[rowIndex], id: \.self) { index in
+                        items[index]
+                            .fixedSize()
+                            .background {
+                                GeometryReader { geo in
+                                    Color.clear
+                                        .onAppear { record(index, geo.size.width) }
+                                        .onChange(of: geo.size.width) { newWidth in
+                                            record(index, newWidth)
+                                        }
+                                }
+                            }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 分行：宽度未知（首帧还没量到）时先全部放一行，量完立刻重排。
+    private var rows: [[Int]] {
+        var result: [[Int]] = []
+        var current: [Int] = []
+        var x: CGFloat = 0
+        for index in items.indices {
+            // 没量到宽度时按 0 处理：首帧「都在一行」，随后一帧内就修正为正确分行
+            let width = widths[index] ?? 0
+            if x > 0, x + width > available {
+                result.append(current)
+                current = []
+                x = 0
+            }
+            current.append(index)
+            x += width + spacing
+        }
+        if !current.isEmpty { result.append(current) }
+        return result
+    }
+
+    private func record(_ index: Int, _ width: CGFloat) {
+        guard widths[index] != width else { return }
+        widths[index] = width
     }
 }

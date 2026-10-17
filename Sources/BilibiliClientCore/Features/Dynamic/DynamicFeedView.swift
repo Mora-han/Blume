@@ -196,7 +196,7 @@ struct DynamicFeedView: View {
                 ZStack {
                     Capsule()
                         .fill(.white.opacity(0.05))
-                        .glassEffect(.regular, in: .capsule)
+                        .biliGlass(Capsule())
                     Capsule()
                         .fill(isSelected ? Color.accentColor.opacity(0.28) : Color.clear)
                 }
@@ -295,7 +295,7 @@ struct DynamicCardView: View {
             if isVideoPost {
                 cardBody
             } else {
-                NavigationLink(value: DynamicRoute(id: item.idStr)) {
+                BiliLink(value: DynamicRoute(id: item.idStr)) {
                     cardBody
                 }
                 .buttonStyle(.plain)
@@ -319,7 +319,7 @@ struct DynamicCardView: View {
         HStack(spacing: 10) {
             Group {
                 if let mid = item.modules.moduleAuthor?.mid {
-                    NavigationLink(value: UpRoute(mid: mid)) {
+                    BiliLink(value: UpRoute(mid: mid)) {
                         RemoteImage(url: Formatters.https(item.modules.moduleAuthor?.face ?? ""), variant: .avatar)
                             .frame(width: 36, height: 36)
                             .clipShape(Circle())
@@ -423,7 +423,7 @@ struct DynamicQuoteView: View {
     var body: some View {
         let box = quoteBox
         if opensOrigin, let oid = origin.idStr, !oid.isEmpty {
-            NavigationLink(value: DynamicRoute(id: oid)) {
+            BiliLink(value: DynamicRoute(id: oid)) {
                 box
             }
             .buttonStyle(.plain)
@@ -495,7 +495,7 @@ struct DynamicArchiveRow: View {
 
     var body: some View {
         if linked, let bvid = archive.bvid, !bvid.isEmpty {
-            NavigationLink(value: bvid) {
+            BiliLink(value: bvid) {
                 rowContent
             }
             .buttonStyle(.plain)

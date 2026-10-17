@@ -117,7 +117,7 @@ struct SearchView: View {
             recent = RecentSearchStore.all
             await search(reset: true)
         }
-        .onChange(of: query) { _, newValue in
+        .biliOnChange(of: query) { _, newValue in
             // 路由带新词进来（如标签点击、再次带词推入同一页）：同步页内状态，
             // 上面的 task(id:) 接着搜。同一目的地复用 @State 时 init 不会重跑，
             // 这条 onChange 是唯一的同步点。
@@ -195,7 +195,7 @@ struct SearchView: View {
                         if isDeleting {
                             Button("全部清空") {
                                 RecentSearchStore.clear()
-                                withAnimation(.snappy(duration: 0.2)) {
+                                withAnimation(.biliSnappy(duration: 0.2)) {
                                     recent = []
                                     isDeleting = false
                                 }
@@ -206,7 +206,7 @@ struct SearchView: View {
                         }
                         // 「我的」编辑态同款：进入删除态后按钮变「完成」供退出
                         Button(isDeleting ? "完成" : "删除") {
-                            withAnimation(.snappy(duration: 0.2)) { isDeleting.toggle() }
+                            withAnimation(.biliSnappy(duration: 0.2)) { isDeleting.toggle() }
                         }
                         .font(.subheadline)
                         .foregroundStyle(isDeleting ? Color.accentColor : Color.secondary)
@@ -226,7 +226,7 @@ struct SearchView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .scrollDismissesKeyboard(.interactively)
+        .biliScrollDismissesKeyboard()
     }
 
     /// 一条最近搜索的胶囊：常态纯文字；删除态尾部加 x。
@@ -278,7 +278,7 @@ struct SearchView: View {
     /// 删掉一条最近搜索。删到一条不剩时自动退出删除态（标题行都要没了）。
     private func removeRecent(_ term: String) {
         RecentSearchStore.remove(term)
-        withAnimation(.snappy(duration: 0.2)) {
+        withAnimation(.biliSnappy(duration: 0.2)) {
             recent = RecentSearchStore.all
             if recent.isEmpty { isDeleting = false }
         }
@@ -342,8 +342,8 @@ struct SearchView: View {
                     .contentWidth()
                     .padding(20)
             }
-            .scrollDisabled(true)
-            .scrollIndicators(.hidden)
+            .biliScrollDisabled(true)
+            .biliHideScrollIndicators()
         } else if let errorMessage, results.isEmpty {
             VStack(spacing: 14) {
                 LoadErrorView(message: errorMessage) {
@@ -370,7 +370,7 @@ struct SearchView: View {
                     VideoFeedLayout(mode: displayMode) {
                         ForEach(results) { video in
                             if let bvid = video.bvid, !bvid.isEmpty {
-                                NavigationLink(value: bvid) {
+                                BiliLink(value: bvid) {
                                     VideoCardView(
                                         bvid: bvid,
                                         title: video.cleanTitle,
@@ -388,7 +388,7 @@ struct SearchView: View {
                     } rowContent: {
                         ForEach(results) { video in
                             if let bvid = video.bvid, !bvid.isEmpty {
-                                NavigationLink(value: bvid) {
+                                BiliLink(value: bvid) {
                                     row(video)
                                 }
                                 .buttonStyle(.plain)

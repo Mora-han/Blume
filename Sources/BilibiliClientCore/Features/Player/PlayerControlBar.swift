@@ -1,5 +1,5 @@
 // 本文件是 macOS 专属播放器实现（AVPlayerView + 自绘控制栏 + 分离窗口）。
-// iOS 用系统 AVPlayerViewController，见 IOSPlayerSurface.swift。
+// iOS 用自建播放器（AVPlayerLayer + 自绘控制栏），见 IOSPlayerSurface.swift。
 #if os(macOS)
 import AppKit
 import AVFoundation
@@ -74,7 +74,7 @@ final class PlayerBarModel: ObservableObject {
     @Published private(set) var isPanelOpen = false
 
     /// 鼠标不动多久后收起控制栏（播放中才收）
-    private static let hideDelay: Duration = .seconds(2.5)
+    private static let hideDelay: Double = 2.5
 
     var onToggleFullscreen: @MainActor () -> Void = {}
     var onTogglePictureInPicture: @MainActor () -> Void = {}
@@ -92,7 +92,7 @@ final class PlayerBarModel: ObservableObject {
         if self.player !== player {
             self.player = player
             if let player {
-                player.defaultRate = speed
+                player.biliDefaultRate = speed
             }
         }
         startTicking()
@@ -161,7 +161,7 @@ final class PlayerBarModel: ObservableObject {
         isBarVisible = true
         hideTask?.cancel()
         hideTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.hideDelay)
+            await Task.biliSleep(seconds: 2.5)
             guard !Task.isCancelled else { return }
             self?.hideIfIdle()
         }
@@ -193,7 +193,10 @@ final class PlayerBarModel: ObservableObject {
 
     // MARK: - 播放控制
 
-    var hasTimeline: Bool { !isLive && duration > 0 }
+    /// 是否画进度排（时间轴）。判据**只能是 `isLive`**：点播视频加载时
+    /// `duration` 还是 0，捎带它会让加载中的视频掉进直播排版（红点 +「直播」），
+    /// 加载完再跳回进度条。进度条对 `duration == 0` 本身是安全的。
+    var hasTimeline: Bool { !isLive }
     /// 进度条上显示的时间：拖动中优先显示拖到的位置
     var displayPosition: Double { scrubPreview ?? position }
 
@@ -237,7 +240,7 @@ final class PlayerBarModel: ObservableObject {
         // 两端各自持一份会导致「控制栏显示 1.5×、页面行显示 1×」。
         config.onSetSpeed(newSpeed)
         if let player {
-            player.defaultRate = newSpeed
+            player.biliDefaultRate = newSpeed
             if player.timeControlStatus == .playing {
                 player.rate = newSpeed
             }
@@ -364,13 +367,13 @@ struct PlayerControlBar: View {
         .background {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(.white.opacity(0.06))
-                .glassEffect(.regular, in: .rect(cornerRadius: 18))
+                .biliGlass(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .onHover { model.setHoveringBar($0) }
         .popover(isPresented: $showDanmakuSettings, arrowEdge: .bottom) {
             DanmakuSettingsCard()
         }
-        .onChange(of: showDanmakuSettings) { _, open in
+        .biliOnChange(of: showDanmakuSettings) { _, open in
             model.setPanelOpen(open)
         }
         .opacity(model.isBarVisible ? 1 : 0)

@@ -20,6 +20,9 @@ struct BilibiliClientApp: App {
         // 自动更新：Sparkle 只有 macOS slice，实现挂在 macOS target 上，
         // 这里注入给共享层的 AppUpdaterStore，设置页据此显示更新区块（iOS 不注入、整块隐藏）。
         AppUpdaterStore.shared = UpdaterController.shared
+        if LaunchArgs.actionProbe {
+            Task { await UserActionProbe.run(bvid: LaunchArgs.actionProbeBvid) }
+        }
     }
 
     var body: some Scene {

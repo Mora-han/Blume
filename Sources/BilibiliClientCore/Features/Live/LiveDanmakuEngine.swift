@@ -172,7 +172,7 @@ final class LiveDanmakuEngine: ObservableObject {
         AppLog.live.notice("弹幕连接断开，准备重连", metadata: ["attempt": "\(reconnectAttempts)"])
         errorText = "弹幕连接已断开，正在重连…"
         reconnectTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
+            await Task.biliSleep(seconds: 3)
             guard let self, !Task.isCancelled else { return }
             self.reconnectTask = nil
             await self.connect()
@@ -183,7 +183,7 @@ final class LiveDanmakuEngine: ObservableObject {
         heartbeatTask?.cancel()
         heartbeatTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(25))
+                await Task.biliSleep(seconds: 25)
                 guard !Task.isCancelled, let self, self.task === task else { break }
                 try? await task.send(.data(Self.packet(op: 2, protover: 1, body: Data())))
             }

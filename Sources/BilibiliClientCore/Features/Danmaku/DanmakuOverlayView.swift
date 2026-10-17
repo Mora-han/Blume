@@ -109,11 +109,14 @@ final class DanmakuOverlayView: PlatformView {
                       width: container.width, height: height)
     }
 
+    private static func aspect(of size: CGSize) -> CGFloat? {
+        guard size.width > 1, size.height > 1 else { return nil }
+        return size.width / size.height
+    }
+
     /// 当前视频的画幅比；拿不到（还没起播 / 音频流）时为 nil
     private var videoAspect: CGFloat? {
-        guard let size = player?.currentItem?.presentationSize,
-              size.width > 1, size.height > 1 else { return nil }
-        return size.width / size.height
+        return Self.aspect(of: player?.currentItem?.presentationSize ?? .zero)
     }
 
     /// 容器还在被系统动画移动吗：模型尺寸已经到终点，但屏幕上（presentation）还没到。
@@ -485,6 +488,7 @@ final class DanmakuOverlayView: PlatformView {
                 refreshStageIfNeeded()
             }
         }
-        engine.update(playerTime: time, isPlaying: playing, rate: player.rate)
+        engine.update(playerTime: time, isPlaying: playing, rate: player.rate,
+                      isScrubbing: scrubbed != nil)
     }
 }

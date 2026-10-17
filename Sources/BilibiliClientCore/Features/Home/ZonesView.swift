@@ -9,7 +9,7 @@ struct ZonesView: View {
         ScrollView {
             LazyVGrid(columns: columns, spacing: 14) {
                 ForEach(BiliZones.main) { zone in
-                    NavigationLink(value: PartitionRoute(tid: zone.id, name: zone.name)) {
+                    BiliLink(value: PartitionRoute(tid: zone.id, name: zone.name)) {
                         ZoneCard(zone: zone)
                     }
                     .buttonStyle(.plain)

@@ -39,7 +39,7 @@ final class PlayerController: ObservableObject {
     func setSpeed(_ newSpeed: Float) {
         speed = newSpeed
         guard let player else { return }
-        player.defaultRate = newSpeed
+        player.biliDefaultRate = newSpeed
         if player.timeControlStatus == .playing {
             player.rate = newSpeed
         }
@@ -297,7 +297,7 @@ final class PlayerController: ObservableObject {
             let asset = AVURLAsset(url: url, options: httpAssetOptions())
             player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
             player?.automaticallyWaitsToMinimizeStalling = true
-            player?.defaultRate = speed
+            player?.biliDefaultRate = speed
             player?.play()
             startPlaybackMonitoring()
             state = .ready
@@ -334,7 +334,7 @@ final class PlayerController: ObservableObject {
             let url = try await proxy.start(video: videoMedia, audio: audioMedia)
             player = AVPlayer(url: url)
             player?.automaticallyWaitsToMinimizeStalling = true
-            player?.defaultRate = speed
+            player?.biliDefaultRate = speed
             player?.play()
             startPlaybackMonitoring()
             startReportLoop()
@@ -349,7 +349,7 @@ final class PlayerController: ObservableObject {
         reportTask?.cancel()
         reportTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(15))
+                await Task.biliSleep(seconds: 15)
                 guard let self, !Task.isCancelled else { return }
                 guard let player = self.player,
                       player.timeControlStatus == .playing else { continue }
@@ -588,7 +588,7 @@ final class PlayerController: ObservableObject {
         sponsorNotice = notice
         sponsorNoticeTask?.cancel()
         sponsorNoticeTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(duration))
+            await Task.biliSleep(seconds: Double(duration))
             guard !Task.isCancelled else { return }
             self?.sponsorNotice = nil
         }
@@ -629,7 +629,7 @@ final class PlayerController: ObservableObject {
             let streamURL = try await proxy.startProgressive(baseURL: url)
             player = AVPlayer(url: streamURL)
             player?.automaticallyWaitsToMinimizeStalling = true
-            player?.defaultRate = speed
+            player?.biliDefaultRate = speed
             player?.play()
             startPlaybackMonitoring()
             return true

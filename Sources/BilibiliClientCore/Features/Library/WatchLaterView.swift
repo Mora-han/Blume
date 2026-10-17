@@ -118,7 +118,7 @@ struct WatchLaterView: View {
                             EditableFeedItem(isEditing: isEditing) {
                                 remove(item)
                             } content: {
-                                NavigationLink(value: item.bvid ?? "") {
+                                BiliLink(value: item.bvid ?? "") {
                                     VideoCardView(
                                         bvid: item.bvid ?? "",
                                         title: item.title ?? "未知标题",
@@ -143,7 +143,7 @@ struct WatchLaterView: View {
                             EditableFeedItem(isEditing: isEditing) {
                                 remove(item)
                             } content: {
-                                NavigationLink(value: item.bvid ?? "") {
+                                BiliLink(value: item.bvid ?? "") {
                                     row(item)
                                 }
                                 .buttonStyle(.plain)

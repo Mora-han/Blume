@@ -3,12 +3,13 @@ import AppKit
 #endif
 import SwiftUI
 
-/// 视频播放组件：系统 AVPlayerView（画面 + 原生全屏）+ 弹幕层 + 自绘液态玻璃控制栏。
+/// 视频播放组件：画面 + 弹幕层 + 控制栏。
 ///
 /// 这个视图不包含任何窗口逻辑——它既可以直接放在播放页里（默认形态），
-/// 也可以在点击“分离窗口”时被放进按需创建的窗口中使用。全屏（含全屏动画）
-/// 仍由 AVKit 负责，播放控件则是一条自绘的简洁控制栏（进度/播放/倍速/
-/// 弹幕/画质/画中画/全屏），画面其余区域不放任何按钮。
+/// 也可以在点击“分离窗口”时被放进按需创建的窗口中使用。
+///
+/// - macOS：系统 `AVPlayerView` 负责画面与原生全屏，控件是自绘的液态玻璃胶囊栏。
+/// - iOS：自建播放器（`AVPlayerLayer` + 自绘控制层 + 自建全屏），见 `IOSPlayerSurface`。
 ///
 /// 观看人数、弹幕开关、分离窗口都不浮在画面上：页内放在视频下方那一行
 /// （与清晰度切换同排），分离窗口里则只有画面与这条控制栏。
@@ -35,24 +36,18 @@ struct VideoPlayerSurface: View {
                                  engine: engine,
                                  danmakuEnabled: danmakuEnabled,
                                  danmakuSettings: danmakuSettings,
-                                 sponsorNotice: playerController.sponsorNotice,
-                                 onSponsorUndo: { playerController.undoSponsorAction() },
-                                 onSponsorDismiss: { playerController.dismissSponsorNotice() },
-                                 // 长按画面 2 倍速：复用 macOS 长按右方向键的同一套入口
-                                 onBeginHoldFastForward: { playerController.beginHoldFastForward() },
-                                 onEndHoldFastForward: { playerController.endHoldFastForward() })
+                                 config: controls)
                     .id(player)
                 #endif
             }
-            // 空降提示卡片不在这里画：它必须挂在播放器自己的覆盖层里，
-            // 否则会被 AVPlayerView 盖住、也进不了全屏（见 SponsorNoticeHostView）。
+            // 空降提示卡片不在这里画：它必须活在播放器自己的视图树里，
+            // 否则会被播放器盖住、也进不了全屏（见 SponsorNoticeHostView）。
         }
         .clipped()
     }
 
     #if os(macOS)
     /// 自绘控制栏的输入：动作直接挂到 PlayerController，弹幕开关写回 @AppStorage。
-    /// iOS 用 AVPlayerViewController 自带控件，不需要这条配置。
     private var controls: PlayerBarConfig {
         var config = PlayerBarConfig()
         config.isLive = false
@@ -71,6 +66,32 @@ struct VideoPlayerSurface: View {
             Task { await playerController.selectQuality(quality) }
         }
         config.onSetSpeed = { playerController.setSpeed($0) }
+        return config
+    }
+    #else
+    /// iOS 控制层的输入：与 macOS 那份一一对应，动作同样只挂到 PlayerController。
+    private var controls: IOSPlayerSurfaceConfig {
+        var config = IOSPlayerSurfaceConfig()
+        config.isLive = false
+        config.danmakuEnabled = danmakuEnabled
+        config.qualities = playerController.qualities
+        config.currentQualityId = playerController.currentQualityId
+        config.speed = playerController.speed
+        config.sponsorMarkers = playerController.sponsorMarkers
+        config.sponsorNotice = playerController.sponsorNotice
+        config.onlineText = playerController.onlineText
+        config.onSponsorUndo = { playerController.undoSponsorAction() }
+        config.onSponsorDismiss = { playerController.dismissSponsorNotice() }
+        config.onTogglePlay = { playerController.togglePlay() }
+        config.onSeek = { playerController.seek(to: $0) }
+        config.onToggleDanmaku = { danmakuEnabled.toggle() }
+        config.onSelectQuality = { quality in
+            Task { await playerController.selectQuality(quality) }
+        }
+        config.onSetSpeed = { playerController.setSpeed($0) }
+        // 长按画面 2 倍速：与 macOS 长按右方向键共用同一套入口
+        config.onBeginHoldFastForward = { playerController.beginHoldFastForward() }
+        config.onEndHoldFastForward = { playerController.endHoldFastForward() }
         return config
     }
     #endif
@@ -96,9 +117,11 @@ struct PlayerOnlineBadge: View {
             Capsule()
                 .fill(colorScheme == .dark ? .black.opacity(0.35) : .white.opacity(0.25))
                 .overlay {
+                    // 新系统叠一层液态玻璃；旧系统由外层 `.background(Capsule().fill(...))`
+                    // 的浅色胶囊承担同样的「压在画面上仍能读出层次」的观感。
                     Capsule()
                         .stroke(.primary.opacity(0.15), lineWidth: 1)
-                        .glassEffect(.regular, in: .capsule)
+                        .biliGlass(Capsule(), interactive: false)
                 }
         }
     }

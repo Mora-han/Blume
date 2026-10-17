@@ -261,7 +261,7 @@ public final class SystemMediaCenter {
         fastForwardActive = false
         holdTask?.cancel()
         holdTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(400))
+            await Task.biliSleep(seconds: 0.4)
             guard let self, self.f9Down, !Task.isCancelled else { return }
             self.fastForwardActive = true
             self.player?.beginHoldFastForward()

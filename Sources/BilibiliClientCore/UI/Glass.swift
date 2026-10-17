@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// 全局内容卡片背景，样式由设置项“卡片样式”控制：
-/// - 液态玻璃：系统 glassEffect 材质
+/// - 液态玻璃：新系统用系统 `glassEffect` 材质；iOS 15 自动降为 `.ultraThinMaterial`
 /// - 实色卡片：controlBackgroundColor 实色背景 + 描边（无阴影），App Store 风格
 struct CardBackground: ViewModifier {
     var cornerRadius: CGFloat = 18
@@ -19,12 +19,11 @@ struct CardBackground: ViewModifier {
 
     @ViewBuilder
     private func glassBody(_ content: Content) -> some View {
-        content.background {
-            RoundedRectangle(cornerRadius: cornerRadius)
-                .fill(.white.opacity(0.05))
-                .glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
-        }
-        .cornerRadius(cornerRadius, style: .circular)
+        // `biliGlass` 内部按系统分档：iOS 26+ 是真液态玻璃，
+        // 旧系统是 ultraThinMaterial + 细描边（观感等价、跟随深浅色）。
+        content
+            .biliGlass(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .cornerRadius(cornerRadius, style: .circular)
     }
 
     @ViewBuilder

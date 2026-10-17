@@ -8,7 +8,7 @@ import UIKit
 /// - 搜索不在这里：它由标签栏里的放大镜标签承担（App Store / Apple Music 同款），
 ///   点击切到自带输入框的搜索页。刻意不用 `.searchable`：它会给顶栏再挂一颗
 ///   系统独立放大镜（实测）。
-/// - 头像点击弹出账户卡：**原生 `.sheet` + `.presentationSizing(.fitted)`**——
+/// - 头像点击弹出账户卡：**原生 `.sheet` + `.biliPresentationSizingFitted()`**——
 ///   与 App Store 账户卡同一个控件（iPad 的内容定尺 form sheet），从底部滑入、
 ///   可下拉拖走，动画与手感全由系统提供（见 `AccountCardSheet`）。
 ///
@@ -21,8 +21,8 @@ struct RootTopBar: ViewModifier {
     func body(content: Content) -> some View {
         #if os(iOS)
         content
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+            .modifier(BiliTopBarContent {
+                ToolbarItem(placement: .biliTrailing) {
                     // 顶栏条目默认自带一层**共享玻璃**：那层玻璃按顶栏槽位（实测 71×71pt）算，
                     // 跟内容大小无关——34pt 头像裹在 71pt 玻璃里，头像只占 48%，
                     // 这就是「头像偏小、没占满玻璃、跟 App Store 不一样」的根因。
@@ -40,26 +40,25 @@ struct RootTopBar: ViewModifier {
                     Button { showAccount = true } label: {
                         avatar(40)
                             .padding(2)
-                            .glassEffect(.regular.interactive(), in: .circle)
+                            .biliToolbarGlass(Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("账户")
                 }
-                .sharedBackgroundVisibility(.hidden)
-            }
+            })
             .sheet(isPresented: $showAccount) {
                 AccountCardSheet()
                     // 内容定尺（fitted）：App Store 账户卡就是这个形态——宽度=内容宽、
                     // 高度=内容高，系统据此给卡片定尺寸。
-                    .presentationSizing(.fitted)
-                    .presentationCornerRadius(30)
-                    .presentationBackground(Color(uiColor: .systemGroupedBackground))
+                    .biliPresentationSizingFitted()
+                    .biliPresentationCorner(30)
+                    .biliPresentationBackground(Color(uiColor: .systemGroupedBackground))
                     // **iOS 27 的居中浮动卡片**：App Store 那张账户卡用的就是这个
                     // （`UISheetPresentationController.preferredPlacement = .center`，
                     //  SwiftUI 侧叫 `.presentationPlacement(.center)`）。它会以一张卡
                     // 的形式居中悬浮、上下拖拽都带系统弹性反馈。iOS 26 上该 API 不存在，
                     // 降级为系统默认的居中 form sheet（观感接近，只是少了新的浮动拖拽）。
-                    .biliPresentationCenteredIfAvailable()
+                    .biliPresentationCentered()
                     .environmentObject(session)
             }
         #else
@@ -123,7 +122,7 @@ extension View {
 /// - 组内文字距行卡左边 16pt、分隔线同样从 16pt 处起；组间距 31pt；
 /// - 标题行在卡片顶部（图标 + 标题 + 右上角 X），标题区高约 85pt。
 ///
-/// 尺寸由内容给出（宽度固定 498），配合 `.presentationSizing(.fitted)` 让系统
+/// 尺寸由内容给出（宽度固定 498），配合 `.biliPresentationSizingFitted()` 让系统
 /// 按内容定尺——这正是 App Store 那张卡的做法。
 struct AccountCardSheet: View {
     @EnvironmentObject private var session: SessionStore
@@ -270,7 +269,7 @@ struct AccountCardSheet: View {
             BiliImages.clearCaches()
             cacheCleared = true
             Task {
-                try? await Task.sleep(for: .seconds(1.4))
+                await Task.biliSleep(seconds: 1.4)
                 cacheCleared = false
             }
         } label: {

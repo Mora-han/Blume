@@ -140,25 +140,18 @@ public struct RootView: View {
         //   标签栏里的「设置」随之删除；
         // - 账户入口（原侧边栏底部头像）与搜索都收进右上角（见 `RootTopBar`），
         //   `tabViewSidebarFooter` 与常驻搜索框不再使用。
-        TabView(selection: $selection) {
-            Tab("首页", systemImage: SidebarItem.home.icon, value: SidebarItem.home) { tabStack(.home) }
-            Tab("分区", systemImage: SidebarItem.zones.icon, value: SidebarItem.zones) { tabStack(.zones) }
-            Tab("动态", systemImage: SidebarItem.dynamics.icon, value: SidebarItem.dynamics) { tabStack(.dynamics) }
-            Tab("我的", systemImage: SidebarItem.mine.icon, value: SidebarItem.mine) { tabStack(.mine) }
-            // 搜索做成标签栏里的一颗放大镜（App Store / Apple Music 同款：图标长在
-            // 「首页…我的」这排标签里，而不是和右上角头像挤在一起）。点它直接切到
-            // 自带输入框的搜索页（rootPage(.search) → SearchView），页内提交原地出结果。
-            // 刻意不用 `.searchable`：它会给顶栏再挂一颗系统放大镜（实测）。
-            // label 只给图标：顶栏胶囊里搜索显示成放大镜而不是「搜索」两个字
-            //（系统默认 label 在胶囊里只画标题文字，实测过）。
-            Tab(value: SidebarItem.search) {
-                tabStack(.search)
-            } label: {
-                Image(systemName: SidebarItem.search.icon)
-                    .accessibilityLabel(SidebarItem.search.rawValue)
+        // iOS 18+ 用新 Tab 语法（iPad 上 `sidebarAdaptable` 可一键切成侧边栏）；
+        // iOS 15~17 用经典 `TabView { ... .tabItem }`。两档的选中值、页面栈、
+        // 搜索标签位置完全一致，只是控件形态不同。
+        Group {
+            if #available(iOS 18.0, *), BiliCompat.hasModern(.navigationStack) {
+                RootTabView(selection: $selection, submittedQuery: submittedQuery,
+                            tabStack: { tabStack($0) })
+            } else {
+                ClassicTabView(selection: $selection, submittedQuery: submittedQuery,
+                               tabStack: { tabStack($0) })
             }
         }
-        .tabViewStyle(.sidebarAdaptable)
         .preferredColorScheme(colorScheme)
         #endif
     }
@@ -187,7 +180,7 @@ public struct RootView: View {
                     .accessibilityHidden(!isSelected)
             }
         }
-        .onChange(of: selection) { _, new in
+        .biliOnChange(of: selection) { _, new in
             AppLog.app.debug("[SIDE] selection -> \(new?.rawValue ?? "nil") pages=\(keepAlivePages.map(\.rawValue))")
             guard let new, !visited.contains(new) else { return }
             visited.append(new)
@@ -210,8 +203,8 @@ public struct RootView: View {
     /// 千万别让多个标签页共用同一个 `$router.path`：那样推一个视频，
     /// 等于在每个已实例化的标签栈里各推一份，每份各建一个 `VideoDetailView` + 播放器，
     /// 于是「点进视频会同时播放好几个、暂停后后台还有一堆在响」。
-    private func tabStack(_ item: SidebarItem) -> some View {
-        TabNavStack(item: item, query: submittedQuery, isSelected: selection == item)
+    private func tabStack(_ item: SidebarItem) -> AnyView {
+        AnyView(TabNavStack(item: item, query: submittedQuery, isSelected: selection == item))
     }
     #endif
 
@@ -253,7 +246,7 @@ public struct RootView: View {
         // 输入只出推荐词、不出结果：打完词按回车（或点一条推荐词）才真正搜索。
         // 回车在本机收不到 `onSubmit(of: .search)`，由 `installSearchKeyMonitor`
         // 挂的键盘监视器兜住。
-        .onChange(of: searchText) { oldValue, value in
+        .biliOnChange(of: searchText) { oldValue, value in
             suggestTask?.cancel()
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
@@ -396,7 +389,7 @@ public struct RootView: View {
             AccountPanelView(showLogin: $showLogin)
                 .environmentObject(session)
                 // iPhone 上 popover 默认会被拉成整屏 sheet（与播放页各弹层同一处理）
-                .presentationCompactAdaptation(.popover)
+                .biliPresentationCompactPopover()
         }
     }
 
@@ -415,7 +408,7 @@ public struct RootView: View {
         // 这里必须**替换**整条路径而不是 append：`router.path` 是全局的、会残留上一个
         // 标签栈里的内容，直接 append 会让当前标签继承「视频详情 → 搜索页」这样的
         // 整条旧栈，返回按钮于是指向一个毫不相干的视频页。
-        router.path = NavigationPath([SearchRoute(query: trimmed)])
+        router.path = [AppRoute(search: trimmed)]
         #endif
     }
 
@@ -471,41 +464,6 @@ extension RootView {
     }
 }
 
-/// 「我的」页改用分段胶囊后不再需要子页路由（旧 `SidebarRoute` 已随之删除）。
-extension View {
-    /// 全部导航目的地。两端、以及 iOS 的每个标签栈都挂同一套路由。
-    ///
-    /// `vis`（本栈的可见性信号）必须**显式传参**再逐目的地 `environmentObject` 注入：
-    /// 实测把注入写在链外或链尾，push 出来的详情页都拿不到（缺 EnvironmentObject 直接崩溃；
-    /// 自定义环境值则静默失效、onChange 永不触发）。
-    ///
-    /// `ns` 是本栈的 hero 命名空间：视频详情页用它接上卡片 zoom 转场（App Store 式
-    /// 放大进入、退出缩回），同样显式传参——理由同上，环境值在目的地上不可靠。
-    func biliNavDestinations(vis: TabVisibility, ns: Namespace.ID) -> some View {
-        self
-            .navigationDestination(for: String.self) { bvid in
-                VideoDetailView(bvid: bvid)
-                    .environmentObject(vis)
-                    .videoHeroDestination(bvid, in: ns)
-            }
-            .navigationDestination(for: UpRoute.self) { route in
-                UpProfileView(mid: route.mid)
-            }
-            .navigationDestination(for: PartitionRoute.self) { route in
-                PartitionVideosView(zone: BiliZone(id: route.tid, name: route.name, icon: "play.rectangle"))
-            }
-            .navigationDestination(for: SearchRoute.self) { route in
-                SearchView(query: route.query)
-            }
-            .navigationDestination(for: DynamicRoute.self) { route in
-                DynamicDetailView(id: route.id)
-            }
-            .navigationDestination(for: LiveRoute.self) { route in
-                LiveDetailView(route: route).environmentObject(vis)
-            }
-    }
-}
-
 #if os(iOS)
 /// 「我的」：顶部分段胶囊切 收藏 / 历史 / 稍后再看。
 ///
@@ -530,10 +488,10 @@ private struct MineView: View {
 
 /// 启动参数（视觉回归用）。`-openVideo <bvid>` 让应用起来就落在视频详情页，
 /// 免去模拟器无 GUI 时「点不进目标页面」的麻烦；正常启动不带参数，零影响。
-enum LaunchArgs {
+public enum LaunchArgs {
     private static var consumed = false
 
-    static func takeOpenVideoBvid() -> String? {
+    public static func takeOpenVideoBvid() -> String? {
         guard !consumed else { return nil }
         consumed = true
         let args = ProcessInfo.processInfo.arguments
@@ -549,7 +507,7 @@ enum LaunchArgs {
     }
 
     /// `-segment <n>`：启动后首页/「我的」直接落在第 n 个分段（截图验证用，从 0 计）。
-    static func initialSegment() -> Int? {
+    public static func initialSegment() -> Int? {
         let args = ProcessInfo.processInfo.arguments
         guard let idx = args.firstIndex(of: "-segment"), idx + 1 < args.count else { return nil }
         return Int(args[idx + 1])
@@ -557,15 +515,53 @@ enum LaunchArgs {
 
     /// `-openSearch`：起来就推进空词搜索页（截图验证用；只被第一个标签栈消费一次）。
     private static var searchConsumed = false
-    static func takeOpenSearch() -> Bool {
+    public static func takeOpenSearch() -> Bool {
         guard !searchConsumed else { return false }
         searchConsumed = true
         return ProcessInfo.processInfo.arguments.contains("-openSearch")
     }
 
+    /// `-openLive <房间号>`：起来就落进直播间（截图验证用，同 `-openVideo`）。
+    /// 直播播放器与视频播放器共用同一套自建呈现层，改完必须能单独验到。
+    private static var liveConsumed = false
+    public static func takeOpenLiveRoomId() -> Int? {
+        guard !liveConsumed else { return nil }
+        liveConsumed = true
+        let args = ProcessInfo.processInfo.arguments
+        guard let idx = args.firstIndex(of: "-openLive"), idx + 1 < args.count,
+              let roomId = Int(args[idx + 1]) else { return nil }
+        return roomId
+    }
+
     /// `-account`：启动即展开右上角账户卡片（截图验证用）。
-    static var accountPreview: Bool {
+    public static var accountPreview: Bool {
         ProcessInfo.processInfo.arguments.contains("-account")
+    }
+
+    /// `-openDeep <bvid>`：起来就压两层栈（视频详情 → 搜索页）。
+    /// 专门用来验证 iOS 15 档「链式 push」的多级渲染与返回（单层看不出问题）。
+    private static var deepConsumed = false
+    public static func takeOpenDeepBvid() -> String? {
+        guard !deepConsumed else { return nil }
+        deepConsumed = true
+        let args = ProcessInfo.processInfo.arguments
+        guard let idx = args.firstIndex(of: "-openDeep"), idx + 1 < args.count else { return nil }
+        return args[idx + 1]
+    }
+
+    /// `-actionProbe`：起来就把点赞/投币/三连各打一遍，把**真实错误**写进
+    /// Documents/action_probe.log（排查用户报的 -403/-401 用）。
+    public static var actionProbe: Bool {
+        ProcessInfo.processInfo.arguments.contains("-actionProbe")
+    }
+
+    /// `-actionProbe <bvid>`：指定探测用的视频。
+    public static var actionProbeBvid: String {
+        let args = ProcessInfo.processInfo.arguments
+        if let idx = args.firstIndex(of: "-actionProbeBvid"), idx + 1 < args.count {
+            return args[idx + 1]
+        }
+        return "BV1Vtpg65EnA"
     }
 }
 
@@ -575,16 +571,20 @@ private struct TabNavStack: View {
     let query: String
     let isSelected: Bool
     @EnvironmentObject private var router: AppRouter
-    @State private var path = NavigationPath()
+    @State private var path: [AppRoute] = []
+    /// 旧档（iOS 15）的程序化直达通道，见 `BiliNavigationStack`。
+    @State private var programmatic: AppRoute?
     @StateObject private var tabVisibility = TabVisibility()
     /// 本栈专属的卡片 zoom 命名空间（见 `VideoHeroTransition.swift`）：
     /// keep-alive 下多栈并存，同名视频会同时出现在多个标签里，必须每栈一份。
     @Namespace private var heroNS
 
     var body: some View {
-        return NavigationStack(path: $path) {
+        return BiliNavigationStack(path: $path,
+                                   programmatic: $programmatic,
+                                   vis: tabVisibility,
+                                   heroNS: heroNS) {
             RootView.rootPage(for: item, query: query)
-                .biliNavDestinations(vis: tabVisibility, ns: heroNS)
                 // 右上角搜索按钮 + 头像卡片只挂在根页：推入详情后自然收起（App Store 同款）
                 .biliRootTopBar()
         }
@@ -604,11 +604,25 @@ private struct TabNavStack: View {
             // 模拟器没有 GUI、点不了屏，排版改动靠它直达目标页面截前后对比图。
             // 正常启动不带该参数，且只被第一个标签栈消费一次，行为零影响。
             if isSelected, let bvid = LaunchArgs.takeOpenVideoBvid(), path.isEmpty {
-                path = NavigationPath([bvid])
+                path = [AppRoute(video: bvid)]
             }
             // `-openSearch`：直达空词搜索页（截图验证用）
             if isSelected, LaunchArgs.takeOpenSearch(), path.isEmpty {
-                path = NavigationPath([SearchRoute(query: "")])
+                path = [AppRoute(search: "")]
+            }
+            // `-openDeep <bvid>`：压两层（视频详情 → 搜索页），验证多级 push/返回
+            if isSelected, let bvid = LaunchArgs.takeOpenDeepBvid(), path.isEmpty {
+                // 新档一次压两层；旧档（iOS 15 的 NavigationView）无法程序化展开多层，
+                // 只落第一层，第二层由用户继续点按产生。
+                if BiliCompat.hasModern(.navigationStack) {
+                    path = [AppRoute(video: bvid), AppRoute(search: "原神")]
+                } else {
+                    path = [AppRoute(video: bvid)]
+                }
+            }
+            // `-openLive <房间号>`：直达直播间（截图验证用）
+            if isSelected, let roomId = LaunchArgs.takeOpenLiveRoomId(), path.isEmpty {
+                path = [AppRoute(live: roomId)]
             }
             if isSelected, path != router.path {
                 router.path = path
@@ -616,13 +630,13 @@ private struct TabNavStack: View {
         }
         // 两个对 `isSelected` 的响应合并成一处（原先挂了两个 onChange，读起来像遗漏）：
         // ① 分区切走清栈；② 切回时重建详情页并镜像路径。
-        .onChange(of: isSelected) { _, nowSelected in
+        .biliOnChange(of: isSelected) { _, nowSelected in
             AppLog.app.debug("[TAB] \(item.rawValue) selected=\(nowSelected) path=\(path.count)")
             tabVisibility.isVisible = nowSelected
             // 分区页：从其他页面切走时清掉栈，下次回来落在分区首页
             //（产品要求：不保留之前看过的具体分区页）。
             if !nowSelected, item == .zones, !path.isEmpty {
-                path = NavigationPath()
+                path = []
             }
             // 切回本标签时把全局路径镜像成本栈自己的路径：`router.path` 在切走期间
             // 可能已被别的标签改写，不镜像的话下一次程序化导航（搜索、评论里点视频、
@@ -634,7 +648,7 @@ private struct TabNavStack: View {
                 // 这里「清空 → 下一帧回填」强制它按 path 重建详情页：根页视图状态
                 // 不受影响，重建的详情页会跑 .task → load() 恢复播放。
                 let saved = path
-                path = NavigationPath()
+                path = []
                 DispatchQueue.main.async {
                     path = saved
                 }
@@ -643,13 +657,13 @@ private struct TabNavStack: View {
             router.path = path
         }
         // 外部程序化导航（搜索、评论里点视频、菜单栏卡片…）落进**当前**标签的栈。
-        .onChange(of: router.path) { _, incoming in
+        .biliOnChange(of: router.path) { _, incoming in
             AppLog.app.debug("[RPATH] \(item) sel=\(isSelected) router -> \(incoming.count) local=\(path.count)")
             guard isSelected, incoming != path else { return }
             path = incoming
         }
         // 本栈变化时回写，让 `router.path` 始终等于当前可见标签的路径。
-        .onChange(of: path) { _, outgoing in
+        .biliOnChange(of: path) { _, outgoing in
             AppLog.app.debug("[PATH] \(item) -> \(outgoing.count) sel=\(isSelected) router=\(router.path.count)")
             guard isSelected, outgoing != router.path else { return }
             router.path = outgoing
@@ -657,3 +671,77 @@ private struct TabNavStack: View {
     }
 }
 
+
+#if os(iOS)
+/// iOS 18+ 的标签栏：新 `Tab` 语法 + `sidebarAdaptable`（iPad 可一键切成侧边栏）。
+@available(iOS 18.0, *)
+private struct RootTabView: View {
+    @Binding var selection: RootView.SidebarItem?
+    let submittedQuery: String
+    let tabStack: (RootView.SidebarItem) -> AnyView
+
+    var body: some View {
+        TabView(selection: $selection) {
+            Tab("首页", systemImage: RootView.SidebarItem.home.icon, value: RootView.SidebarItem.home) {
+                tabStack(.home)
+            }
+            Tab("分区", systemImage: RootView.SidebarItem.zones.icon, value: RootView.SidebarItem.zones) {
+                tabStack(.zones)
+            }
+            Tab("动态", systemImage: RootView.SidebarItem.dynamics.icon, value: RootView.SidebarItem.dynamics) {
+                tabStack(.dynamics)
+            }
+            Tab("我的", systemImage: RootView.SidebarItem.mine.icon, value: RootView.SidebarItem.mine) {
+                tabStack(.mine)
+            }
+            // 搜索做成标签栏里的一颗放大镜（App Store / Apple Music 同款：图标长在
+            // 「首页…我的」这排标签里，而不是和右上角头像挤在一起）。点它直接切到
+            // 自带输入框的搜索页（rootPage(.search) → SearchView），页内提交原地出结果。
+            // 刻意不用 `.searchable`：它会给顶栏再挂一颗系统放大镜（实测）。
+            Tab(value: RootView.SidebarItem.search) {
+                tabStack(.search)
+            } label: {
+                Image(systemName: RootView.SidebarItem.search.icon)
+                    .accessibilityLabel(RootView.SidebarItem.search.rawValue)
+            }
+        }
+        .tabViewStyle(.sidebarAdaptable)
+    }
+}
+
+/// iOS 15~17 的标签栏：经典 `TabView { ... .tabItem }`。
+///
+/// 形态差异（都是旧系统的能力边界，不是功能缺失）：
+/// - iPad 上是系统顶部分页栏（不是新版的 sidebarAdaptable 侧边栏）；
+/// - 搜索标签同样保留，标签顺序一致。
+private struct ClassicTabView: View {
+    @Binding var selection: RootView.SidebarItem?
+    let submittedQuery: String
+    let tabStack: (RootView.SidebarItem) -> AnyView
+
+    var body: some View {
+        TabView(selection: $selection) {
+            tabStack(.home)
+                .tabItem { Label(RootView.SidebarItem.home.rawValue,
+                                 systemImage: RootView.SidebarItem.home.icon) }
+                .tag(RootView.SidebarItem.home)
+            tabStack(.zones)
+                .tabItem { Label(RootView.SidebarItem.zones.rawValue,
+                                 systemImage: RootView.SidebarItem.zones.icon) }
+                .tag(RootView.SidebarItem.zones)
+            tabStack(.dynamics)
+                .tabItem { Label(RootView.SidebarItem.dynamics.rawValue,
+                                 systemImage: RootView.SidebarItem.dynamics.icon) }
+                .tag(RootView.SidebarItem.dynamics)
+            tabStack(.mine)
+                .tabItem { Label(RootView.SidebarItem.mine.rawValue,
+                                 systemImage: RootView.SidebarItem.mine.icon) }
+                .tag(RootView.SidebarItem.mine)
+            tabStack(.search)
+                .tabItem { Label(RootView.SidebarItem.search.rawValue,
+                                 systemImage: RootView.SidebarItem.search.icon) }
+                .tag(RootView.SidebarItem.search)
+        }
+    }
+}
+#endif

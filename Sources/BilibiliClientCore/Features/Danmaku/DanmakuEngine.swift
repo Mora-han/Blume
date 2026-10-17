@@ -219,6 +219,10 @@ final class DanmakuEngine {
     /// 暂停下播放头的最小可感知变化：超过即视为 seek（拖进度条时两端都在暂停中
     /// 逐拍推进播放头，必须每拍回填弹幕才会"跟手"）
     private static let pausedSeekEpsilon: Double = 0.01
+
+    /// 调试钩子（iOS 侧接线）：每次 reseed 的触发原因。
+    /// 「暂停瞬间弹幕跳一下」的排查靠它——是暂停那一拍播放头仍在推进，还是别的。
+    static var onReseed: ((_ wasPlaying: Bool, _ nowPlaying: Bool, _ delta: Double) -> Void)?
     /// 弹幕最长生存时长：seek 后按它回填画面中部
     private static let maxLife: Double = 10
 
@@ -353,12 +357,28 @@ final class DanmakuEngine {
     func setEntryWidth(_ width: CGFloat) {
         guard width > 1, abs(width - entryWidth) > 0.5 else { return }
         entryWidth = width
-        for view in views { view.entryX = width }
+        for view in views {
+            view.entryX = width
+            // 用库自己的重排入口（`DanmakuView.recalculateTracks`，其文档就是
+            // 「需要改变弹幕视图尺寸时调用」）：它会按新的可见宽度把**在屏**弹幕
+            // 摆回正确位置——居中类弹幕走 `positionY.didSet` 重算横向居中，
+            // 滚动类只重算纵向（横向由动画推进，不受影响）。
+            //
+            // 过渡期间可见宽度每帧都在变，这里逐帧调用，弹幕就和画面落在同一次
+            // 更新里平滑跟随；只在收尾调用一次的话，居中弹幕会一路偏着走、
+            // 到收尾才瞬移归位（实测偏差可累积到 359.8pt）。
+            view.recalculateTracks()
+        }
     }
 
     // MARK: - 每帧推进
 
-    func update(playerTime: Double, isPlaying: Bool, rate: Float) {
+    /// - Parameter isScrubbing: 用户**正在拖进度条**。这是「暂停态下播放头移动」的唯一
+    ///   合法解释；不传进来就只能靠「暂停 + 播放头动了」去猜，而那个猜测是错的：
+    ///   `player.pause()` 之后 currentTime 会朝最后一个已解码帧**收敛**（30fps 一帧就
+    ///   是 33ms，比 `pausedSeekEpsilon` 大），于是被当成拖动 → 整屏清屏重发 →
+    ///   表现就是「一暂停弹幕就瞬移一下」。
+    func update(playerTime: Double, isPlaying: Bool, rate: Float, isScrubbing: Bool = false) {
         guard playerTime.isFinite, stageSize != .zero else { return }
         lastPlaying = isPlaying
 
@@ -375,8 +395,10 @@ final class DanmakuEngine {
         // （macOS 喂 scrub 预览时间，iOS 系统控件直接 seek），30Hz 逐拍回填
         // 就是「拉得快弹幕动得快、回拉弹幕倒退」的跟手体验。
         let delta = playerTime - lastPlayerTime
+        // 小位移只在「确实在拖」时才当拖动；真 seek（回退/跳超过阈值）无条件重发
         if delta < 0 || delta > Self.seekThreshold
-            || (!isPlaying && abs(delta) > Self.pausedSeekEpsilon) {
+            || (isScrubbing && abs(delta) > Self.pausedSeekEpsilon) {
+            Self.onReseed?(lastPlaying, isPlaying, delta)
             reseed(at: playerTime, isPlaying: isPlaying)
             lastPlayerTime = playerTime
             return

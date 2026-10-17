@@ -127,7 +127,7 @@ struct FavoritesView: View {
                             EditableFeedItem(isEditing: isEditing) {
                                 remove(media)
                             } content: {
-                                NavigationLink(value: media.bvid ?? "") {
+                                BiliLink(value: media.bvid ?? "") {
                                     VideoCardView(
                                         bvid: media.bvid ?? "",
                                         title: media.title ?? "",
@@ -152,7 +152,7 @@ struct FavoritesView: View {
                             EditableFeedItem(isEditing: isEditing) {
                                 remove(media)
                             } content: {
-                                NavigationLink(value: media.bvid ?? "") {
+                                BiliLink(value: media.bvid ?? "") {
                                     MediaListRow(
                                         coverURL: media.cover ?? "",
                                         title: media.title ?? "",

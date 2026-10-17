@@ -84,7 +84,7 @@ struct LiveDetailView: View {
         .onAppear {
             navBaseCount = router.path.count
         }
-        .onChange(of: router.path.count) { _, newCount in
+        .biliOnChange(of: router.path.count) { _, newCount in
             // 同 `VideoDetailView`：隐藏标签里的这一页不能跟着全局计数醒来重新拉流
             guard tabVisibility.isVisible else { return }
             if newCount > navBaseCount {
@@ -96,12 +96,12 @@ struct LiveDetailView: View {
             }
         }
         .onDisappear {
-            // iOS 的系统全屏（`AVPlayerViewController` 自带）会把整页盖住，SwiftUI 因此
-            // 也会发 `onDisappear` —— 可用户并没有离开直播间。按"离开"处理就会：一点
+            // iOS 的全屏会把播放视图从页面里搬进全屏容器，SwiftUI 因此可能发一次
+            // `onDisappear` —— 可用户并没有离开直播间。按"离开"处理就会：一点
             // 全屏就停流、弹幕直接断开，退出全屏回来也没有任何东西重新拉流（`.task`
             // 早已跑完），只能退出房间重进。这里的判断必须和 `VideoDetailView` 一致。
             // macOS 没有这个形态，恒为 false，行为与改动前完全一致。
-            guard !PlayerPresentationState.shared.isSystemFullscreen else { return }
+            guard !PlayerPresentationState.shared.isFullscreen else { return }
             closePlayback()
         }
         .onReceive(tabVisibility.$isVisible) { visible in
@@ -114,14 +114,14 @@ struct LiveDetailView: View {
             visibilityBaseline = visible
             // 同 `VideoDetailView`：keep-alive 的标签切走只藏不删，收不到
             // `onDisappear`，停流/恢复要在这里镜像一份。
-            guard !PlayerPresentationState.shared.isSystemFullscreen else { return }
+            guard !PlayerPresentationState.shared.isFullscreen else { return }
             if visible {
                 Task { await load() }
             } else {
                 closePlayback()
             }
         }
-        .onChange(of: danmaku.popularity) { _, popularity in
+        .biliOnChange(of: danmaku.popularity) { _, popularity in
             // 心跳会带实时热度，刷新播放窗口左上角与状态行的在线人数
             if let popularity, popularity > 0 {
                 model.updateOnlineText(Formatters.count(popularity))
@@ -299,7 +299,7 @@ struct LiveDetailView: View {
     /// 主播信息行：头像 + 昵称（可点击进入 UP 主页）。
     private func infoRow(_ detail: LiveRoomDetail) -> some View {
         HStack(spacing: 14) {
-            NavigationLink(value: UpRoute(mid: detail.uid)) {
+            BiliLink(value: UpRoute(mid: detail.uid)) {
                 HStack(spacing: 8) {
                     RemoteImage(url: Formatters.https(anchorFace ?? ""), variant: .avatar)
                         .frame(width: 30, height: 30)
@@ -427,7 +427,7 @@ private struct LiveChatPanel: View {
             }
             .frame(height: 420)
             // 监听最新一条的 id（而非数量）：即使列表达到上限、数量不变也能跟随
-            .onChange(of: engine.messages.last?.id) { _, _ in
+            .biliOnChange(of: engine.messages.last?.id) { _, _ in
                 guard let last = engine.messages.last else { return }
                 let idleSinceScroll = lastUserScroll
                     .map { Date().timeIntervalSince($0) >= scrollBackDelay } ?? true
@@ -437,7 +437,8 @@ private struct LiveChatPanel: View {
                     proxy.scrollTo(last.id, anchor: .bottom)
                 }
             }
-            .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
+            // 新系统走原生滚动几何；iOS 15~17 由兼容层观察 UIScrollView（同一份语义）
+            .biliOnScrollGeometry(of: ScrollMetrics.self) { geometry in
                 ScrollMetrics(
                     offsetY: geometry.contentOffset.y,
                     remainingToBottom: geometry.contentSize.height
@@ -457,7 +458,7 @@ private struct LiveChatPanel: View {
             // 手动上滑后闲置 3 秒自动回到最新弹幕（即使期间没有新弹幕）
             .task(id: lastUserScroll) {
                 guard let scrollTime = lastUserScroll else { return }
-                try? await Task.sleep(for: .seconds(scrollBackDelay))
+                await Task.biliSleep(seconds: scrollBackDelay)
                 guard !Task.isCancelled, !autoFollow,
                       Date().timeIntervalSince(scrollTime) >= scrollBackDelay,
                       let last = engine.messages.last else { return }

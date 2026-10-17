@@ -74,7 +74,8 @@ public final class PlaybackMenuState: ObservableObject {
         isFullscreen = false
     }
     // iOS 不需要这对方法：没有 AVPlayerView，也就没有「AVKit 全屏入口」这一说。
-    // 全屏由 AVPlayerViewController 自带控件与 `PlayerPresentationState` 负责，
+    // iOS 的全屏由自建播放器自己发起（`IOSPlayerViewController.toggleFullscreen`），
+    // 状态经 `PlayerPresentationState` 同步给页面；
     // `hasPlayer` 在 iOS 上恒为 false（顶部「播放」菜单本身也只存在于 macOS）。
     #endif
 

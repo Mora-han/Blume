@@ -23,6 +23,9 @@ struct BilibiliClientiOSApp: App {
         BiliImages.install()
         // 系统「正在播放」与耳机/控制中心媒体键
         SystemMediaCenter.shared.install()
+        if LaunchArgs.actionProbe {
+            Task { await UserActionProbe.run(bvid: LaunchArgs.actionProbeBvid) }
+        }
     }
 
     var body: some Scene {

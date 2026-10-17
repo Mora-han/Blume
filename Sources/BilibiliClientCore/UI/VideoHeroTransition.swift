@@ -7,12 +7,15 @@ import SwiftUI
 /// 用 iOS 18 的 `matchedTransitionSource`（源端：卡片）+ `navigationTransition(.zoom)`
 /// （目的端：详情页）即可让进入与退出共用同一个缩放动画 —— 返回按钮与侧滑都自动反播。
 ///
+/// **iOS 15~17 自动降级**：这套 API 不存在时两处都退化为空操作，走系统默认的横向
+/// push/返回动画。功能不受影响（照样进得去、回得来），只是少了那一段缩放。
+///
 /// 关键约束：
 /// - **命名空间按导航栈一份**（`RootView.TabNavStack` 注入）：keep-alive 下多个标签栈同时
 ///   存活，同一个视频可能同时出现在「推荐」与「热门」里，共用一个 namespace 会产生
 ///   重复的源 id，动画会认错源。
 /// - 源端拿不到 namespace（理论上不会发生）就退回原样 push，绝不因此崩或静默吃掉跳转。
-/// - macOS 不参与：侧边栏 + 分栏是另一套交互，这里全部是空实现。
+/// - macOS 与旧系统不参与：全部是空实现。
 struct VideoHeroID: Hashable {
     let bvid: String
 }
@@ -37,8 +40,14 @@ extension View {
     }
 
     /// 目的端：挂在 `navigationDestination` 里的详情页上，声明「zoom 落到这里」。
+    @ViewBuilder
     func videoHeroDestination(_ bvid: String, in ns: Namespace.ID) -> some View {
-        navigationTransition(.zoom(sourceID: VideoHeroID(bvid: bvid), in: ns))
+        if #available(iOS 18.0, *) {
+            navigationTransition(.zoom(sourceID: VideoHeroID(bvid: bvid), in: ns))
+        } else {
+            // iOS 15~17：没有 zoom 转场，保留系统默认 push（功能不变）
+            self
+        }
     }
 }
 
@@ -46,9 +55,10 @@ private struct VideoHeroSource: ViewModifier {
     let bvid: String
     @Environment(\.videoHeroNS) private var ns
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        // 空 bvid（部分列表项 bvid 可能缺）与无 namespace 都退回原样 push。
-        if let ns, !bvid.isEmpty {
+        // 空 bvid（部分列表项 bvid 可能缺）、无 namespace、或系统不支持 zoom 都退回原样 push。
+        if #available(iOS 18.0, *), let ns, !bvid.isEmpty {
             content.matchedTransitionSource(id: VideoHeroID(bvid: bvid), in: ns)
         } else {
             content

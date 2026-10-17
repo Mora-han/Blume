@@ -37,7 +37,7 @@ struct SponsorNoticeCard: View {
         .background {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(.white.opacity(0.06))
-                .glassEffect(.regular, in: .rect(cornerRadius: 16))
+                .biliGlass(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous)

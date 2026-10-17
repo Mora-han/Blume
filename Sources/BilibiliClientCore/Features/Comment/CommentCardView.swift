@@ -16,7 +16,7 @@ struct CommentCardView: View {
             HStack(alignment: .top, spacing: 10) {
                 Group {
                     if let mid = Int(comment.member?.mid ?? "") {
-                        NavigationLink(value: UpRoute(mid: mid)) {
+                        BiliLink(value: UpRoute(mid: mid)) {
                             RemoteImage(url: Formatters.https(comment.member?.avatar ?? ""), variant: .avatar)
                                 .frame(width: 32, height: 32)
                                 .clipShape(Circle())

@@ -1,5 +1,5 @@
 // 本文件是 macOS 专属播放器实现（AVPlayerView + 自绘控制栏 + 分离窗口）。
-// iOS 用系统 AVPlayerViewController，见 IOSPlayerSurface.swift。
+// iOS 用自建播放器（AVPlayerLayer + 自绘控制栏），见 IOSPlayerSurface.swift。
 #if os(macOS)
 import AVFoundation
 import AVKit
@@ -267,7 +267,7 @@ final class DanmakuPlayerView: AVPlayerView {
                 holdTriggered = false
                 holdTask?.cancel()
                 holdTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .milliseconds(400))
+                    await Task.biliSleep(seconds: 0.4)
                     guard let self, self.rightKeyHeld, !self.holdTriggered else { return }
                     self.holdTriggered = true
                     self.beginFastForward()

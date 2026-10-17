@@ -123,7 +123,7 @@ struct HistoryView: View {
                             EditableFeedItem(isEditing: isEditing) {
                                 remove(item)
                             } content: {
-                                NavigationLink(value: item.history?.bvid ?? "") {
+                                BiliLink(value: item.history?.bvid ?? "") {
                                     VideoCardView(
                                         bvid: item.history?.bvid ?? "",
                                         title: item.title ?? "未知标题",
@@ -148,7 +148,7 @@ struct HistoryView: View {
                             EditableFeedItem(isEditing: isEditing) {
                                 remove(item)
                             } content: {
-                                NavigationLink(value: item.history?.bvid ?? "") {
+                                BiliLink(value: item.history?.bvid ?? "") {
                                     row(item)
                                 }
                                 .buttonStyle(.plain)
