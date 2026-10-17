@@ -101,6 +101,59 @@ rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR"
 cp "$BIN_PATH" "$APP_DIR/$APP_NAME"
 
+# ---- 内嵌 Swift 运行时的向后兼容库（旧系统启动崩溃的根因） ----
+# 用 Xcode 27 的 toolchain 编出来的产物会带 `@rpath/libswiftCompatibilitySpan.dylib`
+# 这条**强依赖**（`OutputSpan` 相关的符号），而 iOS 15 / 16 / 17 的系统里没有这个库——
+# 它只存在于 Xcode 的 toolchain 目录：dyld 找不到就直接杀进程，表现为「点了图标就闪退」，
+# 连一行日志都留不下。
+#
+# `swift build` 不像 Xcode 的建置过程那样自动把这类库拷进 App，所以这里手工补：
+# 找 toolchain 里与本产物架构一致的副本，放进 Frameworks/，再给可执行文件补一条
+# `@executable_path/Frameworks` 的 rpath（必须在签名之前改，否则签名会被破坏）。
+# toolchain 目录从 `swift` 本体反推（不硬编码 Xcode-beta 路径）：
+#   …/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift
+#     -> …/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-<ver>/<sdk>
+SWIFT_BIN_PATH="$(xcrun --find swift 2>/dev/null || command -v swift)"
+TOOLCHAIN_USR="$(cd "$(dirname "$SWIFT_BIN_PATH")/.." && pwd)"
+# swift-<ver> 的版本号随 toolchain 变化，取目录里最新的那个
+SWIFT_RUNTIME_ROOT="$(ls -d "$TOOLCHAIN_USR"/lib/swift-* 2>/dev/null | sort -V | tail -1)"
+SWIFT_RUNTIME_DIR="$SWIFT_RUNTIME_ROOT/$SDK_NAME"
+
+EMBEDDED_COMPAT=""
+if [ -d "$SWIFT_RUNTIME_DIR" ]; then
+  mkdir -p "$APP_DIR/Frameworks"
+  # 只拷产物真正依赖的那几个（用 otool 读出来，不猜）
+  for lib in $(otool -L "$APP_DIR/$APP_NAME" | grep "@rpath/" | awk '{print $1}' | sort -u); do
+    name="$(basename "$lib")"
+    src="$SWIFT_RUNTIME_DIR/$name"
+    if [ -f "$src" ]; then
+      cp "$src" "$APP_DIR/Frameworks/$name"
+      chmod 755 "$APP_DIR/Frameworks/$name"
+      EMBEDDED_COMPAT="$EMBEDDED_COMPAT $name"
+    else
+      echo "警告：产物依赖 $name，但 toolchain 里找不到它（$SWIFT_RUNTIME_DIR）" >&2
+    fi
+  done
+fi
+
+if [ -n "$EMBEDDED_COMPAT" ]; then
+  if ! otool -l "$APP_DIR/$APP_NAME" | grep -q "@executable_path/Frameworks"; then
+    install_name_tool -add_rpath "@executable_path/Frameworks" "$APP_DIR/$APP_NAME"
+  fi
+  echo "Embedded Swift compat:${EMBEDDED_COMPAT}"
+
+  # 清掉指向本机 Xcode / Metal toolchain 的绝对路径 rpath：真机上那些目录不存在，
+  # 留着既无用又会把本机路径打进分发产物。`/usr/lib/swift` 与 `@loader_path` 保留
+  # （前者是系统 Swift 运行时，后者是包内查找）。
+  while IFS= read -r bad_rpath; do
+    [ -z "$bad_rpath" ] && continue
+    install_name_tool -delete_rpath "$bad_rpath" "$APP_DIR/$APP_NAME" 2>/dev/null || true
+  done < <(otool -l "$APP_DIR/$APP_NAME" | awk '/LC_RPATH/{f=1} f&&/path /{print $2; f=0}' \
+             | grep -E '^/Applications/|/var/run/com.apple.security.cryptexd/')
+else
+  rmdir "$APP_DIR/Frameworks" 2>/dev/null || true
+fi
+
 # ---- 图标 + 启动屏资源：图标沿用 macOS 的 Icon Composer 资源，actool 直接出 iOS 尺寸与
 # ---- CFBundleIcons；启动屏的命名色与图案在同一趟里编进同一个 Assets.car ----
 ICON_BUILD_DIR="$(mktemp -d)"
@@ -219,6 +272,37 @@ if [ "$SDK_KIND" = "iphonesimulator" ]; then
 else
   codesign --force --sign - "$APP_DIR" 2>/dev/null || true
 fi
+
+
+# ---- 自检：产物不得留下「系统里没有的强依赖」 ----
+# 历史上踩过两次：
+#   1) swift-collections 1.6 的 Deque 用到了 `OutputSpan`，产物带一条
+#      `@rpath/libswiftCompatibilitySpan.dylib` 强依赖，iOS 15/16/17 系统里没这个库，
+#      dyld 直接杀进程 —— 表现就是「点图标闪退、无日志」；
+#   2) 忘记把 rpath 指向包内。
+# 这里把它做成构建期检查，而不是等用户装到旧机器上才发现。
+MISSING=""
+while IFS= read -r dep; do
+  case "$dep" in
+    @rpath/*)
+      lib_name="$(basename "$dep")"
+      if [ ! -f "$APP_DIR/Frameworks/$lib_name" ]; then
+        MISSING="$MISSING $lib_name"
+      fi
+      ;;
+  esac
+done < <(otool -L "$APP_DIR/$APP_NAME" | awk '{print $1}' | grep '^@rpath/')
+if [ -n "$MISSING" ]; then
+  echo "错误：产物依赖系统里不存在的库，装到旧系统会闪退：$MISSING" >&2
+  exit 1
+fi
+if otool -L "$APP_DIR/$APP_NAME" | grep -q '@rpath/'; then
+  if ! otool -l "$APP_DIR/$APP_NAME" | grep -q '@executable_path/Frameworks'; then
+    echo "错误：有 @rpath 依赖，但可执行文件缺少 @executable_path/Frameworks" >&2
+    exit 1
+  fi
+fi
+echo "Dependency check: OK"
 
 echo "Built: $APP_DIR"
 

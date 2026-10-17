@@ -61,6 +61,18 @@
 | 分享 | `ShareLink` | `UIActivityViewController` |
 | 滚动几何驱动的自动翻页 | 原生 `onScrollGeometryChange` | 观察 `UIScrollView` 的同义实现 |
 
+### 打包时的一条硬性约束：Swift 兼容库必须内嵌
+
+用 Xcode 27 的 toolchain 编出来的产物会带一条**强依赖** `@rpath/libswiftCompatibilitySpan.dylib`
+（来自 `swift-collections` 里 `Deque` 用到的 `OutputSpan` 符号）。iOS 15 / 16 / 17 的系统里
+**没有**这个库，它只存在于 Xcode 的 toolchain 目录——dyld 找不到就直接杀进程，表现为
+「点图标瞬间闪退、一条日志都不留」。
+
+`swift build` 不像 Xcode 那样自动拷这类库进包，所以 `scripts/build_ios_app.sh` 会：
+读出产物所有的 `@rpath` 依赖 → 从 toolchain 拷进 `Frameworks/` → 补
+`@executable_path/Frameworks` 这条 rpath（必须在签名之前，否则签名失效）→ 删掉指向本机
+Xcode 的绝对路径 rpath → **构建期自检**，任何「系统里没有的强依赖」直接让构建失败。
+
 全部降级集中在一处：`Sources/BilibiliClientCore/Support/Compatibility.swift` 与
 `CompatNavigation.swift`。想在新系统上预览旧档观感，启动时加 `-legacyUI 1` 即可。
 
