@@ -101,40 +101,58 @@ struct DynamicFeedView: View {
         }
     }
 
-    /// 上侧：横向滚动的 UP 筛选栏
+    /// 上侧：UP 筛选栏。
+    ///
+    /// **用系统原生分段控件**（`UISegmentedControl`，同 `NativeSegmentedControl`）：
+    /// 原先是一排自绘胶囊按钮 + 头像，选中态靠手调叠色，与系统其它控件不一致；
+    /// 更关键的是它只在自己那一层里滚动，屏幕窄时右侧的 UP 会被裁掉、看起来像
+    /// 「只有全部」。原生分段控件由系统负责内部滚动与省略，任何屏幕宽度都完整可达。
     private var topBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                chip(title: "全部", isSelected: selectedUP == nil) {
-                    selectUP(nil)
-                }
-                ForEach(followedUPs) { up in
-                    chip(title: up.uname ?? "UP", isSelected: selectedUP == up.mid, avatar: up.face ?? "") {
-                        selectUP(up.mid)
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
+        upPicker
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
-        }
     }
 
-    /// 左侧：竖向固定的 UP 筛选栏
+    /// 左侧：竖向 UP 筛选栏（iPad 规则宽度）。同样是原生分段控件，
+    /// 用 `.vertical` 轴让系统排成竖列，见 `NativeSegmentedControl`。
     private var leftBar: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 8) {
-                chip(title: "全部", isSelected: selectedUP == nil) {
-                    selectUP(nil)
-                }
-                ForEach(followedUPs) { up in
-                    chip(title: up.uname ?? "UP", isSelected: selectedUP == up.mid, avatar: up.face ?? "") {
-                        selectUP(up.mid)
-                    }
-                }
-            }
+        NativeSegmentedControl(titles: upTitles,
+                               selection: upSelectionBinding,
+                               axis: .vertical)
             .padding(10)
-        }
-        .frame(width: leftBarWidth)
+            .frame(width: leftBarWidth)
+    }
+
+    /// UP 筛选的段标题：第一段固定「全部」，后面按关注列表排。
+    ///
+    /// 关注列表可能为空（未登录 / 接口被风控拦）：此时只有「全部」一段，
+    /// 分段控件会自己把它画成唯一可选的一项，不会出现空白条。
+    private var upTitles: [String] {
+        ["全部"] + followedUPs.map { $0.uname ?? "UP" }
+    }
+
+    /// 段下标 ↔ 选中 UP 的映射（第 0 段 = 全部 = nil）。
+    private var upSelectionBinding: Binding<Int> {
+        Binding(
+            get: {
+                guard let selectedUP else { return 0 }
+                // 关注列表刷新后顺序可能变，按 mid 重新定位，定位不到就回到「全部」
+                return followedUPs.firstIndex(where: { $0.mid == selectedUP }).map { $0 + 1 } ?? 0
+            },
+            set: { index in
+                guard index > 0, index - 1 < followedUPs.count else {
+                    selectUP(nil)
+                    return
+                }
+                selectUP(followedUPs[index - 1].mid)
+            }
+        )
+    }
+
+    /// 上侧 UP 选择器（原生分段控件）。
+    private var upPicker: some View {
+        NativeSegmentedControl(titles: upTitles, selection: upSelectionBinding)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     /// 动态内容列表（含下拉刷新与滚动自动加载）
@@ -172,38 +190,8 @@ struct DynamicFeedView: View {
             .frame(maxWidth: .infinity)
             .padding(20)
         }
-        .feedRefreshable { await load() }
+        .feedRefreshable { await refresh() }
         .autoLoadMore { await loadMore() }
-    }
-
-    private func chip(title: String, isSelected: Bool, avatar: String? = nil, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                if let avatar, !avatar.isEmpty {
-                    RemoteImage(url: Formatters.https(avatar), variant: .avatar)
-                        .frame(width: 20, height: 20)
-                        .clipShape(Circle())
-                }
-                // 只显示博主名（UID 副行按产品要求移除），名字可以占满剩余宽度
-                Text(title)
-                    .font(.callout)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background {
-                // 液态玻璃胶囊：选中时叠加主题色
-                ZStack {
-                    Capsule()
-                        .fill(.white.opacity(0.05))
-                        .biliGlass(Capsule())
-                    Capsule()
-                        .fill(isSelected ? Color.accentColor.opacity(0.28) : Color.clear)
-                }
-            }
-            .foregroundStyle(isSelected ? Color.accentColor : .primary)
-        }
-        .buttonStyle(.plain)
     }
 
     private func selectUP(_ mid: Int?) {
@@ -223,10 +211,15 @@ struct DynamicFeedView: View {
 
     private func prepare() async {
         if session.loggedIn {
-            if session.user == nil {
+            // UP 栏只要拿到自己的 mid 就能拉，不必等完整的用户资料。
+            // 原先写的是 `session.user?.mid`：nav 接口被风控拦掉时 `user` 是 nil，
+            // UP 栏就只剩「全部」——这正是 iOS 15 上那个问题的根因。
+            var mid = session.user?.mid ?? session.selfMid
+            if mid == nil {
                 await session.refreshUser()
+                mid = session.user?.mid ?? session.selfMid
             }
-            if let mid = session.user?.mid {
+            if let mid {
                 do {
                     let data = try await RelationService().followings(mid: mid, page: 1, pageSize: 50)
                     followedUPs = data.list
@@ -238,12 +231,25 @@ struct DynamicFeedView: View {
         await load()
     }
 
-    private func load() async {
+    /// 下拉刷新：清空当前内容后重新拉首屏。
+
+    /// 不清空的话，新结果与旧内容高度相似时用户看不出刷新是否生效。
+
+    private func refresh() async {
+
+        await load(clearBeforeLoad: true)
+
+    }
+
+
+    private func load(clearBeforeLoad: Bool = false) async {
         guard !isLoading else { return }
         // 「已尝试过」即置位（失败也算）：与其余信息流页同一套语义
         hasLoaded = true
         isLoading = true
         errorMessage = nil
+          // 下拉刷新：先清空，避免新旧内容高度相似时看不出刷新生效
+          if clearBeforeLoad { items = [] }
         loadToken += 1
         let token = loadToken
         do {

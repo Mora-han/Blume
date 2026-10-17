@@ -41,29 +41,68 @@ enum KeychainStore {
         ]
     }
 
+    /// 写入时附加的条目属性。
+    ///
+    /// `kSecAttrAccessible` 必须显式给：iOS 默认是 `WhenUnlocked`，而本 App 会在
+    /// **锁屏状态下**被系统唤起（后台刷新、正在播放、蓝牙按键）去补登录态信息；
+    /// 那时候读钥匙串会拿到 `errSecInteractionNotAllowed`，代码把它当「没有 cookie」，
+    /// 于是 `loggedIn` 被置回 false —— 表现就是「清后台再进就完全掉登录」。
+    /// 改成 `AfterFirstUnlock`：开机首次解锁后一直可读，锁屏也读得到，但拿不到
+    /// 未解锁设备上的内容（安全性没有实质下降）。
+    private static func accessibilityAttributes() -> [String: Any] {
+        [kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock]
+    }
+
     static func save(_ cookies: BiliCookies) {
         disableKeychainUI()
         guard let data = try? JSONEncoder().encode(cookies) else { return }
         let base = query()
-        let update: [String: Any] = [kSecValueData as String: data]
+        var update: [String: Any] = [kSecValueData as String: data]
+        update.merge(accessibilityAttributes()) { _, new in new }
         // 更新失败（条目不存在 / 无权访问）一律退回「新增」：新条目由当前固定签名
         // 创建，之后读取就再也用不着任何授权。
         if SecItemUpdate(base as CFDictionary, update as CFDictionary) != errSecSuccess {
             var add = base
             add[kSecValueData as String] = data
+            add.merge(accessibilityAttributes()) { _, new in new }
             SecItemAdd(add as CFDictionary, nil)
         }
     }
 
-    static func load() -> BiliCookies? {
+    /// 读取结果。区分「确实没有登录过」与「这次读不到」，后者绝不能当成登出。
+    enum LoadResult {
+        case found(BiliCookies)
+        /// 条目不存在：用户没登录过 / 主动登出过
+        case missing
+        /// 这次读失败（钥匙串忙、设备未解锁、签名变化…）：**不要**据此清登录态
+        case unavailable(OSStatus)
+    }
+
+    static func loadResult() -> LoadResult {
         disableKeychainUI()
         var request = query()
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
-        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
-        return try? JSONDecoder().decode(BiliCookies.self, from: data)
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        switch status {
+        case errSecSuccess:
+            guard let data = result as? Data,
+                  let cookies = try? JSONDecoder().decode(BiliCookies.self, from: data) else {
+                // 数据坏掉等同于没存
+                return .missing
+            }
+            return .found(cookies)
+        case errSecItemNotFound:
+            return .missing
+        default:
+            return .unavailable(status)
+        }
+    }
+
+    static func load() -> BiliCookies? {
+        if case .found(let cookies) = loadResult() { return cookies }
+        return nil
     }
 
     static func delete() {

@@ -1,5 +1,8 @@
 import SwiftUI
 import BilibiliClientCore
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// iOS（iPhone / iPad）App 入口。
 ///
@@ -13,6 +16,8 @@ import BilibiliClientCore
 struct BilibiliClientiOSApp: App {
     @StateObject private var session = SessionStore.shared
     @StateObject private var router = AppRouter.shared
+    /// 场景阶段监听：回到前台时补一次登录态恢复。
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         // 日志后端必须在任何 AppLog 调用之前装好
@@ -33,6 +38,12 @@ struct BilibiliClientiOSApp: App {
             RootView()
                 .environmentObject(session)
                 .environmentObject(router)
+                // 冷启动时钥匙串可能还没解锁（或读失败），进前台/首帧各补一次恢复。
+                // 这是「清后台再进就完全掉登录」的兜底：读不到不等于登出。
+                .onAppear { session.retryRestoreIfNeeded() }
+                .biliOnChange(of: scenePhase) { _, phase in
+                    if phase == .active { session.retryRestoreIfNeeded() }
+                }
                 // 冷启动开屏遮罩：首屏第一页有结果就淡出（见 LaunchOverlay）。
                 // 用 overlay 而不是替换 RootView：首屏在遮罩底下照常发起请求，遮罩只负责
                 // 盖住骨架屏那段时间，不参与任何加载编排。

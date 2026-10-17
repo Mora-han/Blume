@@ -181,7 +181,7 @@ struct FavoritesView: View {
             // 宽屏上「我的」列数就比首页少、右边还空一块（产品要求与首页统一）。
             .padding(20)
         }
-        .feedRefreshable { await load() }
+        .feedRefreshable { await refresh() }
         .autoLoadMore { await loadMore() }
     }
 
@@ -223,7 +223,18 @@ struct FavoritesView: View {
         await load()
     }
 
-    private func load() async {
+    /// 下拉刷新：清空当前内容后重新拉首屏。
+
+    /// 不清空的话，新结果与旧内容高度相似时用户看不出刷新是否生效。
+
+    private func refresh() async {
+
+        await load(clearBeforeLoad: true)
+
+    }
+
+
+    private func load(clearBeforeLoad: Bool = false) async {
         // 「已尝试过」即置位（失败也算）：切走再回来不自动重拉，避免 keep-alive
         // 反复进出页面反复打请求（与首页/直播页同一套语义）。
         hasLoaded = true

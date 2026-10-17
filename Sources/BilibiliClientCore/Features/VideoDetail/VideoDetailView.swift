@@ -397,18 +397,31 @@ struct VideoDetailView: View {
         // iOS 画面通栏（顶到内容区左右边缘）、macOS 保留左右留白避免贴窗口边。
         #if os(iOS)
         let horizontalPadding: CGFloat = 0
-        let topPadding: CGFloat = 16
+        // 画面紧贴顶栏下沿：留 16pt 会在导航栏与画面之间空出一条白带，而播放页
+        // 用户要的是「画面尽快出现、尽量大」。顶栏本身已经占了状态栏下的高度。
+        let topPadding: CGFloat = 0
         #else
         let horizontalPadding: CGFloat = 24
         let topPadding: CGFloat = 24
         #endif
         return playerSection
+            // iOS 用「整屏宽度 + 按可用高度封顶」而不是「内容区 980 上限」：
+            // 手机竖屏只有 393~430pt 宽，`contentWidth()` 会把画面按 16:9 压到
+            // 221~242pt 高，正好在状态栏/导航栏下面留出一大片黑边，同时左右还各
+            // 缩进一截——用户看到的就是「两侧被挡住、顶部一大块空白」。
+            #if os(iOS)
+            // iOS：横幅铺满（不留 980 上限），高度由 16:9 推出来；
+            // 竖屏时 16:9 只占约 243pt，剩下的高度留给信息区滚动。
+            .frame(maxWidth: .infinity)
+            #else
             .contentWidth()
+            #endif
             .padding(.horizontal, horizontalPadding)
             .padding(.top, topPadding)
             #if os(iOS)
-            // 高度只由宽度推导（16:9），不接受竖向压缩：否则竖向预算不足时 `.fit`
+            // 高度由宽度推导（16:9），不接受竖向压缩：否则竖向预算不足时 `.fit`
             // 会把画面缩小、按 VStack 默认对齐居中，左右各留一条白边。
+            // 上限由 `PlayerWidthConstraint` 按可用高度给出（见该类型说明）。
             .fixedSize(horizontal: false, vertical: true)
             #endif
     }

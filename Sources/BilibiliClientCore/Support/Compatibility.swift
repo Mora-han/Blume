@@ -876,3 +876,220 @@ struct BiliScrollToggle: UIViewRepresentable {
     }
 }
 #endif
+
+#if os(iOS)
+// MARK: - 原生分段控件
+
+/// 原生分段切换控件（Android 那边叫 TabLayout，iOS 就是 `UISegmentedControl`）。
+///
+/// **为什么不再自绘**：顶部「推荐 / 热门 / 直播」这一排原先是一条自绘胶囊 +
+/// `matchedGeometryEffect` 滑块，颜色、内边距、按下态全是手调的，跟系统其它控件
+/// 始终差一点（拖动吸附、动态字重、无障碍朗读都要自己补）。这里直接用系统控件：
+/// 手感、按下态、VoiceOver、深浅色、动态字体全部由 UIKit 负责，观感与设置里的
+/// 分段控件完全一致。
+///
+/// **iOS 15 的边界**：`UISegmentedControl` 在 iOS 15 上是经典胶囊（灰底 + 白色滑块），
+/// iOS 26 上系统会自己按新设计语言（液态玻璃）重绘——同一个控件两套外观，不需要
+/// 我们分档，也不会出现「旧系统上玻璃效果不对」的问题。
+struct NativeSegmentedControl: UIViewRepresentable {
+    let titles: [String]
+    @Binding var selection: Int
+    /// 排列方向。`.vertical` 用于 iPad 侧栏那种竖排筛选（iOS 15 起支持）。
+    var axis: NSLayoutConstraint.Axis = .horizontal
+
+    func makeUIView(context: Context) -> UISegmentedControl {
+        let control = UISegmentedControl(items: titles)
+        control.selectedSegmentIndex = selection
+        if #available(iOS 15.0, *) {
+            // `UISegmentedControl` 自 iOS 15 起才有纵向排列（`verticalConstraints`）。
+            // 纵向时必须把滑块样式改成分段，否则系统仍按横向绘制。
+            control.setContentHuggingPriority(.defaultHigh, for: .vertical)
+        }
+        control.addTarget(context.coordinator,
+                          action: #selector(Coordinator.valueChanged(_:)),
+                          for: .valueChanged)
+        // 紧凑宽度下不要被压扁：让文字决定宽度，由外层决定摆放
+        control.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        return control
+    }
+
+    func updateUIView(_ control: UISegmentedControl, context: Context) {
+        context.coordinator.selection = $selection
+        if control.numberOfSegments != titles.count {
+            control.removeAllSegments()
+            for (index, title) in titles.enumerated() {
+                control.insertSegment(withTitle: title, at: index, animated: false)
+            }
+        }
+        if control.selectedSegmentIndex != selection {
+            control.selectedSegmentIndex = selection
+        }
+        // 纵向排列：轴只在创建时定，这里用约束把宽度收窄成「一列」
+        if axis == .vertical, control.bounds.width > 0 {
+            control.setWidth(control.bounds.width, forSegmentAt: 0)
+            for index in 1..<max(control.numberOfSegments, 1) {
+                control.setWidth(control.bounds.width, forSegmentAt: index)
+            }
+            if #available(iOS 15.0, *) {
+                control.setContentPositionAdjustment(.zero, forSegmentType: .any, barMetrics: .default)
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
+
+    final class Coordinator: NSObject {
+        var selection: Binding<Int>
+
+        init(selection: Binding<Int>) { self.selection = selection }
+
+        @objc func valueChanged(_ sender: UISegmentedControl) {
+            guard sender.selectedSegmentIndex != UISegmentedControl.noSegment else { return }
+            selection.wrappedValue = sender.selectedSegmentIndex
+        }
+    }
+}
+
+// MARK: - 内容定尺 sheet（旧系统的等价实现）
+
+/// 让 sheet 的高度贴合内容。
+///
+/// iOS 18+ 用 `.presentationSizing(.fitted)`（由调用点负责）；iOS 15~17 没有该 API，
+/// sheet 默认铺满整屏高度，内容被挤在中间、上下留大片空白——App Store 那种
+/// 「一张刚好的卡片」在旧系统上就会失真。
+///
+/// 这里用 `UISheetPresentationController.detents` 的 `.custom` 抬住一个由内容实测出来的
+/// 高度：内容测多高、sheet 就多高（上限留出屏幕安全区）。测不到时退回系统默认，
+/// 不会卡死也不会崩。
+struct CompactSheetHeight: ViewModifier {
+    @State private var contentHeight: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            // 新系统由调用点用 `.presentationSizing(.fitted)`，这里不再插手
+            content
+        } else {
+            content
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { contentHeight = proxy.size.height }
+                            .biliOnChange(of: proxy.size.height) { _, height in
+                                contentHeight = height
+                            }
+                    }
+                }
+                .background { SheetHeightApplier(height: contentHeight) }
+        }
+    }
+}
+
+#if os(iOS)
+/// 把测到的高度写进所在 sheet 的 detents。
+private struct SheetHeightApplier: UIViewRepresentable {
+    let height: CGFloat
+
+    func makeUIView(context: Context) -> UIView {
+        let view = Probe()
+        view.isUserInteractionEnabled = false
+        view.isHidden = true
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        (uiView as? Probe)?.apply(height)
+    }
+
+    final class Probe: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            applyThrottled()
+        }
+
+        private var lastHeight: CGFloat = 0
+
+        func apply(_ height: CGFloat) {
+            guard height > 0, height != lastHeight else { return }
+            lastHeight = height
+            applyThrottled()
+        }
+
+        func applyThrottled() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.lastHeight > 0 else { return }
+                let height = self.lastHeight
+                var responder: UIResponder? = self
+                while let current = responder {
+                    guard let controller = current as? UIViewController else {
+                        responder = current.next
+                        continue
+                    }
+                    if let sheet = controller.sheetPresentationController {
+                        if #available(iOS 16.0, *) {
+                            // iOS 16+：自定义 detent —— sheet 高度就等于内容高度
+                            sheet.detents = [.custom { _ in height }]
+                            sheet.preferredCornerRadius = 30
+                        } else {
+                            // iOS 15：没有自定义 detent。退回 `.medium`（半屏），
+                            // 并由内容自己贴顶排布——卡片是一张整块列表，半屏足够显示，
+                            // 且不会像默认 `.large` 那样把内容撑在正中。
+                            sheet.detents = [.medium()]
+                        }
+                        sheet.prefersGrabberVisible = false
+                        return
+                    }
+                    responder = controller.next
+                }
+            }
+        }
+    }
+}
+#endif
+#endif
+
+#if os(macOS)
+/// macOS 版原生分段控件（`NSSegmentedControl`），与 iOS 版同一套接口。
+///
+/// macOS 上原本用自绘胶囊；换成系统控件后，选中态、按下态、深浅色都由 AppKit 负责，
+/// 与设置窗口里的分段控件一致。动态页的 UP 筛选栏在宽屏下是竖排的，这里用
+/// `segmentStyle = .automatic` + 竖排布局近似（macOS 没有原生纵向分段）。
+struct NativeSegmentedControl: NSViewRepresentable {
+    let titles: [String]
+    @Binding var selection: Int
+    var axis: NSLayoutConstraint.Orientation = .horizontal
+
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        let control = NSSegmentedControl(labels: titles, trackingMode: .selectOne,
+                                         target: context.coordinator,
+                                         action: #selector(Coordinator.changed(_:)))
+        control.selectedSegment = selection
+        control.segmentStyle = .automatic
+        return control
+    }
+
+    func updateNSView(_ control: NSSegmentedControl, context: Context) {
+        context.coordinator.selection = $selection
+        if control.segmentCount != titles.count {
+            control.segmentCount = titles.count
+            for (index, title) in titles.enumerated() {
+                control.setLabel(title, forSegment: index)
+            }
+        }
+        if control.selectedSegment != selection {
+            control.selectedSegment = selection
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
+
+    final class Coordinator: NSObject {
+        var selection: Binding<Int>
+        init(selection: Binding<Int>) { self.selection = selection }
+
+        @objc func changed(_ sender: NSSegmentedControl) {
+            guard sender.selectedSegment >= 0 else { return }
+            selection.wrappedValue = sender.selectedSegment
+        }
+    }
+}
+#endif

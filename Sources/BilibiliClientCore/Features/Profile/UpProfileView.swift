@@ -76,7 +76,7 @@ struct UpProfileView: View {
         #endif
         .navigationTitle(card?.name ?? "UP主页")
         .autoLoadMore { await loadMore() }
-        .feedRefreshable { await load() }
+        .feedRefreshable { await refresh() }
         .sheet(isPresented: $showLogin) {
             LoginView()
         }
@@ -265,7 +265,18 @@ struct UpProfileView: View {
         .help(isFollowing ? "取消关注" : "关注")
     }
 
-    private func load() async {
+    /// 下拉刷新：清空当前内容后重新拉首屏。
+
+    /// 不清空的话，新结果与旧内容高度相似时用户看不出刷新是否生效。
+
+    private func refresh() async {
+
+        await load(clearBeforeLoad: true)
+
+    }
+
+
+    private func load(clearBeforeLoad: Bool = false) async {
         // 单飞：刷新手势与 .task 撞车时只跑一轮
         guard !isLoadInFlight else { return }
         isLoadInFlight = true

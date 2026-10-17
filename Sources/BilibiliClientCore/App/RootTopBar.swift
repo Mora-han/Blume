@@ -127,10 +127,11 @@ extension View {
 struct AccountCardSheet: View {
     @EnvironmentObject private var session: SessionStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showLogin = false
     @State private var cacheCleared = false
 
-    // 参考图量得的几何参数
+    // 参考图量得的几何参数（iPad 上的「内容定尺」宽度）
     private static let cardWidth: CGFloat = 498
     private static let rowInset: CGFloat = 14
     private static let rowRadius: CGFloat = 12
@@ -168,7 +169,21 @@ struct AccountCardSheet: View {
 
             Color.clear.frame(height: 19)
         }
-        .frame(width: Self.cardWidth, alignment: .leading)
+        // 宽度自适应：iPhone（紧凑宽度）上 498pt 远超屏宽，卡片会被裁掉两侧、
+        // 只剩中间一条字——必须按可用宽度铺满并留边距。iPad 仍用参考图的定尺宽度。
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(idealWidth: horizontalSizeClass == .compact ? nil : Self.cardWidth,
+               maxWidth: horizontalSizeClass == .compact ? .infinity : Self.cardWidth,
+               alignment: .leading)
+        .padding(.horizontal, horizontalSizeClass == .compact ? 12 : 0)
+        // 垂直方向也必须是「内容多高就多高」。
+        //
+        // iOS 18+ 有 `presentationSizing(.fitted)` 让系统按内容定尺；iOS 15~17 没有这个
+        // API，sheet 会默认占满整屏高度，内容挤在中间、上下各空一大块（实测截图里
+        // 标题离顶部还有两百多 pt）。这里用 `.fixedSize(vertical:)` 把内容的固有高度
+        // 定住，再用 `presentationDetents` 把 sheet 压到该高度，两档都能贴顶显示。
+        .fixedSize(horizontal: false, vertical: true)
+        .modifier(CompactSheetHeight())
     }
 
     // MARK: - 标题栏
