@@ -75,6 +75,8 @@ struct UpProfileView: View {
         }
         #endif
         .navigationTitle(card?.name ?? "UP主页")
+        // iOS 15 默认会按大标题排版，标题区吃掉近百 pt；压成 inline
+        .modifier(InlineNavTitle())
         .autoLoadMore { await loadMore() }
         .feedRefreshable { await refresh() }
         .sheet(isPresented: $showLogin) {

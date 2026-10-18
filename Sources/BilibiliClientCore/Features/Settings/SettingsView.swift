@@ -141,6 +141,8 @@ struct SettingsView: View {
             .padding(.vertical, 8)
         }
         .navigationTitle("设置")
+        // iOS 15 默认会按大标题排版，标题区吃掉近百 pt；压成 inline
+        .modifier(InlineNavTitle())
         .sheet(isPresented: $showLogin) { LoginView() }
     }
 

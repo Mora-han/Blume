@@ -61,6 +61,7 @@ extension RouteKey {
     /// `heroNS` 是本栈专属的卡片 zoom 命名空间。
     @ViewBuilder
     func destination(vis: TabVisibility, heroNS: Namespace.ID) -> some View {
+        Group {
         switch self {
         case .video(let bvid):
             VideoDetailView(bvid: bvid)
@@ -78,6 +79,26 @@ extension RouteKey {
             LiveDetailView(route: LiveRoute(roomId: roomId))
                 .environmentObject(vis)
         }
+        }
+        // 统一压成 inline 标题：见 `InlineNavTitle`
+        .modifier(InlineNavTitle())
+    }
+}
+
+/// 把导航标题固定为 inline 模式。
+///
+/// iOS 15 的 `NavigationView` 默认 `.automatic`：只要页面调用了
+/// `navigationTitle` 而没指定模式，就会按**大标题**排版，标题区高约 96pt，
+/// 内容整体被压下去——也就是「每个页面顶部一大块空白」。
+/// 本 App 的详情页（直播间 / UP 主页 / 动态详情 / 分区排行）都会设标题，
+/// 所以在目的地这一层统一压成 inline（标准 44pt），两代系统观感一致。
+struct InlineNavTitle: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content.navigationBarTitleDisplayMode(.inline)
+        #else
+        content
+        #endif
     }
 }
 
@@ -262,10 +283,19 @@ struct BiliNavigationStack<Root: View>: View {
             .environment(\.biliNavContext, BiliNavContext(vis: vis, heroNS: heroNS))
         } else {
             NavigationView {
-                root.background {
-                    LegacyProgrammaticLink(active: $programmatic, vis: vis, heroNS: heroNS)
-                }
-                .navigationViewStyle(.stack)
+                root
+                    // **强制 inline 标题模式**。
+                    //
+                    // iOS 15 的 `NavigationView` 默认走 `.automatic`，在没有标题时
+                    // 仍会按「大标题」预留一整块高度（约 52pt）——面板上就是页面
+                    // 顶部一条很大的空白，内容被整体压低。新系统的 `NavigationStack`
+                    // 没有这个行为，所以只有旧档看起来"顶上多一大截"。
+                    // inline 模式把导航栏固定成标准 44pt：返回按钮、标题都照常显示。
+                    .navigationBarTitleDisplayMode(.inline)
+                    .background {
+                        LegacyProgrammaticLink(active: $programmatic, vis: vis, heroNS: heroNS)
+                    }
+                    .navigationViewStyle(.stack)
             }
             .navigationViewStyle(.stack)
             .environment(\.biliRouteSink, sink)

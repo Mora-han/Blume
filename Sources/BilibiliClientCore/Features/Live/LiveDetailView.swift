@@ -80,6 +80,8 @@ struct LiveDetailView: View {
             }
         }
         .navigationTitle(detail?.title ?? "直播间")
+        // iOS 15 默认会按大标题排版，标题区吃掉近百 pt；压成 inline
+        .modifier(InlineNavTitle())
         .task { await load() }
         .onAppear {
             navBaseCount = router.path.count

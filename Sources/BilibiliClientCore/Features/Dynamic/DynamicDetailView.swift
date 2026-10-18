@@ -41,6 +41,8 @@ struct DynamicDetailView: View {
             }
         }
         .navigationTitle("动态详情")
+        // iOS 15 默认会按大标题排版，标题区吃掉近百 pt；压成 inline
+        .modifier(InlineNavTitle())
         .task {
             guard item == nil else { return }
             await load()

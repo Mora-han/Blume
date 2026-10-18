@@ -98,32 +98,35 @@ struct VideoPlayerSurface: View {
 }
 
 /// 播放区域左上角“在线人数”徽标。
+/// 「N 人在看」胶囊。
+///
+/// 用**系统材质**（`Material`）+ 系统 `Label`（SF Symbol + 系统字体）构成，
+/// 不再自绘颜色与形状：
+///
+/// - `.ultraThinMaterial` 是系统毛玻璃，iOS 15 与新系统都是原生实现，自动跟随
+///   深浅色、「降低透明度」无障碍设置，且不需要为旧系统降级；
+/// - 外层控制层已经强制 `colorScheme == .dark`，所以这里拿到的是深色材质，
+///   压在视频画面上时不会像浅色材质那样糊成一片；
+/// - 尺寸完全由 `Label` 的内容决定，不存在自绘胶囊里「宽度算错」的问题。
+///
+/// 早先试过用 `UIVisualEffectView` + `UILabel` 包成 `UIViewRepresentable`：
+/// 它没有固有尺寸（`intrinsicContentSize` 为 -1），SwiftUI 会当成可任意拉伸，
+/// 实测胶囊被拉到 200pt 宽。系统 Material 没有这个问题。
 struct PlayerOnlineBadge: View {
     let text: String
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "person.2.fill")
-                .font(.system(size: 10, weight: .semibold))
-            Text("\(text) 人在看")
-                .font(.caption.weight(.medium))
-                .monospacedDigit()
-        }
-        .foregroundStyle(Color.primary.opacity(0.9))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background {
-            Capsule()
-                .fill(colorScheme == .dark ? .black.opacity(0.35) : .white.opacity(0.25))
-                .overlay {
-                    // 新系统叠一层液态玻璃；旧系统由外层 `.background(Capsule().fill(...))`
-                    // 的浅色胶囊承担同样的「压在画面上仍能读出层次」的观感。
-                    Capsule()
-                        .stroke(.primary.opacity(0.15), lineWidth: 1)
-                        .biliGlass(Capsule(), interactive: false)
-                }
-        }
+        Label("\(text) 人在看", systemImage: "person.2.fill")
+            .labelStyle(.titleAndIcon)
+            .font(.caption.weight(.medium))
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.ultraThinMaterial, in: Capsule())
+            // 徽标只是读数，不要吃掉画面上的点按
+            .allowsHitTesting(false)
+            .accessibilityLabel("\(text) 人在看")
     }
 }
 

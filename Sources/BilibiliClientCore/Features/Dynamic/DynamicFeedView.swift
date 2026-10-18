@@ -150,9 +150,19 @@ struct DynamicFeedView: View {
     }
 
     /// 上侧 UP 选择器（原生分段控件）。
+    /// 上侧的 UP 选择器：可横向滑动的原生分段控件。
+    ///
+    /// 关注几十个 UP 时，普通 `UISegmentedControl` 会把每段压到几乎点不中的宽度
+    /// （它等分排布、不滚动）。`ScrollableSegmentedControl` 用「系统滚动视图 +
+    /// 系统分段控件」的组合：段宽按昵称定尺，整体超宽时左右滑动。
     private var upPicker: some View {
+        #if os(iOS)
+        ScrollableSegmentedControl(titles: upTitles, selection: upSelectionBinding)
+            .frame(height: 32)
+        #else
         NativeSegmentedControl(titles: upTitles, selection: upSelectionBinding)
             .fixedSize(horizontal: false, vertical: true)
+        #endif
     }
 
     /// 动态内容列表（含下拉刷新与滚动自动加载）

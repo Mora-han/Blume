@@ -1093,3 +1093,85 @@ struct NativeSegmentedControl: NSViewRepresentable {
     }
 }
 #endif
+
+#if os(iOS)
+/// 可横向滑动的原生分段控件。
+///
+/// 动态页顶部的「全部 + 关注的 UP 主」数量不固定：关注几十个人时，普通
+/// `UISegmentedControl` 会把每段压到几乎点不中的宽度（它按等分排布、不滚动）。
+/// 这里用系统控件组合解决：**`UIScrollView` 里放 `UISegmentedControl`**，
+/// 每段按文字宽度定尺、整体超宽时由外层滚动。
+///
+/// 两代系统行为一致（都是系统分段 + 系统滚动视图），选中态、按下态、无障碍
+/// 朗读全由 UIKit 负责，不是自绘。
+struct ScrollableSegmentedControl: UIViewRepresentable {
+    let titles: [String]
+    @Binding var selection: Int
+    /// 控件高度（`UIScrollView` 没有固有高度，必须由调用点给）。
+    var height: CGFloat = 32
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let scroll = UIScrollView()
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
+        // 内容不满一屏时也允许轻微回弹，手感与系统横向选择器一致
+        scroll.alwaysBounceHorizontal = true
+
+        let control = UISegmentedControl(items: titles)
+        control.selectedSegmentIndex = selection
+        control.addTarget(context.coordinator,
+                          action: #selector(Coordinator.valueChanged(_:)),
+                          for: .valueChanged)
+        scroll.addSubview(control)
+        context.coordinator.control = control
+        return scroll
+    }
+
+    func updateUIView(_ scroll: UIScrollView, context: Context) {
+        context.coordinator.selection = $selection
+        guard let control = context.coordinator.control else { return }
+
+        // 段数/标题变化时重建（关注列表刷新）
+        if control.numberOfSegments != titles.count {
+            control.removeAllSegments()
+            for (index, title) in titles.enumerated() {
+                control.insertSegment(withTitle: title, at: index, animated: false)
+            }
+        } else {
+            for (index, title) in titles.enumerated()
+            where control.titleForSegment(at: index) != title {
+                control.setTitle(title, forSegmentAt: index)
+            }
+        }
+        if control.selectedSegmentIndex != selection {
+            control.selectedSegmentIndex = selection
+        }
+
+        // 每段按文字宽度定尺：等分会让长名字（UP 主昵称）被截断
+        let font = UIFont.preferredFont(forTextStyle: .subheadline)
+        for (index, title) in titles.enumerated() where index < control.numberOfSegments {
+            let textWidth = (title as NSString).size(withAttributes: [.font: font]).width
+            control.setWidth(ceil(textWidth) + 26, forSegmentAt: index)
+        }
+        let fitted = control.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        control.frame = CGRect(x: 0, y: 0,
+                               width: max(fitted.width, 0),
+                               height: max(height, 1))
+        scroll.contentSize = control.frame.size
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
+
+    final class Coordinator: NSObject {
+        var selection: Binding<Int>
+        weak var control: UISegmentedControl?
+
+        init(selection: Binding<Int>) { self.selection = selection }
+
+        @objc func valueChanged(_ sender: UISegmentedControl) {
+            guard sender.selectedSegmentIndex != UISegmentedControl.noSegment else { return }
+            selection.wrappedValue = sender.selectedSegmentIndex
+        }
+    }
+}
+#endif
