@@ -83,7 +83,7 @@ struct LoginView: View {
         statusText = "正在获取二维码…"
         pollTask = Task { @MainActor in
             do {
-                let result = try await AuthService.generateQR()
+                let result = try await Self.requestQRCode()
                 try Task.checkCancellation()
                 qrURL = result.url
                 qrImage = QRGenerator.image(from: result.url.absoluteString, size: 200)
@@ -101,7 +101,7 @@ struct LoginView: View {
         while !Task.isCancelled {
             do {
                 await Task.biliSleep(seconds: 2)
-                switch try await AuthService.poll(key: key) {
+                switch try await Self.poll(key: key) {
                 case .waiting:
                     statusText = "请使用哔哩哔哩 App 扫码"
                 case .scanned:
@@ -120,6 +120,46 @@ struct LoginView: View {
                 statusText = error.localizedDescription
                 return
             }
+        }
+    }
+
+    // MARK: - 登录通道选择
+
+    /// 本地阶段枚举：把两套引擎的返回统一成同一组语义。
+    private enum Stage {
+        case waiting, scanned, expired
+        case success(BiliCookies)
+    }
+
+    /// 申请二维码。
+    ///
+    /// **iOS 15 ~ 17 走独立引擎**（见 `LegacyLoginEngine`）：主网络层在返回响应时
+    /// 会丢掉响应头，而登录凭证只存在于 `Set-Cookie` 里，走那条路会拿到空 cookie。
+    private static func requestQRCode() async throws -> (key: String, url: URL) {
+        if LegacyLoginEngine.isEnabled {
+            return try await LegacyLoginEngine.requestQRCode()
+        }
+        return try await AuthService.generateQR()
+    }
+
+    private static func poll(key: String) async throws -> Stage {
+        if LegacyLoginEngine.isEnabled {
+            switch try await LegacyLoginEngine.poll(key: key) {
+            case .pending(let stage):
+                switch stage {
+                case .waiting: return .waiting
+                case .scanned: return .scanned
+                case .expired: return .expired
+                }
+            case .success(let cookies):
+                return .success(cookies)
+            }
+        }
+        switch try await AuthService.poll(key: key) {
+        case .waiting: return .waiting
+        case .scanned: return .scanned
+        case .expired: return .expired
+        case .success(let cookies): return .success(cookies)
         }
     }
 

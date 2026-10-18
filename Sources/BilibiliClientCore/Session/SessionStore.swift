@@ -203,7 +203,13 @@ public final class SessionStore: ObservableObject {
     /// 凭证临期就续期。失败时**保留现有凭证继续用**（不登出）。
     private func renewIfNeeded() async {
         guard !cookies.isEmpty, cookies.needsRenewal else { return }
-        guard let renewed = await AuthService.refreshCookies(cookies) else {
+        let renewed: BiliCookies?
+        if LegacyLoginEngine.isEnabled {
+            renewed = try? await LegacyLoginEngine.renew(cookies)
+        } else {
+            renewed = await AuthService.refreshCookies(cookies)
+        }
+        guard let renewed else {
             AppLog.app.info("凭证续期未成功，继续使用现有凭证",
                             metadata: ["expired": "\(cookies.isExpired)"])
             return
@@ -216,6 +222,13 @@ public final class SessionStore: ObservableObject {
 
     private func fetchUserProfile() async {
         guard !cookies.isEmpty else { return }
+
+        // iOS 15 ~ 17：用独立引擎自带的有效性判定（它把「拒绝」与「不确定」分开），
+        // 避免主网络层把风控/网络错误一律当成未登录。
+        if LegacyLoginEngine.isEnabled {
+            await fetchProfileThroughLegacyEngine()
+            return
+        }
 
         // **先备好设备指纹再问 nav**。
         // 没有 buvid3 等指纹时，B 站对 /nav 直接回 -101，看起来和「凭证失效」一样。
@@ -260,6 +273,62 @@ public final class SessionStore: ObservableObject {
                            coin: nav.money ?? 0)
         resetRejection()
         setPhase(.authenticated)
+    }
+
+    /// iOS 15 ~ 17 的资料拉取：先判定有效性，再补资料。
+    ///
+    /// 只有 `checkValidity` 明确返回 `.rejected` 才走「延迟确认」；
+    /// `.inconclusive`（网络错误、风控、5xx）直接返回，**不动凭证、不置未登录**。
+    private func fetchProfileThroughLegacyEngine() async {
+        switch await LegacyLoginEngine.checkValidity(cookies) {
+        case .valid(let uid, let name):
+            resetRejection()
+            setPhase(.authenticated)
+            // 资料本体仍由公共接口补（含关注/粉丝数），失败也不影响登录态
+            await loadProfileDetail(fallbackUID: uid, fallbackName: name)
+
+        case .rejected:
+            await notePossibleRejection()
+
+        case .inconclusive:
+            // 不确定：保持现状。若此前已是登录态，就继续当作已登录。
+            if lastKnownSignedIn { setPhase(.authenticated) }
+        }
+    }
+
+    /// 补齐资料细节（粉丝数、等级等）。失败只影响展示，不影响登录态。
+    private func loadProfileDetail(fallbackUID: Int, fallbackName: String) async {
+        let nav: NavData? = try? await APIClient.shared.get("/x/web-interface/nav")
+        struct NavStat: Decodable {
+            let following: Int
+            let follower: Int
+        }
+        var following = 0
+        var follower = 0
+        if let stat: NavStat = try? await APIClient.shared.get("/x/web-interface/nav/stat") {
+            following = stat.following
+            follower = stat.follower
+        }
+        guard let nav, let mid = nav.mid, mid > 0 else {
+            // 拿不到细节：至少保证 uid/名字可用，避免「我的」页面显示未登录
+            if user == nil {
+                user = UserProfile(mid: fallbackUID,
+                                   name: fallbackName,
+                                   face: "",
+                                   level: 0,
+                                   following: following,
+                                   follower: follower,
+                                   coin: 0)
+            }
+            return
+        }
+        user = UserProfile(mid: mid,
+                           name: nav.uname ?? fallbackName,
+                           face: nav.face ?? "",
+                           level: nav.levelInfo?.currentLevel ?? 0,
+                           following: following,
+                           follower: follower,
+                           coin: nav.money ?? 0)
     }
 
     // MARK: - 凭证有效性的延迟确认
