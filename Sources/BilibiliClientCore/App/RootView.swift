@@ -136,8 +136,8 @@ public struct RootView: View {
         // iPad 上 `sidebarAdaptable` 可一键切成侧边栏）。
         // - 首页与「我的」各自再用顶部分段胶囊切二级板块（见 `SegmentedPages`），
         //   「推荐/热门/直播」「收藏/历史/稍后再看」不再占顶层标签；
-        // - 设置页整体移出 App、并入系统「设置」（见 iOSResources/Settings.bundle），
-        //   标签栏里的「设置」随之删除；
+        // - 设置是**应用内页面**（`IOSSettingsView`）：入口在「我的」右上角齿轮与
+        //   账户卡里，不再往系统「设置」塞面板（原 Settings.bundle 已删除）；
         // - 账户入口（原侧边栏底部头像）与搜索都收进右上角（见 `RootTopBar`），
         //   `tabViewSidebarFooter` 与常驻搜索框不再使用。
         // iOS 18+ 用新 Tab 语法（iPad 上 `sidebarAdaptable` 可一键切成侧边栏）；
@@ -152,6 +152,9 @@ public struct RootView: View {
                                tabStack: { tabStack($0) })
             }
         }
+        // 应用内设置页：挂在最外层、全局唯一一份（见 `SettingsPresentation`）。
+        // 入口有两个——「我的」右上角齿轮、账户卡里的「设置」行。
+        .biliSettingsSheet()
         .preferredColorScheme(colorScheme)
         #endif
     }
@@ -450,8 +453,8 @@ extension RootView {
             WatchLaterView()
         case .settings:
             #if os(iOS)
-            // iOS 没有应用内设置页：设置整体并入系统「设置」（Settings.bundle），
-            // 这里留空实现只为让 switch 两端都能编译（iOS 已无任何入口能路由到它）。
+            // iOS 的设置是**卡片**（由 `RootView` 的 `biliSettingsSheet` 呈现），不是
+            // 标签页里的一页；这里留空实现只为让 switch 两端都能编译。
             EmptyView()
             #else
             SettingsView()
@@ -585,8 +588,9 @@ private struct TabNavStack: View {
                                    vis: tabVisibility,
                                    heroNS: heroNS) {
             RootView.rootPage(for: item, query: query)
-                // 右上角搜索按钮 + 头像卡片只挂在根页：推入详情后自然收起（App Store 同款）
-                .biliRootTopBar()
+                // 顶栏动作（齿轮 + 头像）只挂在根页：推入详情后自然收起（App Store 同款）。
+                // 齿轮只在「我的」出现——设置属于账户页的次级入口。
+                .biliRootTopBar(showsSettings: item == .mine)
         }
         // 卡片源端（列表里的 NavigationLink）从这里拿命名空间；目的端按上文显式传参。
         .environment(\.videoHeroNS, heroNS)

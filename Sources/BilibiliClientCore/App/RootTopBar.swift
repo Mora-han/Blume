@@ -3,8 +3,11 @@ import SwiftUI
 import UIKit
 #endif
 
-/// iOS 根页面的统一顶栏动作：**右上角只有头像**。
+/// iOS 根页面的统一顶栏动作：右上角是**齿轮（仅「我的」）+ 头像**。
 ///
+/// - 齿轮只在「我的」标签出现，点开应用内设置（`IOSSettingsView`）。设置不再挂在
+///   系统「设置」里：那里是一套系统排版、改完要切回 App 才刷新，而且 App 内也看不到入口。
+///   与 App Store 同一惯例——账户与设置都留在账户页。
 /// - 搜索不在这里：它由标签栏里的放大镜标签承担（App Store / Apple Music 同款），
 ///   点击切到自带输入框的搜索页。刻意不用 `.searchable`：它会给顶栏再挂一颗
 ///   系统独立放大镜（实测）。
@@ -18,9 +21,16 @@ import UIKit
 /// 只挂在导航栈的**根页面**上（见 `TabNavStack`）：推入详情页后顶栏动作自然收起。
 /// macOS 走侧边栏搜索框与侧边栏底部账户卡，这里整体为空实现。
 struct RootTopBar: ViewModifier {
+    /// 是否显示「设置」齿轮（目前只在「我的」标签给）。
+    var showsSettings = false
+
     @EnvironmentObject private var session: SessionStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showAccount = false
+    #if os(iOS)
+    /// 与账户卡共用同一个开关：卡里的「设置」行先收卡、再把这里置位（见 `SettingsPresentation`）。
+    @ObservedObject private var settingsPresentation = SettingsPresentation.shared
+    #endif
 
     /// iPad：账户卡用 popover 呈现（尺寸=内容尺寸）；iPhone：用内容定尺的 sheet。
     private var accountUsesPopover: Bool { horizontalSizeClass == .regular }
@@ -40,35 +50,52 @@ struct RootTopBar: ViewModifier {
         content
             .modifier(BiliTopBarContent {
                 ToolbarItem(placement: .biliTrailing) {
-                    // 顶栏条目默认自带一层**共享玻璃**：那层玻璃按顶栏槽位（实测 71×71pt）算，
-                    // 跟内容大小无关——34pt 头像裹在 71pt 玻璃里，头像只占 48%，
-                    // 这就是「头像偏小、没占满玻璃、跟 App Store 不一样」的根因。
-                    //
-                    // 两步修掉（都用 iOS 26 原生 API）：
-                    // 1. `sharedBackgroundVisibility(.hidden)`：关掉系统那层共享玻璃。
-                    //    实测：20pt 探针关掉后，无论多松的阈值都量不到任何玻璃——
-                    //    说明这层确实被摘干净了（没关时是一颗 71pt 的圆）。
-                    // 2. 玻璃自己画：`glassEffect(.regular.interactive(), in: .circle)`。
-                    //    **必须挂在 Button 的 label 上**：挂 Button 上会按顶栏槽位定形，
-                    //    又变回 67pt 的大玻璃。`.interactive()` 给系统原生的按下弹性反馈。
-                    //
-                    // 实测（3x 像素）：40pt 头像 + 2pt 内边距 → 玻璃 44pt，
-                    // 头像占约 90%；旧版 34pt 头像裹 71pt 玻璃，只占 48%。
-                    Button { showAccount = true } label: {
-                        avatar(40)
-                            .padding(2)
-                            .biliToolbarGlass(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("账户")
-                    // iPad（规则宽度）用**原生 popover** 呈现账户卡：
-                    // sheet 的 presentationSizing 在这套层级里会被系统忽略，
-                    // 卡片不是缩成极小一块就是铺满整屏（iOS 27 实测）。
-                    // popover 的尺寸就是内容尺寸，稳定、且是 iPad 上的标准形态。
-                    .popover(isPresented: accountPopoverBinding, arrowEdge: .top) {
-                        AccountCardSheet()
-                            .frame(width: 420, height: 620)
-                            .environmentObject(session)
+                    // 一颗 ToolbarItem 里放一组按钮：两个独立 ToolbarItem 在同一槽位上的
+                    // 左右次序由系统决定（两端实现还不一样），写成 HStack 才能保证
+                    // 齿轮永远在头像左侧、间距也是我们自己定的。
+                    HStack(spacing: 8) {
+                        if showsSettings {
+                            Button { settingsPresentation.isPresented = true } label: {
+                                Image(systemName: "gearshape")
+                                    .font(.system(size: 17, weight: .medium))
+                                    .frame(width: 40, height: 40)
+                                    .padding(2)
+                                    .biliToolbarGlass(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("设置")
+                        }
+
+                        // 顶栏条目默认自带一层**共享玻璃**：那层玻璃按顶栏槽位（实测 71×71pt）算，
+                        // 跟内容大小无关——34pt 头像裹在 71pt 玻璃里，头像只占 48%，
+                        // 这就是「头像偏小、没占满玻璃、跟 App Store 不一样」的根因。
+                        //
+                        // 两步修掉（都用 iOS 26 原生 API）：
+                        // 1. `sharedBackgroundVisibility(.hidden)`：关掉系统那层共享玻璃。
+                        //    实测：20pt 探针关掉后，无论多松的阈值都量不到任何玻璃——
+                        //    说明这层确实被摘干净了（没关时是一颗 71pt 的圆）。
+                        // 2. 玻璃自己画：`glassEffect(.regular.interactive(), in: .circle)`。
+                        //    **必须挂在 Button 的 label 上**：挂 Button 上会按顶栏槽位定形，
+                        //    又变回 67pt 的大玻璃。`.interactive()` 给系统原生的按下弹性反馈。
+                        //
+                        // 实测（3x 像素）：40pt 头像 + 2pt 内边距 → 玻璃 44pt，
+                        // 头像占约 90%；旧版 34pt 头像裹 71pt 玻璃，只占 48%。
+                        Button { showAccount = true } label: {
+                            avatar(40)
+                                .padding(2)
+                                .biliToolbarGlass(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("账户")
+                        // iPad（规则宽度）用**原生 popover** 呈现账户卡：
+                        // sheet 的 presentationSizing 在这套层级里会被系统忽略，
+                        // 卡片不是缩成极小一块就是铺满整屏（iOS 27 实测）。
+                        // popover 的尺寸就是内容尺寸，稳定、且是 iPad 上的标准形态。
+                        .popover(isPresented: accountPopoverBinding, arrowEdge: .top) {
+                            AccountCardSheet()
+                                .frame(width: 420, height: 620)
+                                .environmentObject(session)
+                        }
                     }
                 }
             })
@@ -87,6 +114,10 @@ struct RootTopBar: ViewModifier {
                     .biliPresentationBackground(Color(uiColor: .systemGroupedBackground))
                     .environmentObject(session)
             }
+            // 设置：iPhone 是系统上滑 sheet；iPad 是**屏幕正中**的浮动卡片。
+            // sheet 不挂在这里——4 个标签栈是常驻（keep-alive）的，每个标签各挂一份
+            // 绑定同一开关的 sheet 会同时争抢呈现；统一挂在 `RootView` 的 TabView 上，
+            // 全局只有一份（见 `RootView.body`）。
         #else
         content
         #endif
@@ -119,23 +150,10 @@ struct RootTopBar: ViewModifier {
 
 extension View {
     /// 挂载根页顶栏动作（macOS 空实现）。
-    func biliRootTopBar() -> some View {
-        modifier(RootTopBar())
+    /// - Parameter showsSettings: 是否显示设置齿轮（「我的」标签传 true）。
+    func biliRootTopBar(showsSettings: Bool = false) -> some View {
+        modifier(RootTopBar(showsSettings: showsSettings))
     }
-
-    #if os(iOS)
-    /// iOS 27：把 sheet 变成**居中浮动的卡片**（`preferredPlacement = .center`）——
-    /// App Store 账户卡、Apple Music 的一些卡都是这个形态：居中出现、上下拖拽带
-    /// 系统弹性反馈。iOS 26 上没有这个 API，原样返回（走系统默认的居中 form sheet）。
-    @ViewBuilder
-    func biliPresentationCenteredIfAvailable() -> some View {
-        if #available(iOS 27.0, *) {
-            presentationPlacement(.center)
-        } else {
-            self
-        }
-    }
-    #endif
 }
 
 #if os(iOS)
@@ -165,7 +183,7 @@ struct AccountCardSheet: View {
     var body: some View {
         // iOS 15 没有 NavigationStack：用 NavigationView + 栈式样式，观感一致
         // （都是系统导航栏 + 分组列表）。
-        AccountCardNavigation {
+        BiliSheetNavigation {
             Form {
                 accountSection
                 aboutSection
@@ -226,12 +244,11 @@ struct AccountCardSheet: View {
             } label: {
                 Label("关于", systemImage: "info.circle")
             }
+            // 应用内设置（不再跳系统「设置」）：先收掉这张卡，再由根页弹出设置页。
             Button {
-                if let url = URL(string: UIApplication.openSettingsURLString) {
-                    UIApplication.shared.open(url)
-                }
+                SettingsPresentation.shared.presentFromAccountCard { dismiss() }
             } label: {
-                Label("软件设置", systemImage: "gearshape")
+                Label("设置", systemImage: "gearshape")
             }
         }
     }
@@ -277,8 +294,8 @@ struct AccountCardSheet: View {
 #endif
 
 #if os(iOS)
-/// 账户卡用的导航容器：新系统 `NavigationStack`，iOS 15 用 `NavigationView`。
-private struct AccountCardNavigation<Content: View>: View {
+/// 账户卡与设置页共用的导航容器：新系统 `NavigationStack`，iOS 15 用 `NavigationView`。
+struct BiliSheetNavigation<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {

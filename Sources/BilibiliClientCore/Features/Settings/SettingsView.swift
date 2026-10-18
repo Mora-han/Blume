@@ -83,10 +83,9 @@ struct SettingsView: View {
         isCompactWidth ? VideoDisplayMode.allCases.filter { $0 != .list2 } : VideoDisplayMode.allCases
     }
 
+    /// 说明文案与 iOS 应用内设置页共用同一份（见 `SettingsShared`），两端不会漂移。
     private var displayModeHint: String {
-        isCompactWidth
-            ? "卡片：首页式网格；列表：单列紧凑。双列列表在 iPhone 竖屏放不下内容，已隐藏。"
-            : "卡片：首页式网格；列表：单列紧凑；两列列表：双列紧凑，全局所有视频列表同步切换。"
+        SettingsShared.displayModeHint(compact: isCompactWidth)
     }
 
     var body: some View {
@@ -393,7 +392,8 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
 
                 ForEach(SponsorCategory.allCases) { category in
-                    Toggle(category.displayName, isOn: categoryBinding(category))
+                    Toggle(category.displayName,
+                           isOn: SettingsShared.sponsorCategoryBinding(category, storage: $sponsorCategories))
                         .font(.body)
                 }
 
@@ -413,25 +413,9 @@ struct SettingsView: View {
         .biliOnChange(of: sponsorCategories) { _, _ in notifySponsorSettingsChanged() }
     }
 
-    /// 单个分类的开关。分类集合以逗号分隔字符串存，这里做一层读写映射。
-    private func categoryBinding(_ category: SponsorCategory) -> Binding<Bool> {
-        Binding(
-            get: { SponsorPreferences.enabledCategories.contains(category) },
-            set: { isOn in
-                var enabled = SponsorPreferences.enabledCategories
-                if isOn {
-                    enabled.insert(category)
-                } else {
-                    enabled.remove(category)
-                }
-                sponsorCategories = SponsorPreferences.storageString(for: enabled)
-            }
-        )
-    }
-
-    /// 通知正在播放的页面按新设置重新筛片段。
+    /// 通知正在播放的页面按新设置重新筛片段（与 iOS 设置页共用同一份实现）。
     private func notifySponsorSettingsChanged() {
-        NotificationCenter.default.post(name: .sponsorPreferencesDidChange, object: nil)
+        SettingsShared.notifySponsorSettingsChanged()
     }
 
     private func optionRow<Content: View>(_ title: String,
