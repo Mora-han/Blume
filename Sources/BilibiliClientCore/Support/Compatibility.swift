@@ -1136,7 +1136,7 @@ struct CapsuleChipBar: UIViewRepresentable {
     func updateUIView(_ scroll: UIScrollView, context: Context) {
         context.coordinator.selection = $selection
         context.coordinator.rebuildIfNeeded(titles: titles, height: height)
-        context.coordinator.applySelection(selection)
+        context.coordinator.applySelection(selection, tint: scroll.tintColor)
         // 这里**不做** `layoutIfNeeded()` / `invalidateIntrinsicContentSize()`：
         // 它们会在布局过程中再次触发 SwiftUI 更新，形成
         // updateUIView → 布局 → updateUIView 的循环（iOS 15 上表现为卡死/闪退）。
@@ -1182,15 +1182,18 @@ struct CapsuleChipBar: UIViewRepresentable {
             lastAppliedSelection = Int.min
         }
 
-        func applySelection(_ index: Int) {
+        func applySelection(_ index: Int, tint: UIColor) {
             guard index != lastAppliedSelection else { return }
             lastAppliedSelection = index
             for (i, button) in buttons.enumerated() {
                 var config = button.configuration
                 let selected = i == index
-                // 选中：实心高对比；未选中：系统次级填充
-                config?.baseBackgroundColor = selected ? .label : .secondarySystemFill
-                config?.baseForegroundColor = selected ? .systemBackground : .label
+                // 配色跟系统走，不再用纯黑白：
+                // - 选中：系统强调色（跟随 App tint / 用户设置的外观色）+ 白字，
+                //   与 App Store、音乐里「筛选胶囊选中」的语义一致；
+                // - 未选中：系统次级填充 + 主标签色，深浅色由系统自适应。
+                config?.baseBackgroundColor = selected ? tint : .secondarySystemFill
+                config?.baseForegroundColor = selected ? .white : .label
                 button.configuration = config
             }
         }
