@@ -226,8 +226,26 @@ final class IOSPlayerViewController: UIViewController {
     /// 全屏容器；若宿主 `UIHostingController` 的 parent 还挂在别处，UIKit 会抛
     /// `UIViewControllerHierarchyInconsistency` 直接把进程 abort 掉（这条踩过）。
     /// 本 VC 强持有宿主，SwiftUI 的更新只依赖「视图在树里 + 有人持有」两件事。
+    /// 诊断：把三层几何写进 Documents（-geomDiag 启动时周期采样）
+    private func startGeometryDiagnostics(overlay: UIView) {
+        guard ProcessInfo.processInfo.arguments.contains("-geomDiag") else { return }
+        Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let lines = [
+                "playerView=\(self.view.bounds.size)",
+                "avControllerView=\(self.avController?.view.bounds.size ?? .zero)",
+                "overlay=\(overlay.bounds.size)",
+                "controlsHost=\(self.controlsHost?.view.bounds.size ?? .zero)",
+                "controlsHostFrame=\(self.controlsHost?.view.frame ?? .zero)",
+            ].joined(separator: "\n")
+            guard let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+            try? lines.write(to: dir.appendingPathComponent("geom.txt"), atomically: true, encoding: .utf8)
+        }
+    }
+
     private func installOverlays() {
         guard let overlay = avController?.contentOverlayView else { return }
+        startGeometryDiagnostics(overlay: overlay)
 
         let host = UIHostingController(rootView: IOSPlayerControlOverlay(model: model))
         host.view.backgroundColor = .clear

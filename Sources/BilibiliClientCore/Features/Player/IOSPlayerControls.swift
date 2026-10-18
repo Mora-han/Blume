@@ -175,7 +175,12 @@ final class IOSPlayerBarModel: ObservableObject {
     /// 控制栏该不该露出来：画面进浮窗后页内这块是空的，栏跟着让位；
     /// 全屏缩放动画期间也不画——栏是播放视图的子层，会被一起缩放成一小坨糊，
     /// 原生播放器同样是「先放大落定、再淡入控件」。
-    var isBarShown: Bool { isBarVisible && !isPictureInPictureActive }
+    var isBarShown: Bool {
+        if ProcessInfo.processInfo.arguments.contains("-keepBar") && !isPictureInPictureActive {
+            return true
+        }
+        return isBarVisible && !isPictureInPictureActive
+    }
 
     // MARK: - 生命周期
 
@@ -433,6 +438,23 @@ struct IOSPlayerControlOverlay: View {
             // 左上角在线人数：常驻读数，不随栏收起
             topBadge
 
+            // 底板：整条控制栏的**统一底衬**，铺满栏的整个高度。
+            //
+            // 这一层必须挂在「栏的外层」而不是 `bottomCluster` 内部：内层只覆盖
+            // 自己的子视图范围，顶部 20pt 的内边距和进度行的行间会漏出来，
+            // 白色弹幕就从那些缝隙穿过图标区（实测按钮被弹幕"吃掉"就是这个原因）。
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                LinearGradient(colors: [.clear, .black.opacity(0.55), .black.opacity(0.92)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: 30)
+                Color.black.opacity(0.92)
+                    .frame(height: barSolidHeight)
+            }
+            .allowsHitTesting(false)
+            .opacity(model.isBarShown ? 1 : 0)
+            .animation(.easeOut(duration: 0.18), value: model.isBarShown)
+
             // 控制栏：点画面收起时整条淡出；画面进浮窗期间一并让位。
             // 可见性**只**由 model 算出来（不是谁去 `isHidden = true`），
             // 所以不存在「某次回调漏了，栏被永久藏起来、点画面也唤不醒」。
@@ -440,6 +462,11 @@ struct IOSPlayerControlOverlay: View {
                 Spacer(minLength: 0)
                 bottomCluster
             }
+            // **必须显式铺满宽度**：`ZStack` 只按子视图的「理想尺寸」定宽，
+            // 而控制栏内部有一个 `Spacer`（功能行）——Spacer 在不受约束时
+            // 收缩成最小长度，于是整条栏被压成一小段、左右两侧全空，
+            // 按钮挤在一起互相重叠（实测宽度只剩约 200pt / 应有 390pt）。
+            .frame(maxWidth: .infinity)
             .opacity(model.isBarShown ? 1 : 0)
             .animation(.easeOut(duration: 0.18), value: model.isBarShown)
             .allowsHitTesting(model.isBarShown)
@@ -569,6 +596,17 @@ struct IOSPlayerControlOverlay: View {
 
     // MARK: 底部：进度排 + 功能排
 
+    /// 底板实心段的高度 = 进度行 + 功能行 + 上下内边距（与 `bottomCluster` 对齐）。
+    ///
+    /// 用常量而不是实测：这两行的行高由 `BarMetrics` 固定（功能行 40、
+    /// 进度行约 22），内边距 20/8，加起来 92。留 4pt 余量避免露出边缘。
+    private var barSolidHeight: CGFloat {
+        var height: CGFloat = 96
+        if model.sponsorNotice != nil { height += 44 }
+        if !model.showTimeline { height -= 8 }
+        return height
+    }
+
     private var bottomCluster: some View {
         VStack(spacing: 6) {
             sponsorNoticeRow
@@ -583,13 +621,32 @@ struct IOSPlayerControlOverlay: View {
         .padding(.horizontal, 12)
         .padding(.top, 20)
         .padding(.bottom, 8)
+        // 铺满整个宽度：`ZStack` 只按子视图的理想宽度定宽，而栏内有一个
+        // `Spacer`（功能行用它把左右两组按钮分开）——不受约束时 Spacer 收缩成
+        // 最小长度，整条栏就被压成一小段、左右两侧全空。这一行是必须的。
+        .frame(maxWidth: .infinity)
         .background {
-            LinearGradient(colors: [.clear,
-                                    .black.opacity(0.42),
-                                    .black.opacity(0.72)],
-                           startPoint: .top,
-                           endPoint: .bottom)
-                .ignoresSafeArea()
+            // 底部遮罩：让白色图标在密集弹幕上也读得清。
+            //
+            // **不能加 `ignoresSafeArea()`**：播放器是固定尺寸容器，把背景延伸到
+            // 安全区外会让渐变画到容器外、在容器内反而被裁掉，图标就直接压在弹幕
+            // 文字上（实测按钮与弹幕混成一片）。
+            //
+            // 三段结构：上缘渐入 → 中间半透明底 → 底部较实。中间那段是必须的：
+            // 只用 `clear → 黑` 的线性渐变时，图标所在的中间区域仍然太透明，
+            // 密集弹幕（B 站弹幕默认铺满整个画面）会把按钮吃掉。
+            VStack(spacing: 0) {
+                // 上缘：从透明渐入，避免出现一条生硬的横线
+                LinearGradient(colors: [.clear, .black.opacity(0.72)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: 16)
+                // 图标区：接近不透明的底。B 站弹幕默认铺满整个画面且是高对比白字，
+                // 背景只要留 30% 透明度，白色弹幕就会从图标间穿出来、把按钮"吃掉"
+                // （实测半透明 0.55 时按钮几乎看不清）。0.86 既压住弹幕，又还能
+                // 隐约看到画面，不会显得像一整块黑板。
+                Color.black.opacity(0.86)
+            }
+            .allowsHitTesting(false)
         }
         // 把栏的顶边量给播放器：画面上的「点按切栏」「长按 2 倍速」要据此排除栏内触摸。
         // 写的是普通存储属性（不是 @Published），所以这次测量不会引发重绘。
