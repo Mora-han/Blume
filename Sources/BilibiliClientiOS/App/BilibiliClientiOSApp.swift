@@ -31,6 +31,8 @@ struct BilibiliClientiOSApp: App {
         if LaunchArgs.actionProbe {
             Task { await UserActionProbe.run(bvid: LaunchArgs.actionProbeBvid) }
         }
+        // `-setIcon light|primary`：验证用，换图标走与设置页相同的生产代码路径。
+        Task { await AppIconStore.shared.runLaunchProbeIfNeeded() }
     }
 
     var body: some Scene {

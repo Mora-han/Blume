@@ -40,6 +40,15 @@ targets:
       - path: Sources/BilibiliClientCore/Generated
       - path: assets/Bilibiliclient.icon
         buildPhase: resources
+      # 备用图标（设置里可切换的浅色版）。与上一条一样是 Icon Composer 的 `.icon` 资源，
+      # 必须本文件声明，Xcode 才会把它编进 Assets.car；配合下面的
+      # ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES 写入 CFBundleAlternateIcons，
+      # 运行时才能用系统 API（setAlternateIconName）切换。
+      - path: assets/BilibiliclientLight.icon
+        buildPhase: resources
+      # 设置页里两张图标预览图（从同一份 .icon 渲染而来，由 build_ios_app.sh 刷新）。
+      - path: assets/AppIconPreviews.xcassets
+        buildPhase: resources
       # 系统启动屏：storyboard 源文件在 iOSResources/ 下，Xcode 编译成 .app 根目录的
       # LaunchScreen.storyboardc（脚本那条路径用 ibtool 手工做同样的事，见 build_ios_app.sh）。
       - path: iOSResources/LaunchScreen.storyboard
@@ -66,6 +75,9 @@ targets:
         INFOPLIST_FILE: Xcode/Info.plist
         # Icon Composer 资源（.icon）由 actool 编译
         ASSETCATALOG_COMPILER_APPICON_NAME: Bilibiliclient
+        # 备用图标：actool 会把它编进 Assets.car 并写出 CFBundleAlternateIcons，
+        # 名称要与 AppIconStore 的 alternateName 一致（脚本那条路径是同名参数）。
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: BilibiliclientLight
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: NO
         CODE_SIGN_STYLE: Automatic

@@ -19,9 +19,16 @@ APP_NAME="BilibiliClient"
 PRODUCT="BilibiliClientiOS"          # Package.swift 里的 iOS executableTarget
 ICON_NAME="Bilibiliclient"
 ICON_SOURCE="assets/Bilibiliclient.icon"
+# 备用图标（设置里可切换的浅色版）：名字必须与 AppIconStore 里的
+# `alternateName` 一致，也决定 Info.plist 里 CFBundleAlternateIcons 的键。
+ALTERNATE_ICON_NAME="BilibiliclientLight"
+ALTERNATE_ICON_SOURCE="assets/BilibiliclientLight.icon"
 # 启动屏底色（命名色 LaunchBackground，白/黑两种外观）：storyboard 按名字引用，必须编进
 # Assets.car，做法是与图标同一趟 actool。
 ASSET_CATALOG="assets/LaunchScreen.xcassets"
+# 设置页的图标预览图集（AppIconPrimary / AppIconLight）。也走同一趟 actool，
+# 免得为了两张缩略图再编一次 Assets.car（同一个包里两份 Assets.car 会互相覆盖）。
+ICON_PREVIEW_CATALOG="assets/AppIconPreviews.xcassets"
 ACTOOL="${ACTOOL:-/Applications/Xcode-beta.app/Contents/Developer/usr/bin/actool}"
 # 系统启动屏本体（storyboard 源文件）。iOS 只认编译产物，必须用 ibtool 编出来再放进包：
 # 放在包根目录与 Base.lproj/ 都能被认到（两个位置都实测过），这里跟 Xcode 自己编译 storyboard
@@ -156,24 +163,60 @@ fi
 
 # ---- 图标 + 启动屏资源：图标沿用 macOS 的 Icon Composer 资源，actool 直接出 iOS 尺寸与
 # ---- CFBundleIcons；启动屏的命名色与图案在同一趟里编进同一个 Assets.car ----
+#
+# 备用图标（设置里可切换，见 AppIconStore）：`--alternate-app-icon` 会把
+# `assets/$ALTERNATE_ICON_NAME.icon` 一并编进 Assets.car，并在 partial.plist 里写出
+# `CFBundleAlternateIcons` 那一项 —— 系统据此支持运行时换图标（`setAlternateIconName`）。
+# 预览图（设置页里显示的两张缩略图）由同一份 .icon 单独编译取 120/152pt 散图，
+# 拷进 assets/AppIconPreviews.xcassets 的对应图片集；两份图标素材不重复维护。
 ICON_BUILD_DIR="$(mktemp -d)"
 "$ACTOOL" --compile "$ICON_BUILD_DIR" \
   --platform "$SDK_NAME" \
   --minimum-deployment-target 15.0 \
   --app-icon "$ICON_NAME" \
+  --alternate-app-icon "$ALTERNATE_ICON_NAME" \
   --output-partial-info-plist "$ICON_BUILD_DIR/partial.plist" \
   "$ICON_SOURCE" \
-  "$ASSET_CATALOG" >/dev/null
+  "$ALTERNATE_ICON_SOURCE" \
+  "$ASSET_CATALOG" \
+  "$ICON_PREVIEW_CATALOG" >/dev/null
 test -f "$ICON_BUILD_DIR/Assets.car"
 cp "$ICON_BUILD_DIR/Assets.car" "$APP_DIR/Assets.car"
-# 只把图标那几张散落 PNG 拷到 .app 根目录：partial.plist 的 CFBundleIcons 是按文件名引用的，
-# 缺了它们图标不显示。启动屏资源留在 Assets.car 里按名字取，不需要散拷。
+# 只把**主图标**那几张散落 PNG 拷到 .app 根目录：partial.plist 的 CFBundlePrimaryIcon
+# 是按文件名引用的，缺了它们图标不显示。备用图标只在 Assets.car 里按名字取，不需要散拷。
+# 启动屏资源同样留在 Assets.car 里按名字取。
 for png in "$ICON_BUILD_DIR"/"$ICON_NAME"*.png; do
   [ -f "$png" ] && cp "$png" "$APP_DIR/"
 done
 
 # actool 产出的 CFBundleIcons / CFBundleIcons~ipad 直接并进 Info.plist
 ICON_PLIST="$ICON_BUILD_DIR/partial.plist"
+
+# ---- 设置页的图标预览图 ----
+# 两份 .icon 各自单独编译一趟，取 60pt@2x / 76pt@2x~ipad 两张散图写进图片集。
+# 单独编译而不是从主产物里挑：备用图标的尺寸集不会被 actool 写成散图（实测），
+# 只有把它当 --app-icon 编译才拿得到。产物是**受版本控制**的（见 assets/AppIconPreviews.xcassets），
+# 这里只是刷新它，保证预览与图标本身永远同源。
+render_icon_previews() {
+  local source="$1" asset_name="$2" file_prefix="$3"
+  local out
+  out="$(mktemp -d)"
+  "$ACTOOL" --compile "$out" \
+    --platform "$SDK_NAME" \
+    --minimum-deployment-target 15.0 \
+    --app-icon "$asset_name" \
+    --output-partial-info-plist "$out/partial.plist" \
+    "$source" >/dev/null 2>&1 || return 0
+  local set_dir="assets/AppIconPreviews.xcassets/$asset_name.imageset"
+  [ -d "$set_dir" ] || return 0
+  for pair in "60x60@2x:${file_prefix}@2x.png" "76x76@2x~ipad:${file_prefix}@2x~ipad.png"; do
+    local src_name="${pair%%:*}" dst_name="${pair##*:}"
+    local src="$out/${asset_name}${src_name}.png"
+    [ -f "$src" ] && cp "$src" "$set_dir/$dst_name"
+  done
+}
+render_icon_previews "$ICON_SOURCE" "$ICON_NAME" "primary"
+render_icon_previews "$ALTERNATE_ICON_SOURCE" "$ALTERNATE_ICON_NAME" "light"
 
 # ---- 系统启动屏：ibtool 编译 storyboard ----
 # 编译产物放包根（.storyboardc），与 Xcode 编译同一份源文件的落点一致：
