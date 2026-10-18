@@ -1095,19 +1095,10 @@ struct NativeSegmentedControl: NSViewRepresentable {
 #endif
 
 #if os(iOS)
-/// 可横向滑动的原生分段控件。
-///
-/// 动态页顶部的「全部 + 关注的 UP 主」数量不固定：关注几十个人时，普通
-/// `UISegmentedControl` 会把每段压到几乎点不中的宽度（它按等分排布、不滚动）。
-/// 这里用系统控件组合解决：**`UIScrollView` 里放 `UISegmentedControl`**，
-/// 每段按文字宽度定尺、整体超宽时由外层滚动。
-///
-/// 两代系统行为一致（都是系统分段 + 系统滚动视图），选中态、按下态、无障碍
-/// 朗读全由 UIKit 负责，不是自绘。
 /// 带固有宽度的横向滚动容器。
 ///
 /// `UIScrollView` 没有固有尺寸，放进工具栏（`ToolbarItem`）时 SwiftUI 会把它压成
-/// 0 宽 —— 实测整条 UP 栏直接消失。这里把内容宽度当作固有宽度上报，
+/// 0 宽 —— 实测整条筛选栏直接消失。这里把内容宽度当作固有宽度上报，
 /// 工具栏才知道该给它多宽。
 final class ScrollingSegmentScrollView: UIScrollView {
     var idealWidth: CGFloat = 120
@@ -1116,77 +1107,53 @@ final class ScrollingSegmentScrollView: UIScrollView {
     }
 }
 
-struct ScrollableSegmentedControl: UIViewRepresentable {
+/// 横向滚动的**独立胶囊**筛选条。
+///
+/// 每颗胶囊是原生 `UIButton` + `UIButton.Configuration`（`cornerStyle = .capsule`），
+/// 由系统负责圆角、内边距、按下态与无障碍朗读；外层 `UIScrollView` 负责横向滚动。
+///
+/// 为什么不用 `UISegmentedControl`：它是**连体**控件（段与段紧贴、按可用宽度等分），
+/// 段数一多每段就被压窄，也看不出「一颗一颗」的边界。UP 筛选需要的是每个名字
+/// 一颗独立胶囊、放不下就左右滑。
+struct CapsuleChipBar: UIViewRepresentable {
     let titles: [String]
     @Binding var selection: Int
-    /// 控件高度（`UIScrollView` 没有固有高度，必须由调用点给）。
     var height: CGFloat = 32
-    /// 可用的横向空间（由调用点的 `GeometryReader` 传入）。
-    ///
-    /// 不用 `scroll.bounds.width` 是因为 `updateUIView` 时它可能还没完成首次布局（为 0），
-    /// 拿 0 去比较会让控件宽度算错。
-    var availableWidth: CGFloat = 0
-
-    /// 内容允许的最大宽度：超过就滚动（工具栏里不能无限占位）。
+    /// 内容允许的最大宽度（超出后横向滚动）
     var maxWidth: CGFloat = 300
 
     func makeUIView(context: Context) -> ScrollingSegmentScrollView {
         let scroll = ScrollingSegmentScrollView()
         scroll.showsHorizontalScrollIndicator = false
         scroll.showsVerticalScrollIndicator = false
-        // 内容不满一屏时也允许轻微回弹，手感与系统横向选择器一致
         scroll.alwaysBounceHorizontal = true
+        scroll.clipsToBounds = true
 
-        let control = UISegmentedControl(items: titles)
-        control.selectedSegmentIndex = selection
-        control.addTarget(context.coordinator,
-                          action: #selector(Coordinator.valueChanged(_:)),
-                          for: .valueChanged)
-        scroll.addSubview(control)
-        context.coordinator.control = control
+        let stack = UIStackView()
+        stack.axis = .horizontal
+        stack.spacing = 8
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+        ])
+        context.coordinator.stack = stack
         return scroll
     }
 
     func updateUIView(_ scroll: ScrollingSegmentScrollView, context: Context) {
         context.coordinator.selection = $selection
-        guard let control = context.coordinator.control else { return }
+        context.coordinator.rebuildIfNeeded(titles: titles, height: height)
+        context.coordinator.applySelection(selection)
 
-        // 段数/标题变化时重建（关注列表刷新）
-        if control.numberOfSegments != titles.count {
-            control.removeAllSegments()
-            for (index, title) in titles.enumerated() {
-                control.insertSegment(withTitle: title, at: index, animated: false)
-            }
-        } else {
-            for (index, title) in titles.enumerated()
-            where control.titleForSegment(at: index) != title {
-                control.setTitle(title, forSegmentAt: index)
-            }
-        }
-        if control.selectedSegmentIndex != selection {
-            control.selectedSegmentIndex = selection
-        }
-
-        // **不设自定义段宽**：让 `UISegmentedControl` 自己和系统默认规则分摊宽度。
-        // 这样它的外观与「我的」顶部的 `NativeSegmentedControl`（+`fixedSize()`）
-        // 完全一致——同一套系统内边距、同一套圆角和选中态；差别只在外层多了一个
-        // 可横向滚动的 `UIScrollView`，段数多到超屏时才需要滑动。
-        // （早先按「文字宽 + 26pt」逐段设宽，胶囊被撑得比系统样式松一圈。）
-        control.setContentHuggingPriority(.required, for: .horizontal)
-        control.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let fitted = control.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-
-        // **段数少时铺满、段数多时按内容宽滚动**：
-        // - 内容比可用宽度窄（比如只有「全部」一段）→ 用可用宽度，和「我的」顶部
-        //   那个 `NativeSegmentedControl` 的铺满观感一致；
-        // - 内容更宽（关注了很多 UP）→ 保持内容宽度，交给外层滚动。
-        let usable = availableWidth > 1 ? availableWidth : scroll.bounds.width
-        let width = usable > 1 ? max(fitted.width, usable) : fitted.width
-        control.frame = CGRect(x: 0, y: 0, width: max(width, 1), height: max(height, 1))
-        scroll.contentSize = control.frame.size
-
-        // 把内容宽度上报成固有宽度（有上限），工具栏据此决定显示多宽
-        let ideal = min(fitted.width, maxWidth)
+        // 内容宽度上报成固有宽度（有上限），工具栏据此决定显示多宽
+        scroll.layoutIfNeeded()
+        let fitted = context.coordinator.contentWidth(height: height)
+        let ideal = min(max(fitted, 44), maxWidth)
         if abs(scroll.idealWidth - ideal) > 0.5 {
             scroll.idealWidth = ideal
             scroll.invalidateIntrinsicContentSize()
@@ -1195,15 +1162,57 @@ struct ScrollableSegmentedControl: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
 
+    @MainActor
     final class Coordinator: NSObject {
         var selection: Binding<Int>
-        weak var control: UISegmentedControl?
+        weak var stack: UIStackView?
+        private var titles: [String] = []
+        private var buttons: [UIButton] = []
 
-        init(selection: Binding<Int>) { self.selection = selection }
+        init(selection: Binding<Int>) {
+            self.selection = selection
+            super.init()
+        }
 
-        @objc func valueChanged(_ sender: UISegmentedControl) {
-            guard sender.selectedSegmentIndex != UISegmentedControl.noSegment else { return }
-            selection.wrappedValue = sender.selectedSegmentIndex
+        func rebuildIfNeeded(titles new: [String], height: CGFloat) {
+            guard new != titles else { return }
+            titles = new
+            buttons.forEach { $0.removeFromSuperview() }
+            buttons = new.enumerated().map { index, title in
+                var config = UIButton.Configuration.filled()
+                config.title = title
+                config.cornerStyle = .capsule
+                config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)
+                config.titleLineBreakMode = .byTruncatingTail
+                let button = UIButton(configuration: config)
+                button.tag = index
+                button.setContentHuggingPriority(.required, for: .horizontal)
+                button.setContentCompressionResistancePriority(.required, for: .horizontal)
+                button.heightAnchor.constraint(equalToConstant: height).isActive = true
+                button.addTarget(self, action: #selector(tap(_:)), for: .touchUpInside)
+                return button
+            }
+            buttons.forEach { stack?.addArrangedSubview($0) }
+        }
+
+        func applySelection(_ index: Int) {
+            for (i, button) in buttons.enumerated() {
+                var config = button.configuration
+                let selected = i == index
+                // 选中：实心高对比；未选中：系统次级填充
+                config?.baseBackgroundColor = selected ? .label : .secondarySystemFill
+                config?.baseForegroundColor = selected ? .systemBackground : .label
+                button.configuration = config
+            }
+        }
+
+        func contentWidth(height: CGFloat) -> CGFloat {
+            guard let stack else { return 0 }
+            return stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width
+        }
+
+        @objc func tap(_ sender: UIButton) {
+            selection.wrappedValue = sender.tag
         }
     }
 }
