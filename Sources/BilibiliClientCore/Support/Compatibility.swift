@@ -1095,18 +1095,6 @@ struct NativeSegmentedControl: NSViewRepresentable {
 #endif
 
 #if os(iOS)
-/// 带固有宽度的横向滚动容器。
-///
-/// `UIScrollView` 没有固有尺寸，放进工具栏（`ToolbarItem`）时 SwiftUI 会把它压成
-/// 0 宽 —— 实测整条筛选栏直接消失。这里把内容宽度当作固有宽度上报，
-/// 工具栏才知道该给它多宽。
-final class ScrollingSegmentScrollView: UIScrollView {
-    var idealWidth: CGFloat = 120
-    override var intrinsicContentSize: CGSize {
-        CGSize(width: idealWidth, height: UIView.noIntrinsicMetric)
-    }
-}
-
 /// 横向滚动的**独立胶囊**筛选条。
 ///
 /// 每颗胶囊是原生 `UIButton` + `UIButton.Configuration`（`cornerStyle = .capsule`），
@@ -1122,8 +1110,8 @@ struct CapsuleChipBar: UIViewRepresentable {
     /// 内容允许的最大宽度（超出后横向滚动）
     var maxWidth: CGFloat = 300
 
-    func makeUIView(context: Context) -> ScrollingSegmentScrollView {
-        let scroll = ScrollingSegmentScrollView()
+    func makeUIView(context: Context) -> UIScrollView {
+        let scroll = UIScrollView()
         scroll.showsHorizontalScrollIndicator = false
         scroll.showsVerticalScrollIndicator = false
         scroll.alwaysBounceHorizontal = true
@@ -1145,19 +1133,14 @@ struct CapsuleChipBar: UIViewRepresentable {
         return scroll
     }
 
-    func updateUIView(_ scroll: ScrollingSegmentScrollView, context: Context) {
+    func updateUIView(_ scroll: UIScrollView, context: Context) {
         context.coordinator.selection = $selection
         context.coordinator.rebuildIfNeeded(titles: titles, height: height)
         context.coordinator.applySelection(selection)
-
-        // 内容宽度上报成固有宽度（有上限），工具栏据此决定显示多宽
-        scroll.layoutIfNeeded()
-        let fitted = context.coordinator.contentWidth(height: height)
-        let ideal = min(max(fitted, 44), maxWidth)
-        if abs(scroll.idealWidth - ideal) > 0.5 {
-            scroll.idealWidth = ideal
-            scroll.invalidateIntrinsicContentSize()
-        }
+        // 这里**不做** `layoutIfNeeded()` / `invalidateIntrinsicContentSize()`：
+        // 它们会在布局过程中再次触发 SwiftUI 更新，形成
+        // updateUIView → 布局 → updateUIView 的循环（iOS 15 上表现为卡死/闪退）。
+        // 宽度由父级提议决定，不需要主动算。
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
@@ -1168,6 +1151,9 @@ struct CapsuleChipBar: UIViewRepresentable {
         weak var stack: UIStackView?
         private var titles: [String] = []
         private var buttons: [UIButton] = []
+        /// 上一次应用的选中下标：避免每次 `updateUIView` 都重设 `configuration`
+        /// （那会触发布局并可能形成更新循环）
+        private var lastAppliedSelection = Int.min
 
         init(selection: Binding<Int>) {
             self.selection = selection
@@ -1183,7 +1169,6 @@ struct CapsuleChipBar: UIViewRepresentable {
                 config.title = title
                 config.cornerStyle = .capsule
                 config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)
-                config.titleLineBreakMode = .byTruncatingTail
                 let button = UIButton(configuration: config)
                 button.tag = index
                 button.setContentHuggingPriority(.required, for: .horizontal)
@@ -1193,9 +1178,13 @@ struct CapsuleChipBar: UIViewRepresentable {
                 return button
             }
             buttons.forEach { stack?.addArrangedSubview($0) }
+            // 新建的按钮还没上过色，强制下一轮应用
+            lastAppliedSelection = Int.min
         }
 
         func applySelection(_ index: Int) {
+            guard index != lastAppliedSelection else { return }
+            lastAppliedSelection = index
             for (i, button) in buttons.enumerated() {
                 var config = button.configuration
                 let selected = i == index
@@ -1206,12 +1195,9 @@ struct CapsuleChipBar: UIViewRepresentable {
             }
         }
 
-        func contentWidth(height: CGFloat) -> CGFloat {
-            guard let stack else { return 0 }
-            return stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width
-        }
-
         @objc func tap(_ sender: UIButton) {
+            // 关注列表刷新后 `titles` 可能比旧按钮少，tag 会越界
+            guard sender.tag >= 0, sender.tag < titles.count else { return }
             selection.wrappedValue = sender.tag
         }
     }

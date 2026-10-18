@@ -33,28 +33,19 @@ struct DynamicFeedView: View {
             }
 
             VStack(spacing: 0) {
-                // iOS（iPhone）：UP 栏挂到**顶栏**，与「我的」收藏/历史那排同位置同样式，
-                // 不再占内容区一行；iPad 侧栏模式仍用左侧竖排栏。
-                // macOS 没有「顶栏分段」这套位置约定，保留内容区那一行。
-                #if os(macOS)
+                // UP 栏放在内容区顶部，**不挂工具栏**。
+                //
+                // 曾把它放进 `ToolbarItem` 与「我的」那排对齐，但 iOS 15 上点「动态」
+                // 会直接闪退：旧系统的 SwiftUI 工具栏不支持条件内容
+                // （`if !showsLeftBar` 包着的 ToolbarItem）。内容区这一行两代系统
+                // 行为一致，独立胶囊的外观完全保留。
                 if !showsLeftBar {
                     topBar
                     Divider()
                 }
-                #endif
                 feedContent
             }
         }
-        #if os(iOS)
-        .modifier(BiliTopBarContent {
-            if !showsLeftBar {
-                ToolbarItem(placement: .biliLeading) {
-                    upPicker
-                        .frame(maxWidth: 300, minHeight: 32)
-                }
-            }
-        })
-        #endif
         #if os(macOS)
         // iOS 左上角不放页面标题（去掉「动态」这类页面名，直接呈现内容）
         .navigationTitle("动态")
