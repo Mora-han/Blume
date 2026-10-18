@@ -63,7 +63,7 @@ struct LiveFeedView: View {
         .navigationTitle("直播")
         #endif
         .autoLoadMore { await loadMore() }
-        .feedRefreshable { await refresh() }
+        .feedRefreshable { await load() }
         #if os(macOS)
         // 独立刷新按钮只留 macOS；iOS 用下拉刷新（见 RecommendView 同处说明）
         .toolbar {
@@ -100,18 +100,7 @@ struct LiveFeedView: View {
         return "\(Formatters.count(online)) 人在看"
     }
 
-    /// 下拉刷新：清空当前内容后重新拉首屏。
-
-    /// 不清空的话，新结果与旧内容高度相似时用户看不出刷新是否生效。
-
-    private func refresh() async {
-
-        await load(clearBeforeLoad: true)
-
-    }
-
-
-    private func load(clearBeforeLoad: Bool = false) async {
+    private func load() async {
         // 单飞：刷新按钮连点 / 重试与 .task 撞车时只发一个请求
         guard !isLoading else { return }
         // 「已尝试过」就算失败也置位：失败后重新出现不再自动重拉，
@@ -119,8 +108,6 @@ struct LiveFeedView: View {
         hasLoaded = true
         isLoading = true
         errorMessage = nil
-          // 下拉刷新：先清空，避免新旧内容高度相似时看不出刷新生效
-          if clearBeforeLoad { rooms = [] }
         do {
             rooms = try await LiveService().recommend(page: 1)
             BiliImages.prefetch(rooms.map(\.cover), variant: .card)

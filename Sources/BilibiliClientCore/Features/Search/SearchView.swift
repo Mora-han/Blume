@@ -83,7 +83,9 @@ struct SearchView: View {
             // 三个分支也都能拉了 —— 原先只有「有结果」分支里能拉。
             resultArea
                 .feedRefreshable {
-                    await search(reset: true)
+                    // 下拉刷新保留现有结果（理由见 Support/PullToRefresh.swift）：
+                    // 刷新中清空会让内容尺寸变化，原生控件的下拉空隙被顶回去。
+                    await search(reset: true, keepingResults: true)
                 }
         }
         #if os(macOS)
@@ -436,14 +438,16 @@ struct SearchView: View {
         #endif
     }
 
-    private func search(reset: Bool) async {
+    private func search(reset: Bool, keepingResults: Bool = false) async {
         let trimmed = submitted.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if reset {
             guard !isLoading else { return }
             page = 0
-            results = []
-            numResults = nil
+            if !keepingResults {
+                results = []
+                numResults = nil
+            }
             hasMore = true
             loadMoreFailed = false
             errorMessage = nil

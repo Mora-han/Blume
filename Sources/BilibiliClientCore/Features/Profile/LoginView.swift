@@ -133,8 +133,9 @@ struct LoginView: View {
 
     /// 申请二维码。
     ///
-    /// **iOS 15 ~ 17 走独立引擎**（见 `LegacyLoginEngine`）：主网络层在返回响应时
-    /// 会丢掉响应头，而登录凭证只存在于 `Set-Cookie` 里，走那条路会拿到空 cookie。
+    /// **iOS 15 ~ 17 走独立引擎**（见 `LegacyLoginEngine`）：这段系统版本上登录链
+    /// 路踩过的坑最多，独立通道自带更硬的 Set-Cookie 解析与「不确定就不登出」的判定。
+    /// iOS 18+ 与 macOS 走通用链路（`AuthService`），两者共用同一份凭证模型。
     private static func requestQRCode() async throws -> (key: String, url: URL) {
         if LegacyLoginEngine.isEnabled {
             return try await LegacyLoginEngine.requestQRCode()

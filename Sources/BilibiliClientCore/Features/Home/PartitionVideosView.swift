@@ -87,32 +87,19 @@ struct PartitionVideosView: View {
         .navigationTitle("\(zone.name) 排行榜")
         // iOS 15 默认会按大标题排版，标题区吃掉近百 pt；压成 inline
         .modifier(InlineNavTitle())
-        .feedRefreshable { await refresh() }
+        .feedRefreshable { await load() }
         .task {
             guard !hasLoaded else { return }
             await load()
         }
     }
 
-    /// 下拉刷新：清空当前内容后重新拉首屏。
-
-    /// 不清空的话，新结果与旧内容高度相似时用户看不出刷新是否生效。
-
-    private func refresh() async {
-
-        await load(clearBeforeLoad: true)
-
-    }
-
-
-    private func load(clearBeforeLoad: Bool = false) async {
+    private func load() async {
         // 单飞 + 「已尝试过」即置位（见直播页注释）
         guard !isLoading else { return }
         hasLoaded = true
         isLoading = true
         errorMessage = nil
-          // 下拉刷新：先清空，避免新旧内容高度相似时看不出刷新生效
-          if clearBeforeLoad { videos = [] }
         do {
             let data = try await HomeService().ranking(rid: zone.id, type: "all")
             videos = data.list

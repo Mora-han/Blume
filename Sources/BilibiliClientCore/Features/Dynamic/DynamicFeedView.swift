@@ -6,18 +6,15 @@ struct DynamicFeedView: View {
     @Environment(\.isTabVisible) private var isTabVisible
     @EnvironmentObject private var session: SessionStore
     @AppStorage("videoDisplayMode") private var displayMode = VideoDisplayMode.card
-    @AppStorage("upBarPosition") private var upBarPosition = UpBarPosition.top.rawValue
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var items: [DynamicItem] = []
-    @State private var followedUPs: [FollowedUser] = []
-    @State private var selectedUP: Int?
     @State private var offset: String?
     @State private var hasMore = true
     @State private var isLoading = false
     @State private var isLoadingMore = false
     /// 上一次翻页是否失败（失败时底部显示可点重试行）
     @State private var loadMoreFailed = false
-    /// 请求代次：切 UP 时自增，用来丢弃过期请求的结果
+    /// 请求代次：每次重新加载自增，用来丢弃过期请求的结果
     @State private var loadToken = 0
     @State private var errorMessage: String?
     @State private var hasLoaded = false
@@ -26,26 +23,7 @@ struct DynamicFeedView: View {
     @State private var preparedLoginState: Bool?
 
     var body: some View {
-        HStack(spacing: 0) {
-            if showsLeftBar {
-                leftBar
-                Divider()
-            }
-
-            VStack(spacing: 0) {
-                // UP 栏放在内容区顶部，**不挂工具栏**。
-                //
-                // 曾把它放进 `ToolbarItem` 与「我的」那排对齐，但 iOS 15 上点「动态」
-                // 会直接闪退：旧系统的 SwiftUI 工具栏不支持条件内容
-                // （`if !showsLeftBar` 包着的 ToolbarItem）。内容区这一行两代系统
-                // 行为一致，独立胶囊的外观完全保留。
-                if !showsLeftBar {
-                    topBar
-                    Divider()
-                }
-                feedContent
-            }
-        }
+        feedContent
         #if os(macOS)
         // iOS 左上角不放页面标题（去掉「动态」这类页面名，直接呈现内容）
         .navigationTitle("动态")
@@ -70,8 +48,8 @@ struct DynamicFeedView: View {
                 }
             }
         }
-        // 登录状态变化要重新拉一次关注 UP 栏：首次进入未登录时它会直接跳过，
-        // 而扫码登录走的是 sheet，不会让本页 disappear，裸 `.task` 不会重跑。
+        // 登录状态变化要重新拉一次动态流（未登录与登录看到的关注动态不同）：
+        // 扫码登录走的是 sheet，不会让本页 disappear，裸 `.task` 不会重跑。
         // 反方向同样要守住：已登录时旧守卫（`!hasLoaded || session.loggedIn`）恒真，
         // 标签切回来 task 一重跑就把动态流重刷了一遍 —— 用登录状态比对挡掉，
         // 没手动刷新就一直保留现有内容。
@@ -80,97 +58,6 @@ struct DynamicFeedView: View {
             await prepare()
             preparedLoginState = session.loggedIn
         }
-    }
-
-    /// 是否竖排 UP 栏。iPhone 紧凑宽度下强制回到上侧横向栏：
-    /// 固定侧栏会把 393pt 宽的屏挤到信息流只剩 ~180pt，
-    /// 卡片里的固定 128pt 封面直接把标题压没。
-    private var showsLeftBar: Bool {
-        upBarPosition == UpBarPosition.left.rawValue && horizontalSizeClass != .compact
-    }
-
-    /// 左侧 UP 栏宽度：进一步加宽，让博主名字尽量完整显示（产品要求）。
-    /// 桌面 240；iPad regular 240、分屏窄一点的 regular 给 200。
-    /// iPhone 紧凑宽度根本不显示侧栏（见 `showsLeftBar`），这个值不影响它。
-    private var leftBarWidth: CGFloat {
-        #if os(macOS)
-        return 240
-        #else
-        return horizontalSizeClass == .regular ? 240 : 200
-        #endif
-    }
-
-    private var displayItems: [DynamicItem] {
-        guard selectedUP != nil else { return items }
-        return items.filter {
-            $0.modules.moduleDynamic?.major?.type == "MAJOR_TYPE_ARCHIVE"
-        }
-    }
-
-    /// 上侧：UP 筛选栏。
-    ///
-    /// **用系统原生分段控件**（`UISegmentedControl`，同 `NativeSegmentedControl`）：
-    /// 原先是一排自绘胶囊按钮 + 头像，选中态靠手调叠色，与系统其它控件不一致；
-    /// 更关键的是它只在自己那一层里滚动，屏幕窄时右侧的 UP 会被裁掉、看起来像
-    /// 「只有全部」。原生分段控件由系统负责内部滚动与省略，任何屏幕宽度都完整可达。
-    private var topBar: some View {
-        upPicker
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-    }
-
-    /// 左侧：竖向 UP 筛选栏（iPad 规则宽度）。同样是原生分段控件，
-    /// 用 `.vertical` 轴让系统排成竖列，见 `NativeSegmentedControl`。
-    private var leftBar: some View {
-        NativeSegmentedControl(titles: upTitles,
-                               selection: upSelectionBinding,
-                               axis: .vertical)
-            .padding(10)
-            .frame(width: leftBarWidth)
-    }
-
-    /// UP 筛选的段标题：第一段固定「全部」，后面按关注列表排。
-    ///
-    /// 关注列表可能为空（未登录 / 接口被风控拦）：此时只有「全部」一段，
-    /// 分段控件会自己把它画成唯一可选的一项，不会出现空白条。
-    private var upTitles: [String] {
-        ["全部"] + followedUPs.map { $0.uname ?? "UP" }
-    }
-
-    /// 段下标 ↔ 选中 UP 的映射（第 0 段 = 全部 = nil）。
-    private var upSelectionBinding: Binding<Int> {
-        Binding(
-            get: {
-                guard let selectedUP else { return 0 }
-                // 关注列表刷新后顺序可能变，按 mid 重新定位，定位不到就回到「全部」
-                return followedUPs.firstIndex(where: { $0.mid == selectedUP }).map { $0 + 1 } ?? 0
-            },
-            set: { index in
-                guard index > 0, index - 1 < followedUPs.count else {
-                    selectUP(nil)
-                    return
-                }
-                selectUP(followedUPs[index - 1].mid)
-            }
-        )
-    }
-
-    /// 上侧 UP 选择器（原生分段控件）。
-    /// 上侧的 UP 选择器。
-    ///
-    /// iOS：**每个 UP 一颗独立胶囊**（原生 `UIButton` + capsule 配置），放不下就横向滑。
-    /// 不用 `UISegmentedControl`——它是连体控件（段紧贴、按宽度等分），段数一多
-    /// 每段被压窄，也看不出「一颗一颗」的边界。
-    /// macOS：沿用 `NSSegmentedControl`。
-    private var upPicker: some View {
-        #if os(iOS)
-        // 每个 UP 一颗独立胶囊（原生 UIButton + capsule 配置），放不下就横向滑动
-        CapsuleChipBar(titles: upTitles, selection: upSelectionBinding)
-            .frame(height: 32)
-        #else
-        NativeSegmentedControl(titles: upTitles, selection: upSelectionBinding)
-            .fixedSize(horizontal: false, vertical: true)
-        #endif
     }
 
     /// 动态内容列表（含下拉刷新与滚动自动加载）
@@ -186,13 +73,13 @@ struct DynamicFeedView: View {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
                                         GridItem(.flexible(), spacing: 12)],
                               spacing: 12) {
-                        ForEach(displayItems) { item in
+                        ForEach(items) { item in
                             DynamicCardView(item: item)
                         }
                     }
                 } else {
                     LazyVStack(spacing: 12) {
-                        ForEach(displayItems) { item in
+                        ForEach(items) { item in
                             DynamicCardView(item: item)
                         }
                     }
@@ -208,71 +95,29 @@ struct DynamicFeedView: View {
             .frame(maxWidth: .infinity)
             .padding(20)
         }
-        .feedRefreshable { await refresh() }
+        .feedRefreshable { await load() }
         .autoLoadMore { await loadMore() }
     }
 
-    private func selectUP(_ mid: Int?) {
-        selectedUP = mid
-        items = []
-        offset = nil
-        hasMore = true
-        // 作废在途请求：否则旧 UP 的结果会在稍后写回 `items`，
-        // 芯片高亮已经是新 UP，列表里却是上一个 UP 的内容。
-        loadToken += 1
-        if isLoading {
-            // 正在加载时 `load()` 会被 guard 挡掉；放掉标记，等它按 token 丢弃旧结果后补一次。
-            isLoading = false
-        }
-        Task { await load() }
-    }
-
     private func prepare() async {
-        if session.loggedIn {
-            // UP 栏只要拿到自己的 mid 就能拉，不必等完整的用户资料。
-            // 原先写的是 `session.user?.mid`：nav 接口被风控拦掉时 `user` 是 nil，
-            // UP 栏就只剩「全部」——这正是 iOS 15 上那个问题的根因。
-            var mid = session.user?.mid ?? session.selfMid
-            if mid == nil {
-                await session.refreshUser()
-                mid = session.user?.mid ?? session.selfMid
-            }
-            if let mid {
-                do {
-                    let data = try await RelationService().followings(mid: mid, page: 1, pageSize: 50)
-                    followedUPs = data.list
-                } catch {
-                    // 关注栏失败不影响动态流
-                }
-            }
+        // 登录后补一次用户资料：动态卡片本身不依赖它，但「我的」页与顶栏头像要用。
+        if session.loggedIn, session.user == nil {
+            await session.refreshUser()
         }
         await load()
     }
 
-    /// 下拉刷新：清空当前内容后重新拉首屏。
-
-    /// 不清空的话，新结果与旧内容高度相似时用户看不出刷新是否生效。
-
-    private func refresh() async {
-
-        await load(clearBeforeLoad: true)
-
-    }
-
-
-    private func load(clearBeforeLoad: Bool = false) async {
+    private func load() async {
         guard !isLoading else { return }
         // 「已尝试过」即置位（失败也算）：与其余信息流页同一套语义
         hasLoaded = true
         isLoading = true
         errorMessage = nil
-          // 下拉刷新：先清空，避免新旧内容高度相似时看不出刷新生效
-          if clearBeforeLoad { items = [] }
         loadToken += 1
         let token = loadToken
         do {
-            let data = try await DynamicService().feed(hostMid: selectedUP)
-            // 请求期间用户又切了 UP：这份结果已经过期，直接丢弃
+            let data = try await DynamicService().feed()
+            // 请求期间又发起了一轮加载：这份结果已经过期，直接丢弃
             guard token == loadToken else { return }
             items = data.items
             BiliImages.prefetchDynamic(data.items)
@@ -293,7 +138,7 @@ struct DynamicFeedView: View {
         loadMoreFailed = false
         let token = loadToken
         do {
-            let data = try await DynamicService().feed(offset: offset, hostMid: selectedUP)
+            let data = try await DynamicService().feed(offset: offset)
             guard token == loadToken else {
                 isLoadingMore = false
                 return

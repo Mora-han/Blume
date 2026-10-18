@@ -4,18 +4,18 @@ import Foundation
 import UIKit
 #endif
 
-/// **iOS 15 专用登录引擎**（与主 App 的通用网络层完全隔离）。
+/// **iOS 15 ~ 17 专用登录引擎**（与主 App 的通用网络层完全隔离）。
 ///
 /// ## 为什么需要独立一套
 ///
-/// 主网络层的 `rawGet` 返回的是一个**重建**的 `HTTPURLResponse`
-/// （`headerFields: nil`），`fetchShared` 本身又只回传 `(Data, Int)`——两条路都把
-/// 响应头丢掉了。而扫码登录、cookie 续期的凭证**只存在于 `Set-Cookie` 响应头里**，
-/// 于是登录流程拿到的永远是空 cookie：界面显示"已扫码登录"，实际没有任何凭证落地。
+/// 通用网络层曾经把响应头丢掉：`fetchShared` 只回传 `(Data, Int)`，`rawGet` 又用
+/// `headerFields: nil` 重建一个空响应。而扫码登录、cookie 续期的凭证**只存在于
+/// `Set-Cookie` 响应头里**，走那条路等于永远拿不到凭证。
 ///
-/// 新版系统上这条链路因为其它路径兜住了，问题不明显；iOS 15 上则直接表现为
-/// 「登录后动态能看一会儿、重进就掉」。与其在通用层打补丁（会牵动所有接口），
-/// 不如给登录单独开一条**纯净通道**：自己建会话、自己读响应头。
+/// 那个根因已经在本版修掉（`APIClient.fetchShared` 现在原样带出真实
+/// `HTTPURLResponse`，macOS 与新版 iOS 的登录/续期因此恢复正常）。这里仍然保留
+/// 独立通道，原因是低版本系统上这条链路踩过的坑最多，而它自带三项更硬的保障，
+/// 出问题时可以完全绕开通用层：
 ///
 /// ## 设计要点
 ///
@@ -80,8 +80,9 @@ enum LegacyLoginEngine {
 
     /// 是否启用本引擎。
     ///
-    /// 只在 iOS 15 ~ 17 启用（新版系统沿用原有链路，避免影响已验证的行为）。
-    /// macOS 不启用。
+    /// 只在 iOS 15 ~ 17 启用：这段区间是历史上登录最容易掉的范围，独立通道已经
+    /// 实机验证过；iOS 18+ 与 macOS 走修好后的通用链路（`AuthService`）。
+    /// 两条链路共用同一份 `BiliCookies` 解析与持久化，行为一致。
     static var isEnabled: Bool {
         #if os(iOS)
         if #available(iOS 18.0, *) { return false }
@@ -289,73 +290,10 @@ enum LegacyLoginEngine {
 
     /// 从原始响应头解析凭证。
     ///
-    /// 两层解析，确保不漏：
-    /// 1. `HTTPCookie.cookies(withResponseHeaderFields:for:)`——标准路径；
-    /// 2. 失败或字段缺失时，手工扫 `Set-Cookie` 原文（部分服务端会用不规范的分隔、
-    ///    或把多个 cookie 挤在一个头里，系统解析器会漏项）。
+    /// 解析实现统一收敛在 `BiliCookies.parse(from:refreshToken:)`（系统解析器 + 原文补扫），
+    /// 这里只做转发：登录、续期、通用链路读的是同一份逻辑，不会出现「这条链路认得、
+    /// 那条链路漏项」。
     static func parseCookies(from response: HTTPURLResponse, refreshToken: String?) -> BiliCookies {
-        var result = BiliCookies()
-
-        // —— 第一层：系统解析器 ——
-        var fields: [String: String] = [:]
-        for (key, value) in response.allHeaderFields {
-            fields[(key as? String) ?? String(describing: key)] = String(describing: value)
-        }
-        let domain = response.url ?? URL(string: "https://passport.bilibili.com")!
-        for cookie in HTTPCookie.cookies(withResponseHeaderFields: fields, for: domain) {
-            apply(cookie.name, cookie.value, into: &result)
-        }
-
-        // —— 第二层：手工扫原文（补齐系统解析器漏掉的）——
-        for raw in rawSetCookieHeaders(from: response) {
-            for (name, value) in manualPairs(in: raw) {
-                apply(name, value, into: &result)
-            }
-        }
-
-        result.refreshToken = refreshToken
-        return result
-    }
-
-    /// 取出所有 Set-Cookie 原文（大小写不敏感，多个头也都要）。
-    private static func rawSetCookieHeaders(from response: HTTPURLResponse) -> [String] {
-        var values: [String] = []
-        for (key, value) in response.allHeaderFields {
-            let name = (key as? String) ?? String(describing: key)
-            guard name.lowercased() == "set-cookie" else { continue }
-            values.append(String(describing: value))
-        }
-        return values
-    }
-
-    /// 手工解析 `name=value; Path=/; ...`，只取我们关心的四个。
-    private static func manualPairs(in header: String) -> [(String, String)] {
-        var pairs: [(String, String)] = []
-        // 一个头里可能用 , 串了多个 cookie；先按 ; 切，再逐个判断
-        for segment in header.split(separator: ";") {
-            let piece = segment.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let eq = piece.firstIndex(of: "=") else { continue }
-            let name = String(piece[piece.startIndex..<eq])
-                .trimmingCharacters(in: .whitespaces)
-            var value = String(piece[piece.index(after: eq)...])
-                .trimmingCharacters(in: .whitespaces)
-            // 去掉可能的引号
-            if value.hasPrefix("\"") && value.hasSuffix("\"") && value.count >= 2 {
-                value = String(value.dropFirst().dropLast())
-            }
-            pairs.append((name, value))
-        }
-        return pairs
-    }
-
-    private static func apply(_ name: String, _ value: String, into cookies: inout BiliCookies) {
-        guard !value.isEmpty else { return }
-        switch name {
-        case "SESSDATA": cookies.sessdata = value
-        case "bili_jct": cookies.biliJct = value
-        case "DedeUserID": cookies.dedeUserID = value
-        case "DedeUserID__ckMd5": cookies.dedeUserIDCkMd5 = value
-        default: break
-        }
+        BiliCookies.parse(from: response, refreshToken: refreshToken)
     }
 }

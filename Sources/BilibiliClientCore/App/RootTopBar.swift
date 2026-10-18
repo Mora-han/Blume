@@ -8,15 +8,32 @@ import UIKit
 /// - 搜索不在这里：它由标签栏里的放大镜标签承担（App Store / Apple Music 同款），
 ///   点击切到自带输入框的搜索页。刻意不用 `.searchable`：它会给顶栏再挂一颗
 ///   系统独立放大镜（实测）。
-/// - 头像点击弹出账户卡：**原生 `.sheet` + `.biliPresentationSizingFitted()`**——
-///   与 App Store 账户卡同一个控件（iPad 的内容定尺 form sheet），从底部滑入、
-///   可下拉拖走，动画与手感全由系统提供（见 `AccountCardSheet`）。
+/// - 头像点击弹出账户卡，两端都用原生控件：
+///   **iPhone** 是内容定尺的 `.sheet`（`presentationSizing(.fitted)`，从底部滑入、
+///   可下拉拖走）；**iPad** 是锚在头像上的 `.popover`（尺寸 = 内容尺寸）。
+///   不用「iPad 也 sheet」：`presentationSizing` 在 iPadOS 27 的这套层级里会被
+///   系统忽略，卡片不是缩成极小一块、就是铺满整屏（实测）；popover 的尺寸由内容
+///   决定，稳定且是 iPad 上的标准形态。
 ///
 /// 只挂在导航栈的**根页面**上（见 `TabNavStack`）：推入详情页后顶栏动作自然收起。
 /// macOS 走侧边栏搜索框与侧边栏底部账户卡，这里整体为空实现。
 struct RootTopBar: ViewModifier {
     @EnvironmentObject private var session: SessionStore
-    @State private var showAccount = LaunchArgs.accountPreview
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var showAccount = false
+
+    /// iPad：账户卡用 popover 呈现（尺寸=内容尺寸）；iPhone：用内容定尺的 sheet。
+    private var accountUsesPopover: Bool { horizontalSizeClass == .regular }
+
+    private var accountSheetBinding: Binding<Bool> {
+        Binding(get: { showAccount && !accountUsesPopover },
+                set: { if !$0 { showAccount = false } })
+    }
+
+    private var accountPopoverBinding: Binding<Bool> {
+        Binding(get: { showAccount && accountUsesPopover },
+                set: { if !$0 { showAccount = false } })
+    }
 
     func body(content: Content) -> some View {
         #if os(iOS)
@@ -44,21 +61,30 @@ struct RootTopBar: ViewModifier {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("账户")
+                    // iPad（规则宽度）用**原生 popover** 呈现账户卡：
+                    // sheet 的 presentationSizing 在这套层级里会被系统忽略，
+                    // 卡片不是缩成极小一块就是铺满整屏（iOS 27 实测）。
+                    // popover 的尺寸就是内容尺寸，稳定、且是 iPad 上的标准形态。
+                    .popover(isPresented: accountPopoverBinding, arrowEdge: .top) {
+                        AccountCardSheet()
+                            .frame(width: 420, height: 620)
+                            .environmentObject(session)
+                    }
                 }
             })
-            .sheet(isPresented: $showAccount) {
+            .task {
+                // `-account`：等首帧布局完成再弹卡。真实点按发生在布局之后，
+                // 而首帧就置位时 popover 会错过呈现时机（实测弹不出来）。
+                guard LaunchArgs.accountPreview, !showAccount else { return }
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                showAccount = true
+            }
+            .sheet(isPresented: accountSheetBinding) {
                 AccountCardSheet()
-                    // 内容定尺（fitted）：App Store 账户卡就是这个形态——宽度=内容宽、
-                    // 高度=内容高，系统据此给卡片定尺寸。
+                    // iPhone（紧凑宽度）：内容定尺的小卡。
                     .biliPresentationSizingFitted()
                     .biliPresentationCorner(30)
                     .biliPresentationBackground(Color(uiColor: .systemGroupedBackground))
-                    // **iOS 27 的居中浮动卡片**：App Store 那张账户卡用的就是这个
-                    // （`UISheetPresentationController.preferredPlacement = .center`，
-                    //  SwiftUI 侧叫 `.presentationPlacement(.center)`）。它会以一张卡
-                    // 的形式居中悬浮、上下拖拽都带系统弹性反馈。iOS 26 上该 API 不存在，
-                    // 降级为系统默认的居中 form sheet（观感接近，只是少了新的浮动拖拽）。
-                    .biliPresentationCentered()
                     .environmentObject(session)
             }
         #else

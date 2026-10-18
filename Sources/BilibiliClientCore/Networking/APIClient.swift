@@ -68,7 +68,7 @@ final class APIClient {
     /// 这一个请求——页面重试连点、.task 与刷新手势撞车这类「重复并发」从源头消失，
     /// 不再产生成倍的请求风暴。
     private let inflightLock = NSLock()
-    private var inflight: [String: Task<(Data, Int), Error>] = [:]
+    private var inflight: [String: Task<(Data, HTTPURLResponse), Error>] = [:]
 
     /// 412 风控是按「主机 + 路径」来的（实测同主机的直播推荐 412、
     /// 房间信息却 200）：命中后该路径进入退避窗口，窗口内**快速失败**不再往枪口上撞
@@ -112,15 +112,20 @@ final class APIClient {
 
     /// 单飞 + 限流检查的公共取数：成功才清退避，412 记入退避窗口。
     /// 不在这里记日志，由调用方按各自语义记录。
-    private func fetchShared(key: String, request: URLRequest) async throws -> (Data, Int) {
+    ///
+    /// **必须把原始 `HTTPURLResponse` 原样带出去**。历史上这里只回传 `(Data, Int)`，
+    /// `rawGet` 又用 `headerFields: nil` 重建了一个空响应，于是所有 `Set-Cookie` 都被
+    /// 丢掉——扫码登录、cookie 续期的凭证只在响应头里，走这条路等于永远拿不到凭证。
+    /// 这就是 macOS / 新版 iOS 上「扫码成功却没登上、续期永远失败」的根因。
+    private func fetchShared(key: String, request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         try Self.rateGuard(request)
-        let task: Task<(Data, Int), Error> = inflightLock.withLock {
+        let task: Task<(Data, HTTPURLResponse), Error> = inflightLock.withLock {
             if let existing = inflight[key] { return existing }
             let session = self.session
-            let created = Task<(Data, Int), Error> {
+            let created = Task<(Data, HTTPURLResponse), Error> {
                 let (data, response) = try await session.data(for: request)
                 guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
-                return (data, http.statusCode)
+                return (data, http)
             }
             inflight[key] = created
             return created
@@ -128,7 +133,7 @@ final class APIClient {
         defer { inflightLock.withLock { inflight[key] = nil } }
 
         let result = try await task.value
-        if result.1 == 412 {
+        if result.1.statusCode == 412 {
             Self.rateHit(request)
             throw APIError.http(412)
         }
@@ -178,8 +183,8 @@ final class APIClient {
 
         let started = Date()
         do {
-            let (data, status) = try await fetchShared(key: components.url!.absoluteString, request: request)
-            guard (200..<300).contains(status) else { throw APIError.http(status) }
+            let (data, http) = try await fetchShared(key: components.url!.absoluteString, request: request)
+            guard (200..<300).contains(http.statusCode) else { throw APIError.http(http.statusCode) }
 
             let decoder = JSONDecoder()
             decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -194,7 +199,7 @@ final class APIClient {
                 throw APIError.biz(code: envelope.code, message: envelope.message)
             }
             guard let payload = envelope.data else { throw APIError.invalidResponse }
-            Self.logRequest(path, started: started, status: status)
+            Self.logRequest(path, started: started, status: http.statusCode)
             return payload
         } catch {
             Self.logRequest(path, started: started, error: error)
@@ -220,10 +225,11 @@ final class APIClient {
         }
         let started = Date()
         do {
-            let (data, status) = try await fetchShared(key: components.url!.absoluteString, request: request)
-            guard (200..<300).contains(status) else { throw APIError.http(status) }
-            let http = HTTPURLResponse(url: components.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
-            Self.logRequest(path, started: started, status: status)
+            let (data, http) = try await fetchShared(key: components.url!.absoluteString, request: request)
+            guard (200..<300).contains(http.statusCode) else { throw APIError.http(http.statusCode) }
+            // 直接返回真实响应：扫码登录 / cookie 续期要从 Set-Cookie 里取凭证，
+            // 任何重建（哪怕只是把 headerFields 清空）都会让凭证凭空消失。
+            Self.logRequest(path, started: started, status: http.statusCode)
             return (data, http)
         } catch {
             Self.logRequest(path, started: started, error: error)

@@ -162,7 +162,7 @@ struct WatchLaterView: View {
             // 宽屏上「我的」列数就比首页少、右边还空一块（产品要求与首页统一）。
             .padding(20)
         }
-        .feedRefreshable { await refresh() }
+        .feedRefreshable { await load() }
     }
 
     private func row(_ item: ToViewItem) -> some View {
@@ -192,25 +192,12 @@ struct WatchLaterView: View {
         await load()
     }
 
-    /// 下拉刷新：清空当前内容后重新拉首屏。
-
-    /// 不清空的话，新结果与旧内容高度相似时用户看不出刷新是否生效。
-
-    private func refresh() async {
-
-        await load(clearBeforeLoad: true)
-
-    }
-
-
-    private func load(clearBeforeLoad: Bool = false) async {
+    private func load() async {
         // 单飞 + 「已尝试过」即置位（与首页/直播页同一套语义）
         guard !isLoading else { return }
         hasLoaded = true
         isLoading = true
         errorMessage = nil
-          // 下拉刷新：先清空，避免新旧内容高度相似时看不出刷新生效
-          if clearBeforeLoad { items = [] }
         do {
             let data = try await LibraryService().watchLater()
             items = data.list

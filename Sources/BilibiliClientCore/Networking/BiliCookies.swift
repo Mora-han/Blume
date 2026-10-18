@@ -71,25 +71,65 @@ public struct BiliCookies: Codable, Equatable {
     }
 
     /// 从 HTTP 响应头解析（登录/续期接口都用 Set-Cookie 下发凭证）。
+    ///
+    /// **两层解析，确保不漏**：
+    /// 1. `HTTPCookie.cookies(withResponseHeaderFields:for:)`——标准路径；
+    /// 2. 再手工扫一遍 `Set-Cookie` 原文：`allHeaderFields` 会把重复的头合并，
+    ///    服务端也可能用不规范的分隔符，系统解析器偶尔会漏项。漏掉一个 SESSDATA
+    ///    就等于「登录成功但没登上」，所以这里以原文为准补齐。
     public static func parse(from response: HTTPURLResponse, refreshToken: String?) -> BiliCookies {
+        var result = BiliCookies()
+
         var fields: [String: String] = [:]
         for (key, value) in response.allHeaderFields {
             fields[(key as? String) ?? String(describing: key)] = String(describing: value)
         }
         let domain = response.url ?? URL(string: "https://passport.bilibili.com")!
-        let cookies = HTTPCookie.cookies(withResponseHeaderFields: fields, for: domain)
+        for cookie in HTTPCookie.cookies(withResponseHeaderFields: fields, for: domain) {
+            result.apply(name: cookie.name, value: cookie.value)
+        }
 
-        var result = BiliCookies()
-        for cookie in cookies {
-            switch cookie.name {
-            case "SESSDATA": result.sessdata = cookie.value
-            case "bili_jct": result.biliJct = cookie.value
-            case "DedeUserID": result.dedeUserID = cookie.value
-            case "DedeUserID__ckMd5": result.dedeUserIDCkMd5 = cookie.value
-            default: break
+        for (key, value) in response.allHeaderFields {
+            let name = (key as? String) ?? String(describing: key)
+            guard name.lowercased() == "set-cookie" else { continue }
+            let header = String(describing: value)
+            // 只找我们关心的四个字段：多个 Set-Cookie 被合并成一个值时，
+            // `Expires=Wed, 21 Oct ...` 里的逗号会让「按 ; 切段」漏掉后面的 cookie，
+            // 直接按 `name=` 定位才不会受逗号影响。
+            for field in ["SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5"] {
+                guard let found = fieldValue(named: field, inHeader: header) else { continue }
+                result.apply(name: field, value: found)
             }
         }
+
         result.refreshToken = refreshToken
         return result
+    }
+
+    /// 在 Set-Cookie 原文里取出 `name=` 后面的值（到 `;` 或 `,` 为止）。
+    private static func fieldValue(named name: String, inHeader header: String) -> String? {
+        guard let range = header.range(of: "\(name)=") else { return nil }
+        let rest = header[range.upperBound...]
+        let terminators = CharacterSet(charactersIn: ";,")
+        let raw = rest.prefix { character in
+            guard let scalar = character.unicodeScalars.first else { return false }
+            return !terminators.contains(scalar)
+        }
+        var value = String(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.hasPrefix("\"") && value.hasSuffix("\"") && value.count >= 2 {
+            value = String(value.dropFirst().dropLast())
+        }
+        return value
+    }
+
+    private mutating func apply(name: String, value: String) {
+        guard !value.isEmpty else { return }
+        switch name {
+        case "SESSDATA": sessdata = value
+        case "bili_jct": biliJct = value
+        case "DedeUserID": dedeUserID = value
+        case "DedeUserID__ckMd5": dedeUserIDCkMd5 = value
+        default: break
+        }
     }
 }

@@ -53,21 +53,6 @@ enum CardStyle: String, CaseIterable, Identifiable {
     }
 }
 
-/// 动态页 UP 切换栏位置（设置项）：上侧 / 左侧。
-enum UpBarPosition: String, CaseIterable, Identifiable {
-    case top
-    case left
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .top: return "上侧"
-        case .left: return "左侧"
-        }
-    }
-}
-
 /// 软件设置页：外观、窗口、弹幕、视频显示、缓存与关于。
 /// 采用 macOS 系统设置风格：普通分组行、无卡片玻璃材质；
 /// 选项使用系统原生弹出按钮（Picker .menu，即 NSPopUpButton），
@@ -79,7 +64,6 @@ struct SettingsView: View {
     @AppStorage("danmakuSpeed") private var danmakuSpeed = DanmakuSpeed.normal.rawValue
     @AppStorage("videoDisplayMode") private var displayMode = VideoDisplayMode.card.rawValue
     @AppStorage("cardStyle") private var cardStyle = CardStyle.solid.rawValue
-    @AppStorage("upBarPosition") private var upBarPosition = UpBarPosition.top.rawValue
     @AppStorage("closeBehavior") private var closeBehavior = CloseBehavior.ask.rawValue
     @AppStorage("favoriteBehavior") private var favoriteBehavior = FavoriteBehavior.defaultFolder.rawValue
     // 空降助手（键名与 SponsorPreferences 共用，播放器侧直接读 UserDefaults）
@@ -92,15 +76,11 @@ struct SettingsView: View {
     @State private var showLogin = false
 
     /// 紧凑宽度（iPhone 竖屏）下能真正生效的显示模式：双列列表会被运行时降级成单列，
-    /// 动态页的左侧 UP 栏在紧凑宽度下也会退回上侧。把无效选项藏起来，避免设置了看不到效果。
+    /// 把无效选项藏起来，避免设置了看不到效果。
     private var isCompactWidth: Bool { horizontalSizeClass == .compact }
 
     private var availableDisplayModes: [VideoDisplayMode] {
         isCompactWidth ? VideoDisplayMode.allCases.filter { $0 != .list2 } : VideoDisplayMode.allCases
-    }
-
-    private var availableUpBarPositions: [UpBarPosition] {
-        isCompactWidth ? UpBarPosition.allCases.filter { $0 != .left } : UpBarPosition.allCases
     }
 
     private var displayModeHint: String {
@@ -128,8 +108,6 @@ struct SettingsView: View {
                 displaySection.padding(.vertical, 16)
                 Divider()
                 favoriteSection.padding(.vertical, 16)
-                Divider()
-                dynamicSection.padding(.vertical, 16)
                 Divider()
                 storageSection.padding(.vertical, 16)
                 Divider()
@@ -294,27 +272,6 @@ struct SettingsView: View {
                 .fixedSize()
             }
             Text(displayModeHint)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var dynamicSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("动态")
-            optionRow("UP 栏位置") {
-                Picker("UP 栏位置", selection: $upBarPosition) {
-                    ForEach(availableUpBarPositions) { position in
-                        Text(position.label).tag(position.rawValue)
-                    }
-                }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .fixedSize()
-            }
-            Text(isCompactWidth
-                 ? "选择“左侧”后 UP 筛选栏固定在动态列表左侧竖排展示；iPhone 竖屏放不下，已隐藏。"
-                 : "选择“左侧”后，UP 筛选栏固定在动态列表左侧竖排展示。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

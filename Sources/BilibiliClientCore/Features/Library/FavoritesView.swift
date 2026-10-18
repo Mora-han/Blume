@@ -181,7 +181,7 @@ struct FavoritesView: View {
             // 宽屏上「我的」列数就比首页少、右边还空一块（产品要求与首页统一）。
             .padding(20)
         }
-        .feedRefreshable { await refresh() }
+        .feedRefreshable { await load() }
         .autoLoadMore { await loadMore() }
     }
 
@@ -223,18 +223,7 @@ struct FavoritesView: View {
         await load()
     }
 
-    /// 下拉刷新：清空当前内容后重新拉首屏。
-
-    /// 不清空的话，新结果与旧内容高度相似时用户看不出刷新是否生效。
-
-    private func refresh() async {
-
-        await load(clearBeforeLoad: true)
-
-    }
-
-
-    private func load(clearBeforeLoad: Bool = false) async {
+    private func load() async {
         // 「已尝试过」即置位（失败也算）：切走再回来不自动重拉，避免 keep-alive
         // 反复进出页面反复打请求（与首页/直播页同一套语义）。
         hasLoaded = true
@@ -255,7 +244,12 @@ struct FavoritesView: View {
         do {
             let data = try await LibraryService().favoriteFolders(mid: mid)
             folders = data.list ?? []
-            if let first = folders.first {
+            // 刷新时**沿用当前选中的收藏夹**：原先无条件 `selectFolder(first)` 会清空
+            // 内容再重拉，既把用户选中的收藏夹顶回第一个，也让刷新中内容高度骤变
+            // （iOS 15 的原生刷新空隙会被顶回去，看起来就是弹一下）。
+            if let current = selectedFolderId, folders.contains(where: { $0.id == current }) {
+                Task { await loadFolderResources(mediaId: current) }
+            } else if let first = folders.first {
                 selectFolder(first)
             }
         } catch {

@@ -78,7 +78,7 @@ struct UpProfileView: View {
         // iOS 15 默认会按大标题排版，标题区吃掉近百 pt；压成 inline
         .modifier(InlineNavTitle())
         .autoLoadMore { await loadMore() }
-        .feedRefreshable { await refresh() }
+        .feedRefreshable { await load() }
         .sheet(isPresented: $showLogin) {
             LoginView()
         }
@@ -267,18 +267,7 @@ struct UpProfileView: View {
         .help(isFollowing ? "取消关注" : "关注")
     }
 
-    /// 下拉刷新：清空当前内容后重新拉首屏。
-
-    /// 不清空的话，新结果与旧内容高度相似时用户看不出刷新是否生效。
-
-    private func refresh() async {
-
-        await load(clearBeforeLoad: true)
-
-    }
-
-
-    private func load(clearBeforeLoad: Bool = false) async {
+    private func load() async {
         // 单飞：刷新手势与 .task 撞车时只跑一轮
         guard !isLoadInFlight else { return }
         isLoadInFlight = true

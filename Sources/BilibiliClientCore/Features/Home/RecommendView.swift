@@ -116,22 +116,22 @@ struct RecommendView: View {
     }
 
     /// 下拉刷新：换一个 brush 再拉首屏，接口才会给一批新的推荐。
+    ///
+    /// 刷新期间不清空列表（原因见 `Support/PullToRefresh.swift` 顶部说明）：
+    /// 内容尺寸在刷新中变化会把 iOS 15 的「下拉空隙」顶回去。
     private func refresh() async {
         brush += 1
-        // 刷新要能看到「换了一批」，先把旧内容清掉，避免新结果与旧结果高度相似时
-        // 看起来毫无变化（用户没法判断刷新到底有没有生效）。
         page = 0
         hasMore = true
-        await load(clearBeforeLoad: true)
+        await load()
     }
 
-    private func load(clearBeforeLoad: Bool = false) async {
+    private func load() async {
         // 单飞 + 「已尝试过」即置位（失败后重新出现不再自动重拉，见直播页注释）
         guard !isLoading else { return }
         hasLoaded = true
         isLoading = true
         errorMessage = nil
-        if clearBeforeLoad { items = [] }
         do {
             let newItems = try await FeedService().recommend(page: 1, brush: brush)
             items = newItems
