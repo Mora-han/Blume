@@ -176,6 +176,7 @@ final class IOSPlayerBarModel: ObservableObject {
     /// 全屏缩放动画期间也不画——栏是播放视图的子层，会被一起缩放成一小坨糊，
     /// 原生播放器同样是「先放大落定、再淡入控件」。
     var isBarShown: Bool {
+        // 调试：`-keepBar` 让控制栏常显，便于截图核对布局（不影响正常使用）
         if ProcessInfo.processInfo.arguments.contains("-keepBar") && !isPictureInPictureActive {
             return true
         }
@@ -438,23 +439,6 @@ struct IOSPlayerControlOverlay: View {
             // 左上角在线人数：常驻读数，不随栏收起
             topBadge
 
-            // 底板：整条控制栏的**统一底衬**，铺满栏的整个高度。
-            //
-            // 这一层必须挂在「栏的外层」而不是 `bottomCluster` 内部：内层只覆盖
-            // 自己的子视图范围，顶部 20pt 的内边距和进度行的行间会漏出来，
-            // 白色弹幕就从那些缝隙穿过图标区（实测按钮被弹幕"吃掉"就是这个原因）。
-            VStack(spacing: 0) {
-                Spacer(minLength: 0)
-                LinearGradient(colors: [.clear, .black.opacity(0.55), .black.opacity(0.92)],
-                               startPoint: .top, endPoint: .bottom)
-                    .frame(height: 30)
-                Color.black.opacity(0.92)
-                    .frame(height: barSolidHeight)
-            }
-            .allowsHitTesting(false)
-            .opacity(model.isBarShown ? 1 : 0)
-            .animation(.easeOut(duration: 0.18), value: model.isBarShown)
-
             // 控制栏：点画面收起时整条淡出；画面进浮窗期间一并让位。
             // 可见性**只**由 model 算出来（不是谁去 `isHidden = true`），
             // 所以不存在「某次回调漏了，栏被永久藏起来、点画面也唤不醒」。
@@ -462,11 +446,6 @@ struct IOSPlayerControlOverlay: View {
                 Spacer(minLength: 0)
                 bottomCluster
             }
-            // **必须显式铺满宽度**：`ZStack` 只按子视图的「理想尺寸」定宽，
-            // 而控制栏内部有一个 `Spacer`（功能行）——Spacer 在不受约束时
-            // 收缩成最小长度，于是整条栏被压成一小段、左右两侧全空，
-            // 按钮挤在一起互相重叠（实测宽度只剩约 200pt / 应有 390pt）。
-            .frame(maxWidth: .infinity)
             .opacity(model.isBarShown ? 1 : 0)
             .animation(.easeOut(duration: 0.18), value: model.isBarShown)
             .allowsHitTesting(model.isBarShown)
@@ -596,17 +575,6 @@ struct IOSPlayerControlOverlay: View {
 
     // MARK: 底部：进度排 + 功能排
 
-    /// 底板实心段的高度 = 进度行 + 功能行 + 上下内边距（与 `bottomCluster` 对齐）。
-    ///
-    /// 用常量而不是实测：这两行的行高由 `BarMetrics` 固定（功能行 40、
-    /// 进度行约 22），内边距 20/8，加起来 92。留 4pt 余量避免露出边缘。
-    private var barSolidHeight: CGFloat {
-        var height: CGFloat = 96
-        if model.sponsorNotice != nil { height += 44 }
-        if !model.showTimeline { height -= 8 }
-        return height
-    }
-
     private var bottomCluster: some View {
         VStack(spacing: 6) {
             sponsorNoticeRow
@@ -621,29 +589,21 @@ struct IOSPlayerControlOverlay: View {
         .padding(.horizontal, 12)
         .padding(.top, 20)
         .padding(.bottom, 8)
-        // 铺满整个宽度：`ZStack` 只按子视图的理想宽度定宽，而栏内有一个
-        // `Spacer`（功能行用它把左右两组按钮分开）——不受约束时 Spacer 收缩成
-        // 最小长度，整条栏就被压成一小段、左右两侧全空。这一行是必须的。
+        // 铺满宽度：栏内功能排有一个 `Spacer` 用来分开左右两组按钮，
+        // 若不受约束它会收缩到最小长度，整条栏被压成一小段（实测只剩约 200pt）。
         .frame(maxWidth: .infinity)
         .background {
-            // 底部遮罩：让白色图标在密集弹幕上也读得清。
+            // 底衬：让白色按钮在密集弹幕上仍可读。
             //
-            // **不能加 `ignoresSafeArea()`**：播放器是固定尺寸容器，把背景延伸到
-            // 安全区外会让渐变画到容器外、在容器内反而被裁掉，图标就直接压在弹幕
-            // 文字上（实测按钮与弹幕混成一片）。
+            // B 站弹幕默认铺满整个画面且是高对比白字，半透明底压不住，图标会
+            // 「溶进」弹幕里。这里用两段：上缘渐入 + 主体接近不透明。
             //
-            // 三段结构：上缘渐入 → 中间半透明底 → 底部较实。中间那段是必须的：
-            // 只用 `clear → 黑` 的线性渐变时，图标所在的中间区域仍然太透明，
-            // 密集弹幕（B 站弹幕默认铺满整个画面）会把按钮吃掉。
+            // **不能加 `ignoresSafeArea()`**：播放器是固定尺寸容器，背景延伸到
+            // 安全区外会画到容器之外、在容器内反被裁掉，底衬就没了。
             VStack(spacing: 0) {
-                // 上缘：从透明渐入，避免出现一条生硬的横线
                 LinearGradient(colors: [.clear, .black.opacity(0.72)],
                                startPoint: .top, endPoint: .bottom)
                     .frame(height: 16)
-                // 图标区：接近不透明的底。B 站弹幕默认铺满整个画面且是高对比白字，
-                // 背景只要留 30% 透明度，白色弹幕就会从图标间穿出来、把按钮"吃掉"
-                // （实测半透明 0.55 时按钮几乎看不清）。0.86 既压住弹幕，又还能
-                // 隐约看到画面，不会显得像一整块黑板。
                 Color.black.opacity(0.86)
             }
             .allowsHitTesting(false)
@@ -743,12 +703,60 @@ struct IOSPlayerControlOverlay: View {
 
     // MARK: 功能排
 
+    /// 诊断：把功能排的实际计算值写进 Documents（仅 `-barDiag`）。
+    private func writeBarDiagnostics(available: CGFloat, width: CGFloat, spacing: CGFloat) {
+        guard ProcessInfo.processInfo.arguments.contains("-barDiag") else { return }
+        let total = CGFloat(functionControlCount) * width
+            + CGFloat(max(functionControlCount - 1, 0)) * spacing
+            + BarMetrics.groupGap
+        let report = """
+        measuredAvailable=\(available)    <- 本排真实可用宽度
+        controlCount=\(functionControlCount)
+        hitWidth=\(width)
+        spacing=\(spacing)
+        totalWithGap=\(total)
+        fits=\(total <= available + 0.5)
+        danmaku=\(model.hasDanmakuToggle) speed=\(model.showsSpeedControl) qualities=\(model.qualities.count) pip=\(model.supportsPictureInPicture)
+        """
+        guard let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        try? report.write(to: dir.appendingPathComponent("bar_diag.txt"), atomically: true, encoding: .utf8)
+    }
+
+    /// 功能排的控件个数（决定每个按钮能分到多宽）。
+    ///
+    /// 必须与实际渲染的分支**完全一致**：多算会导致按钮被压得过窄，少算会溢出。
+    /// 所以这里逐项复刻下面 `functionRow` 的 if 条件。
+    private var functionControlCount: Int {
+        var count = 1                                  // 播放/暂停
+        if model.hasDanmakuToggle { count += 2 }       // 弹幕开关 + 弹幕设置
+        if model.showsSpeedControl { count += 1 }      // 倍速
+        if !model.qualities.isEmpty { count += 1 }     // 画质
+        count += 1                                     // AirPlay
+        if model.supportsPictureInPicture { count += 1 }
+        count += 1                                     // 全屏
+        return count
+    }
+
+    /// 功能排：播放 / 弹幕 / 设置 / 倍速 / 画质 / AirPlay / 画中画 / 全屏。
+    ///
+    /// **宽度用 `GeometryReader` 实测，不靠屏幕宽度估算**。
+    ///
+    /// 早先按「屏幕宽 - 内边距」推算可用宽度，还漏算了中间 `Spacer` 的固定占位，
+    /// 算出来的总宽比容器大十几 pt —— 两端按钮于是被父容器/屏幕裁掉，
+    /// 用户看到的就是「控制栏左右两侧被挡住、按钮只剩一半」。
+    /// 实测可用宽度是唯一可靠的做法：`GeometryReader` 拿到的就是本排真正能用的宽度。
     private var functionRow: some View {
-        HStack(spacing: 6) {
+        GeometryReader { proxy in
+            // 本排实际可用宽度（已扣掉外层内边距）
+            let available = proxy.size.width
+            let width = BarMetrics.hitWidth(count: functionControlCount, available: available)
+            let spacing = BarMetrics.effectiveSpacing(count: functionControlCount, available: available)
+            let _ = writeBarDiagnostics(available: available, width: width, spacing: spacing)
+        HStack(spacing: spacing) {
             Button {
                 model.togglePlay()
             } label: {
-                barIcon(model.isPlaying ? "pause.fill" : "play.fill")
+                barIcon(model.isPlaying ? "pause.fill" : "play.fill", width: width)
             }
             .accessibilityLabel(model.isPlaying ? "暂停" : "播放")
 
@@ -756,7 +764,7 @@ struct IOSPlayerControlOverlay: View {
                 Button {
                     model.toggleDanmaku()
                 } label: {
-                    barIcon(model.danmakuEnabled ? "text.bubble.fill" : "text.bubble")
+                    barIcon(model.danmakuEnabled ? "text.bubble.fill" : "text.bubble", width: width)
                 }
                 .accessibilityLabel(model.danmakuEnabled ? "关闭弹幕" : "开启弹幕")
 
@@ -764,7 +772,8 @@ struct IOSPlayerControlOverlay: View {
                 cardButton(.danmakuSettings,
                            maxSize: Self.settingsCardMaxSize,
                            label: { barIcon("slider.horizontal.3",
-                                            selected: model.presentedPanel == .danmakuSettings) },
+                                            selected: model.presentedPanel == .danmakuSettings,
+                                            width: width) },
                            accessibility: "弹幕设置") {
                     IOSDanmakuSettingsPanel(isFullscreen: model.isFullscreen)
                 }
@@ -777,7 +786,8 @@ struct IOSPlayerControlOverlay: View {
                 cardButton(.speed,
                            maxSize: Self.choiceCardMaxSize,
                            label: { barText(PlayerController.speedText(model.speed),
-                                            selected: model.presentedPanel == .speed) },
+                                            selected: model.presentedPanel == .speed,
+                                            width: width) },
                            accessibility: "播放速度") {
                     choiceList(options: PlayerController.speedOptions.map { value in
                         (label: PlayerController.speedText(value),
@@ -792,7 +802,8 @@ struct IOSPlayerControlOverlay: View {
                 cardButton(.quality,
                            maxSize: Self.choiceCardMaxSize,
                            label: { barText(shortQualityName(model.currentQualityName ?? "画质"),
-                                            selected: model.presentedPanel == .quality) },
+                                            selected: model.presentedPanel == .quality,
+                                            width: width) },
                            accessibility: "画质") {
                     choiceList(options: model.qualities.map { quality in
                         (label: quality.name,
@@ -804,13 +815,13 @@ struct IOSPlayerControlOverlay: View {
 
             // AirPlay：系统路由选择器，原生入口 + 原生面板，投屏中自己高亮
             RoutePickerButton()
-                .frame(width: BarMetrics.hitWidth, height: BarMetrics.hitHeight)
+                .frame(width: width, height: BarMetrics.hitHeight)
 
             if model.supportsPictureInPicture {
                 Button {
                     model.togglePictureInPicture()
                 } label: {
-                    barIcon(model.isPictureInPictureActive ? "pip.exit" : "pip.enter")
+                    barIcon(model.isPictureInPictureActive ? "pip.exit" : "pip.enter", width: width)
                 }
                 .accessibilityLabel(model.isPictureInPictureActive ? "退出画中画" : "画中画")
             }
@@ -826,12 +837,16 @@ struct IOSPlayerControlOverlay: View {
             } label: {
                 barIcon(model.isFullscreen
                         ? "arrow.down.right.and.arrow.up.left"
-                        : "arrow.up.left.and.arrow.down.right")
+                        : "arrow.up.left.and.arrow.down.right", width: width)
             }
             .accessibilityLabel(model.isFullscreen ? "退出全屏" : "全屏")
 
         }
         .buttonStyle(.plain)
+        .frame(width: available, alignment: .center)
+        }
+        // GeometryReader 没有内在高度：必须显式给高度，否则会塌成 0
+        .frame(height: BarMetrics.hitHeight)
     }
 
     /// 「1080P 高码率」「高清 720P」这类长文案在栏里只留分辨率档位，完整名字在卡片里看。
@@ -848,34 +863,95 @@ struct IOSPlayerControlOverlay: View {
 
     // MARK: 按钮样式
 
-    /// 栏内控件的尺寸：整排按钮 44x40（系统推荐的最小可点尺寸），图标跟着放大一档
+    /// 栏内控件的尺寸。
+    ///
+    /// **宽度必须按可用空间自适应**：功能排最多有 9 个控件（播放/弹幕/设置/倍速/
+    /// 画质/AirPlay/画中画/全屏），若每个都固定 44pt（系统最小可点尺寸），
+    /// 总宽 = 9×44 + 8×6 = 444pt，而 iPhone 最宽的机型可用宽也只有 416pt——
+    /// 每一台都会溢出，表现为控制栏左右被屏幕裁掉（XR 上溢出 54pt，
+    /// 图上就是「全屏按钮被切掉一半」）。
+    ///
+    /// 这里按可用宽度算出单按钮宽度：能放下就保持 44pt（手感最好），
+    /// 放不下就等比收窄，但**不低于 30pt**（再小就难以点中了）。
     private enum BarMetrics {
-        static let hitWidth: CGFloat = 44
+        /// 理想宽度（系统最小可点尺寸）
+        static let idealHitWidth: CGFloat = 44
+        /// 可压缩下限：低于这个值手指很难点准，宁可再缩字号
+        static let minHitWidth: CGFloat = 30
         static let hitHeight: CGFloat = 40
         static let iconSize: CGFloat = 19
         static let textSize: CGFloat = 15
+        /// 按钮之间的间距
+        static let spacing: CGFloat = 6
+        /// 左右两组按钮之间那道 `Spacer` 的最小宽度。
+        ///
+        /// **必须算进预算**：`Spacer(minLength: 8)` 会实打实占掉 8pt，
+        /// 漏掉它整排就比可用宽度多出 8pt，左右各溢出 4pt —— 实测正是这个原因
+        /// 导致「最左和最右的按钮贴边、被屏幕裁掉一角」。
+        static let groupGap: CGFloat = 8
+
+        /// 按「控件数 + 可用宽度」算单按钮宽度。
+        ///
+        /// 两级策略，保证任何机型都不溢出：
+        /// 1. 先按理想间距算，能放进 30pt 下限以上就用（手感优先）；
+        /// 2. 连 30pt 都放不下（iPhone SE 这类 320pt 机型）就把间距也从 6 压到 2，
+        ///    再算一次。此时按钮宽度可以低到 26pt——不是最理想，但**不溢出**比
+        ///    「按钮够大」更重要：溢出的那一半按钮用户根本点不到。
+        static func hitWidth(count: Int, available: CGFloat) -> CGFloat {
+            guard count > 0 else { return idealHitWidth }
+            // 先扣掉中间那道 Spacer 的固定占位
+            let usable = available - groupGap
+            let idealGaps = CGFloat(count - 1) * spacing
+            let ideal = (usable - idealGaps) / CGFloat(count)
+            if ideal >= minHitWidth {
+                return min(idealHitWidth, ideal)
+            }
+            // 兜底：压缩间距后重算，下限 26pt
+            let tightGaps = CGFloat(count - 1) * 2
+            let tight = (usable - tightGaps) / CGFloat(count)
+            return min(idealHitWidth, max(26, tight))
+        }
+
+        /// 本次布局实际使用的间距：与 `hitWidth` 配套，避免「宽度够、间距溢出」。
+        static func effectiveSpacing(count: Int, available: CGFloat) -> CGFloat {
+            guard count > 0 else { return spacing }
+            let usable = available - groupGap
+            let ideal = (usable - CGFloat(count - 1) * spacing) / CGFloat(count)
+            return ideal >= minHitWidth ? spacing : 2
+        }
     }
 
-    private func barIcon(_ systemName: String, selected: Bool = false) -> some View {
+    /// 单按钮宽度**显式传参**，不用环境值。
+    ///
+    /// 曾经的写法是 `.environment(\.barHitWidth, w)` 注入：它在子视图层面是有效的，
+    /// 但 `barIcon` / `barText` 是**本结构体**的方法，读环境时用的是结构体自身的
+    /// 环境（宿主控制器给的默认值 44），`.environment()` 那层根本影响不到它们——
+    /// 于是自适应算出的宽度被无视，按钮仍是 44pt、整排溢出被裁。
+    /// 显式传参没有这层歧义。
+    private func barIcon(_ systemName: String, selected: Bool = false, width: CGFloat) -> some View {
         Image(systemName: systemName)
             .font(.system(size: BarMetrics.iconSize, weight: .medium))
             .foregroundStyle(.white)
-            .frame(width: BarMetrics.hitWidth, height: BarMetrics.hitHeight)
+            .frame(width: width, height: BarMetrics.hitHeight)
             .background(panelSelection(selected))
             .contentShape(Rectangle())
     }
 
-    private func barText(_ text: String, selected: Bool = false) -> some View {
+    private func barText(_ text: String, selected: Bool = false, width: CGFloat) -> some View {
         Text(text)
             .font(.system(size: BarMetrics.textSize, weight: .semibold))
             .monospacedDigit()
             .foregroundStyle(.white)
-            // 单行、必要时缩字：换行会把整排按钮顶高、栏高跟着抖
+            // 单行、必要时缩字：换行会把整排按钮顶高、栏高跟着抖。
+            //
+            // **必须用固定宽度 + 缩字，不能用 `.fixedSize` + `minWidth`**：
+            // 「1080P」这类文案在 15pt 字号下约 45pt 宽，而自适应算出的单按钮宽度
+            // 可能只有 39pt —— 用 minWidth 时它会**撑破**预算，整排因此比容器宽出
+            // 十几 pt，两端按钮被裁掉。固定宽度 + `minimumScaleFactor` 让文字自己
+            // 缩小去适应，绝不影响整排布局。
             .lineLimit(1)
-            .minimumScaleFactor(0.75)
-            .fixedSize(horizontal: true, vertical: false)
-            .frame(minWidth: BarMetrics.hitWidth)
-            .frame(height: BarMetrics.hitHeight)
+            .minimumScaleFactor(0.55)
+            .frame(width: width, height: BarMetrics.hitHeight)
             .background(panelSelection(selected))
             .contentShape(Rectangle())
     }

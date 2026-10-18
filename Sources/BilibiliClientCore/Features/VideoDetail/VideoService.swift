@@ -9,13 +9,12 @@ struct VideoService {
                 wbi: true
             )
         } catch {
-            // wbi 版详情在风控命中时会返回 -352，解码表现为 `data` 里没有 `View`
-            // （错误信息是 `keyNotFound("View")`）。这是**服务端降级**，不是本地
-            // 解析错误——此时应自动退回不需要 wbi 签名的老接口，而不是把
-            // 「数据解析失败」直接甩给用户。
+            // wbi 版详情命中风控时返回 -352，解码表现为 `data` 里没有 `View`
+            // （错误是 keyNotFound("View")）。这是**服务端降级**，不是本地解析错误，
+            // 应自动退回不需要 wbi 签名的老接口，而不是把「数据解析失败」甩给用户。
             //
-            // 老接口 `/x/web-interface/view` 的 `data` 就是 view 字段本身，字段更全且
-            // 不要求签名；唯一差别是没有 `Related`（同层可能出现，已兼容解析）。
+            // 老接口 `/x/web-interface/view` 的 `data` 就是 view 字段本身，字段更全、
+            // 不要求签名；差别只是没有 `Related`（同层若出现已兼容解析）。
             AppLog.app.info("wbi 详情失败，退回老接口", metadata: ["bvid": "\(bvid)"])
             let legacy: LegacyData = try await APIClient.shared.get(
                 "/x/web-interface/view",
