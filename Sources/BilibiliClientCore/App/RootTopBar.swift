@@ -3,121 +3,58 @@ import SwiftUI
 import UIKit
 #endif
 
-/// iOS 根页面的统一顶栏动作：右上角是**齿轮（仅「我的」）+ 头像**。
+/// iOS 根页面的统一顶栏动作：右上角**只有头像**。
 ///
-/// - 齿轮只在「我的」标签出现，点开应用内设置（`IOSSettingsView`）。设置不再挂在
-///   系统「设置」里：那里是一套系统排版、改完要切回 App 才刷新，而且 App 内也看不到入口。
-///   与 App Store 同一惯例——账户与设置都留在账户页。
+/// - 点头像弹出**账户卡**（`AccountCardSheet`），设置是这张卡里的二级页：
+///   卡内点「设置」push 进设置页，卡片本身不关。形态与 App Store 账户卡一致——
+///   账户、设置、关于都在同一张卡里层层深入，而不是各弹一张卡。
 /// - 搜索不在这里：它由标签栏里的放大镜标签承担（App Store / Apple Music 同款），
 ///   点击切到自带输入框的搜索页。刻意不用 `.searchable`：它会给顶栏再挂一颗
 ///   系统独立放大镜（实测）。
-/// - 头像点击弹出账户卡，两端都用原生控件：
-///   **iPhone** 是内容定尺的 `.sheet`（`presentationSizing(.fitted)`，从底部滑入、
-///   可下拉拖走）；**iPad** 是锚在头像上的 `.popover`（尺寸 = 内容尺寸）。
-///   不用「iPad 也 sheet」：`presentationSizing` 在 iPadOS 27 的这套层级里会被
-///   系统忽略，卡片不是缩成极小一块、就是铺满整屏（实测）；popover 的尺寸由内容
-///   决定，稳定且是 iPad 上的标准形态。
+/// - 头像点击弹出账户卡，两档都是「屏幕里的一张卡」：
+///   **iPad** 是居中的可拖动卡片（跟手位移、松手弹簧回位，见 `biliCard`）；
+///   **iPhone** 是系统上滑 `.sheet`（内容定尺，从底部滑入、可下拉拖走）。
+///   刻意不用 `.popover` 呈现 iPad 那一档：popover 会锚在头像旁展开、尺寸被箭头位挤小，
+///   不是「屏幕中间的卡片」。
 ///
 /// 只挂在导航栈的**根页面**上（见 `TabNavStack`）：推入详情页后顶栏动作自然收起。
 /// macOS 走侧边栏搜索框与侧边栏底部账户卡，这里整体为空实现。
 struct RootTopBar: ViewModifier {
-    /// 是否显示「设置」齿轮（目前只在「我的」标签给）。
-    var showsSettings = false
-
     @EnvironmentObject private var session: SessionStore
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @State private var showAccount = false
     #if os(iOS)
-    /// 与账户卡共用同一个开关：卡里的「设置」行先收卡、再把这里置位（见 `SettingsPresentation`）。
-    @ObservedObject private var settingsPresentation = SettingsPresentation.shared
+    /// 呈现状态是全局单例：`RootTopBar` 有 4 个实例（每个标签栈的根页各一份），
+    /// 各自持一份状态会同时争抢呈现、叠出两张卡（见 `AccountCardPresentation`）。
+    @ObservedObject private var accountCard = AccountCardPresentation.shared
     #endif
-
-    /// iPad：账户卡用 popover 呈现（尺寸=内容尺寸）；iPhone：用内容定尺的 sheet。
-    private var accountUsesPopover: Bool { horizontalSizeClass == .regular }
-
-    private var accountSheetBinding: Binding<Bool> {
-        Binding(get: { showAccount && !accountUsesPopover },
-                set: { if !$0 { showAccount = false } })
-    }
-
-    private var accountPopoverBinding: Binding<Bool> {
-        Binding(get: { showAccount && accountUsesPopover },
-                set: { if !$0 { showAccount = false } })
-    }
 
     func body(content: Content) -> some View {
         #if os(iOS)
         content
             .modifier(BiliTopBarContent {
                 ToolbarItem(placement: .biliTrailing) {
-                    // 一颗 ToolbarItem 里放一组按钮：两个独立 ToolbarItem 在同一槽位上的
-                    // 左右次序由系统决定（两端实现还不一样），写成 HStack 才能保证
-                    // 齿轮永远在头像左侧、间距也是我们自己定的。
-                    HStack(spacing: 8) {
-                        if showsSettings {
-                            Button { settingsPresentation.isPresented = true } label: {
-                                Image(systemName: "gearshape")
-                                    .font(.system(size: 17, weight: .medium))
-                                    .frame(width: 40, height: 40)
-                                    .padding(2)
-                                    .biliToolbarGlass(Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("设置")
-                        }
-
-                        // 顶栏条目默认自带一层**共享玻璃**：那层玻璃按顶栏槽位（实测 71×71pt）算，
-                        // 跟内容大小无关——34pt 头像裹在 71pt 玻璃里，头像只占 48%，
-                        // 这就是「头像偏小、没占满玻璃、跟 App Store 不一样」的根因。
-                        //
-                        // 两步修掉（都用 iOS 26 原生 API）：
-                        // 1. `sharedBackgroundVisibility(.hidden)`：关掉系统那层共享玻璃。
-                        //    实测：20pt 探针关掉后，无论多松的阈值都量不到任何玻璃——
-                        //    说明这层确实被摘干净了（没关时是一颗 71pt 的圆）。
-                        // 2. 玻璃自己画：`glassEffect(.regular.interactive(), in: .circle)`。
-                        //    **必须挂在 Button 的 label 上**：挂 Button 上会按顶栏槽位定形，
-                        //    又变回 67pt 的大玻璃。`.interactive()` 给系统原生的按下弹性反馈。
-                        //
-                        // 实测（3x 像素）：40pt 头像 + 2pt 内边距 → 玻璃 44pt，
-                        // 头像占约 90%；旧版 34pt 头像裹 71pt 玻璃，只占 48%。
-                        Button { showAccount = true } label: {
-                            avatar(40)
-                                .padding(2)
-                                .biliToolbarGlass(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("账户")
-                        // iPad（规则宽度）用**原生 popover** 呈现账户卡：
-                        // sheet 的 presentationSizing 在这套层级里会被系统忽略，
-                        // 卡片不是缩成极小一块就是铺满整屏（iOS 27 实测）。
-                        // popover 的尺寸就是内容尺寸，稳定、且是 iPad 上的标准形态。
-                        .popover(isPresented: accountPopoverBinding, arrowEdge: .top) {
-                            AccountCardSheet()
-                                .frame(width: 420, height: 620)
-                                .environmentObject(session)
-                        }
+                    // 顶栏条目默认自带一层**共享玻璃**：那层玻璃按顶栏槽位（实测 71×71pt）算，
+                    // 跟内容大小无关——34pt 头像裹在 71pt 玻璃里，头像只占 48%，
+                    // 这就是「头像偏小、没占满玻璃、跟 App Store 不一样」的根因。
+                    //
+                    // 两步修掉（都用 iOS 26 原生 API）：
+                    // 1. `sharedBackgroundVisibility(.hidden)`：关掉系统那层共享玻璃。
+                    //    实测：20pt 探针关掉后，无论多松的阈值都量不到任何玻璃——
+                    //    说明这层确实被摘干净了（没关时是一颗 71pt 的圆）。
+                    // 2. 玻璃自己画：`glassEffect(.regular.interactive(), in: .circle)`。
+                    //    **必须挂在 Button 的 label 上**：挂 Button 上会按顶栏槽位定形，
+                    //    又变回 67pt 的大玻璃。`.interactive()` 给系统原生的按下弹性反馈。
+                    //
+                    // 实测（3x 像素）：40pt 头像 + 2pt 内边距 → 玻璃 44pt，
+                    // 头像占约 90%；旧版 34pt 头像裹 71pt 玻璃，只占 48%。
+                    Button { accountCard.isPresented = true } label: {
+                        avatar(40)
+                            .padding(2)
+                            .biliToolbarGlass(Circle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("账户")
                 }
             })
-            .task {
-                // `-account`：等首帧布局完成再弹卡。真实点按发生在布局之后，
-                // 而首帧就置位时 popover 会错过呈现时机（实测弹不出来）。
-                guard LaunchArgs.accountPreview, !showAccount else { return }
-                try? await Task.sleep(nanoseconds: 600_000_000)
-                showAccount = true
-            }
-            .sheet(isPresented: accountSheetBinding) {
-                AccountCardSheet()
-                    // iPhone（紧凑宽度）：内容定尺的小卡。
-                    .biliPresentationSizingFitted()
-                    .biliPresentationCorner(30)
-                    .biliPresentationBackground(Color(uiColor: .systemGroupedBackground))
-                    .environmentObject(session)
-            }
-            // 设置：iPhone 是系统上滑 sheet；iPad 是**屏幕正中**的浮动卡片。
-            // sheet 不挂在这里——4 个标签栈是常驻（keep-alive）的，每个标签各挂一份
-            // 绑定同一开关的 sheet 会同时争抢呈现；统一挂在 `RootView` 的 TabView 上，
-            // 全局只有一份（见 `RootView.body`）。
         #else
         content
         #endif
@@ -150,40 +87,42 @@ struct RootTopBar: ViewModifier {
 
 extension View {
     /// 挂载根页顶栏动作（macOS 空实现）。
-    /// - Parameter showsSettings: 是否显示设置齿轮（「我的」标签传 true）。
-    func biliRootTopBar(showsSettings: Bool = false) -> some View {
-        modifier(RootTopBar(showsSettings: showsSettings))
+    func biliRootTopBar() -> some View {
+        modifier(RootTopBar())
     }
 }
 
 #if os(iOS)
-/// 点头像弹出的账户卡（**完全由系统控件呈现**）。
+/// 点头像弹出的账户卡，内容是一份 **`Form`**（iOS 上渲染为系统分组列表）。
 ///
-/// ## 为什么重写
+/// 分组、行高、分隔线缩进、圆角、按下高亮、深浅色、动态字体、VoiceOver 全部由系统负责，
+/// 观感与系统「设置」里的账号页一致；宽度自适应（`Form` 天然铺满可用宽度）。
 ///
-/// 之前是自绘：固定 498pt 宽、手写行高/间距/分隔线缩进、`RoundedRectangle` 自己画
-/// 行卡底。问题一串——iPhone 上 498pt 超出屏宽被裁、旧系统 sheet 撑满整屏、
-/// 圆角与分组灰和系统不一致。
+/// 内容组织成三组：账户 / 关于与设置 / 操作。没有自绘的几何常量，改文案不会破坏排版。
 ///
-/// 现在整张卡就是一份 **`Form`**（iOS 上渲染为系统分组列表）：
-///
-/// - 分组、行高、分隔线缩进、圆角、按下高亮、深浅色、动态字体、VoiceOver——
-///   全部由系统负责，观感与「设置」里的账号页一致；
-/// - 宽度自适应：`Form` 天然铺满可用宽度，不再有固定宽度被裁的问题；
-/// - sheet 的高度由系统按内容给（`presentationDetents` 在旧系统的兜底见
-///   `CompactSheetHeight`）。
-///
-/// 内容组织成三组：账户 / 关于 / 操作。没有自绘的几何常量，改文案不会破坏排版。
+/// 「设置」与「关于」是**这张卡里的二级页**：`BiliSheetNavigation` 负责容器，
+/// 点进去 push、用导航栏左侧的系统返回键回来；右侧「完成」随时收掉整张卡。
 struct AccountCardSheet: View {
+    /// 进卡时要不要直接停在某个二级页（`-accountSettings` 截图验证用，正常为 nil）。
+    var startRoute: AccountCardRoute?
+
     @EnvironmentObject private var session: SessionStore
     @Environment(\.dismiss) private var dismiss
     @State private var showLogin = false
     @State private var cacheCleared = false
+    /// 栈式导航的路径：点「设置」/「关于」推进来的是**这张卡里的二级页**，
+    /// 卡片本身不关（与 App Store 账户卡同一套信息层级）。
+    @State private var path: [AccountCardRoute]
+
+    init(startRoute: AccountCardRoute? = nil) {
+        self.startRoute = startRoute
+        _path = State(initialValue: startRoute.map { [$0] } ?? [])
+    }
 
     var body: some View {
         // iOS 15 没有 NavigationStack：用 NavigationView + 栈式样式，观感一致
         // （都是系统导航栏 + 分组列表）。
-        BiliSheetNavigation {
+        BiliSheetNavigation(path: $path) {
             Form {
                 accountSection
                 aboutSection
@@ -197,6 +136,16 @@ struct AccountCardSheet: View {
                 ToolbarItem(placement: .biliTrailing) {
                     Button("完成") { dismiss() }
                 }
+            }
+            .navigationDestinationCompat(path: $path) { route in
+                // 二级页也带「完成」：进了设置也随时能收掉整张卡（App Store 同一做法）。
+                // 返回上一级用导航栏左侧的系统返回按钮，二者不冲突。
+                route.destination
+                    .toolbar {
+                        ToolbarItem(placement: .biliTrailing) {
+                            Button("完成") { dismiss() }
+                        }
+                    }
             }
         }
     }
@@ -239,15 +188,13 @@ struct AccountCardSheet: View {
 
     private var aboutSection: some View {
         Section {
-            NavigationLink {
-                AboutDetailView()
-            } label: {
+            AccountCardLink(route: .about) {
                 Label("关于", systemImage: "info.circle")
             }
-            // 应用内设置（不再跳系统「设置」）：先收掉这张卡，再由根页弹出设置页。
-            Button {
-                SettingsPresentation.shared.presentFromAccountCard { dismiss() }
-            } label: {
+            // 设置是**这张卡里的二级页**：push 进去，卡片本身不关。
+            // 形态与「关于」完全一致，也是 App Store 账户卡的惯例——
+            // 账户、设置、关于都在同一张卡里层层深入，而不是再弹一张卡。
+            AccountCardLink(route: .settings) {
                 Label("设置", systemImage: "gearshape")
             }
         }
@@ -294,14 +241,74 @@ struct AccountCardSheet: View {
 #endif
 
 #if os(iOS)
+/// 账户卡里的二级页清单（账户 / 关于 / 设置）。
+///
+/// 用值型路由而不是 `NavigationLink { destination }`：这样二级页在 iOS 16+ 由
+/// `navigationDestination` 分发，路径可读写，`-accountSettings` 参数才能直达设置页
+/// 做截图验证；iOS 15 上退化成直连链接（见 `AccountCardLink`）。
+enum AccountCardRoute: Hashable, Identifiable {
+    case about
+    case settings
+
+    var id: String {
+        switch self {
+        case .about: return "about"
+        case .settings: return "settings"
+        }
+    }
+
+    @ViewBuilder
+    var destination: some View {
+        switch self {
+        case .about:
+            AboutDetailView()
+        case .settings:
+            IOSSettingsView()
+                .navigationTitle("设置")
+                .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+}
+
+/// 账户卡里的一行二级入口：iOS 16+ 走值型 `NavigationLink`，iOS 15 直连目的地。
+private struct AccountCardLink<Label: View>: View {
+    let route: AccountCardRoute
+    @ViewBuilder var label: Label
+
+    var body: some View {
+        if #available(iOS 16.0, *) {
+            NavigationLink(value: route) { label }
+        } else {
+            NavigationLink { route.destination } label: { label }
+        }
+    }
+}
+
+extension View {
+    /// 账户卡的二级页分发：iOS 16+ 用 `navigationDestination`，iOS 15 由
+    /// `AccountCardLink` 直连（这里不挂）。
+    @ViewBuilder
+    func navigationDestinationCompat(path: Binding<[AccountCardRoute]>,
+                                     @ViewBuilder destination: @escaping (AccountCardRoute) -> some View) -> some View {
+        if #available(iOS 16.0, *) {
+            navigationDestination(for: AccountCardRoute.self, destination: destination)
+        } else {
+            self
+        }
+    }
+}
+
 /// 账户卡与设置页共用的导航容器：新系统 `NavigationStack`，iOS 15 用 `NavigationView`。
 struct BiliSheetNavigation<Content: View>: View {
+    @Binding var path: [AccountCardRoute]
     @ViewBuilder var content: Content
 
     var body: some View {
         if #available(iOS 16.0, *) {
-            NavigationStack { content }
+            NavigationStack(path: $path) { content }
         } else {
+            // iOS 15：`NavigationView` 没有路径绑定，二级页由 `NavigationLink` 直连，
+            // 这里只负责栈式外观。
             NavigationView { content }
                 .navigationViewStyle(.stack)
         }

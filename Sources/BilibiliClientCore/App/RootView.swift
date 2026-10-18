@@ -136,8 +136,8 @@ public struct RootView: View {
         // iPad 上 `sidebarAdaptable` 可一键切成侧边栏）。
         // - 首页与「我的」各自再用顶部分段胶囊切二级板块（见 `SegmentedPages`），
         //   「推荐/热门/直播」「收藏/历史/稍后再看」不再占顶层标签；
-        // - 设置是**应用内页面**（`IOSSettingsView`）：入口在「我的」右上角齿轮与
-        //   账户卡里，不再往系统「设置」塞面板（原 Settings.bundle 已删除）；
+        // - 设置是**应用内页面**（`IOSSettingsView`）：入口是账户卡（点右上角头像）里的
+        //   「设置」行，push 进同一张卡；不再往系统「设置」塞面板（原 Settings.bundle 已删除）；
         // - 账户入口（原侧边栏底部头像）与搜索都收进右上角（见 `RootTopBar`），
         //   `tabViewSidebarFooter` 与常驻搜索框不再使用。
         // iOS 18+ 用新 Tab 语法（iPad 上 `sidebarAdaptable` 可一键切成侧边栏）；
@@ -152,9 +152,10 @@ public struct RootView: View {
                                tabStack: { tabStack($0) })
             }
         }
-        // 应用内设置页：挂在最外层、全局唯一一份（见 `SettingsPresentation`）。
-        // 入口有两个——「我的」右上角齿轮、账户卡里的「设置」行。
-        .biliSettingsSheet()
+        // 账户卡（点右上角头像弹出）：**全局唯一一份**，挂在 TabView 这一层。
+        // 不能挂在每个标签栈的根页上——4 个标签栈常驻，会各弹一份、叠出多张卡
+        // （见 `AccountCardPresentation`）。卡内的「设置」「关于」是这张卡的二级页。
+        .biliAccountCard()
         .preferredColorScheme(colorScheme)
         #endif
     }
@@ -453,8 +454,8 @@ extension RootView {
             WatchLaterView()
         case .settings:
             #if os(iOS)
-            // iOS 的设置是**卡片**（由 `RootView` 的 `biliSettingsSheet` 呈现），不是
-            // 标签页里的一页；这里留空实现只为让 switch 两端都能编译。
+            // iOS 的设置是**账户卡里的二级页**（见 `AccountCardSheet` 的「设置」行），
+            // 不是标签页里的一页；这里留空实现只为让 switch 两端都能编译。
             EmptyView()
             #else
             SettingsView()
@@ -539,6 +540,12 @@ public enum LaunchArgs {
     /// `-account`：启动即展开右上角账户卡片（截图验证用）。
     public static var accountPreview: Bool {
         ProcessInfo.processInfo.arguments.contains("-account")
+            || accountSettingsPreview
+    }
+
+    /// `-accountSettings`：启动即展开账户卡并停在其中的「设置」页（截图验证用）。
+    public static var accountSettingsPreview: Bool {
+        ProcessInfo.processInfo.arguments.contains("-accountSettings")
     }
 
     /// `-openDeep <bvid>`：起来就压两层栈（视频详情 → 搜索页）。
@@ -588,9 +595,9 @@ private struct TabNavStack: View {
                                    vis: tabVisibility,
                                    heroNS: heroNS) {
             RootView.rootPage(for: item, query: query)
-                // 顶栏动作（齿轮 + 头像）只挂在根页：推入详情后自然收起（App Store 同款）。
-                // 齿轮只在「我的」出现——设置属于账户页的次级入口。
-                .biliRootTopBar(showsSettings: item == .mine)
+                // 顶栏动作（右上角头像）只挂在根页：推入详情后自然收起（App Store 同款）。
+                // 账户卡里的「设置」是这张卡内的二级页，所以顶栏不再需要单独的设置入口。
+                .biliRootTopBar()
         }
         // 卡片源端（列表里的 NavigationLink）从这里拿命名空间；目的端按上文显式传参。
         .environment(\.videoHeroNS, heroNS)

@@ -1,17 +1,15 @@
 #if os(iOS)
 import SwiftUI
 
-/// iOS 应用内设置页（系统「设置」那种分组列表形态）。
+/// iOS 设置页：账户卡里的二级页（push 进去，不是独立弹窗）。
 ///
-/// 与 macOS 的 `SettingsView` 读同一批 `@AppStorage` 键、用同一份提示文案与
-/// 分类开关绑定（见 `SettingsShared`），所以两端改一处等于改两处；
-/// 形态按各平台惯例走：macOS 是系统设置窗口里的普通分组行，这里是 `Form`。
+/// 与 macOS 的 `SettingsView` 读同一批 `@AppStorage` 键、用同一份提示文案与分类开关
+/// 绑定（见 `SettingsShared`），所以两端改一处等于改两处；形态按各平台惯例走：
+/// macOS 是系统设置窗口里的普通分组行，这里是 `Form`。
 ///
-/// 入口只有 App 内两处：右上角齿轮（「我的」标签）与账户卡里的「设置」。
-/// 不再往系统「设置」里塞本 App 面板——那里的开关与 App 内是两套排版，
-/// 且改完要切回 App 才刷新，做成应用内页面后即时生效、改动立刻可见。
+/// 入口只有一个：账户卡（点右上角头像弹出）里的「设置」行。设置不再往系统「设置」
+/// 里塞面板——那里的开关与 App 内是两套排版，改完还要切回 App 才刷新。
 struct IOSSettingsView: View {
-    @EnvironmentObject private var session: SessionStore
     @AppStorage("appearance") private var appearance = AppearanceMode.system.rawValue
     @AppStorage("danmakuEnabled") private var danmakuEnabled = true
     @AppStorage("danmakuSpeed") private var danmakuSpeed = DanmakuSpeed.normal.rawValue
@@ -25,7 +23,6 @@ struct IOSSettingsView: View {
     @AppStorage(SponsorPreferences.muteSegmentsKey) private var sponsorMutesSegments = true
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var cacheCleared = false
-    @State private var showLogin = false
 
     private var isCompactWidth: Bool { horizontalSizeClass == .compact }
 
@@ -36,59 +33,12 @@ struct IOSSettingsView: View {
 
     var body: some View {
         Form {
-            accountSection
             appearanceSection
             danmakuSection
             sponsorSection
             displaySection
             favoriteSection
             storageSection
-            aboutSection
-        }
-        .sheet(isPresented: $showLogin) {
-            LoginView().environmentObject(session)
-        }
-    }
-
-    // MARK: - 账户
-
-    @ViewBuilder
-    private var accountSection: some View {
-        Section {
-            if session.loggedIn, let user = session.user {
-                HStack(spacing: 14) {
-                    RemoteImage(url: Formatters.https(user.face), variant: .avatar)
-                        .frame(width: 44, height: 44)
-                        .clipShape(Circle())
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(user.name)
-                            .font(.body.weight(.semibold))
-                            .lineLimit(1)
-                        Text("Lv.\(user.level) · 关注 \(Formatters.count(user.following)) · 粉丝 \(Formatters.count(user.follower))")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                .padding(.vertical, 4)
-
-                Button(role: .destructive) {
-                    session.logout()
-                } label: {
-                    Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
-                }
-            } else {
-                Button {
-                    showLogin = true
-                } label: {
-                    Label("扫码登录", systemImage: "qrcode")
-                }
-                Text("登录后可同步收藏夹、观看历史与稍后再看。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-        } header: {
-            Text("账户")
         }
     }
 
@@ -182,15 +132,10 @@ struct IOSSettingsView: View {
         } footer: {
             Text("片段由网友标注，通过第三方公开服务（SponsorBlock 兼容接口）获取。请求只上传视频 ID 的哈希前缀，服务端无法得知你在看哪个视频。该服务由社区个人维护，不可用时播放不受影响；命中时画面会弹出可撤销的跳过提示。")
         }
-        .biliOnChange(of: sponsorEnabled) { _, _ in notifySponsorSettingsChanged() }
-        .biliOnChange(of: sponsorMode) { _, _ in notifySponsorSettingsChanged() }
-        .biliOnChange(of: sponsorMutesSegments) { _, _ in notifySponsorSettingsChanged() }
-        .biliOnChange(of: sponsorCategories) { _, _ in notifySponsorSettingsChanged() }
-    }
-
-    /// 通知正在播放的页面按新设置重新筛片段。
-    private func notifySponsorSettingsChanged() {
-        NotificationCenter.default.post(name: .sponsorPreferencesDidChange, object: nil)
+        .biliOnChange(of: sponsorEnabled) { _, _ in SettingsShared.notifySponsorSettingsChanged() }
+        .biliOnChange(of: sponsorMode) { _, _ in SettingsShared.notifySponsorSettingsChanged() }
+        .biliOnChange(of: sponsorMutesSegments) { _, _ in SettingsShared.notifySponsorSettingsChanged() }
+        .biliOnChange(of: sponsorCategories) { _, _ in SettingsShared.notifySponsorSettingsChanged() }
     }
 
     // MARK: - 存储
@@ -217,58 +162,6 @@ struct IOSSettingsView: View {
         } header: {
             Text("存储")
         }
-    }
-
-    // MARK: - 关于
-
-    private var aboutSection: some View {
-        Section {
-            HStack {
-                Text("版本")
-                Spacer()
-                Text("\(BuildInfo.version)（\(BuildInfo.build)）")
-                    .foregroundStyle(.secondary)
-            }
-            Button {
-                if let url = URL(string: "https://github.com/Mora-han/BilibiliClient") {
-                    AppPlatform.openExternally(url)
-                }
-            } label: {
-                HStack {
-                    Label("GitHub 项目主页", systemImage: "link")
-                    Spacer()
-                    Image(systemName: "arrow.up.right")
-                        .foregroundStyle(.tertiary)
-                }
-            }
-        } header: {
-            Text("关于")
-        } footer: {
-            Text("原生 SwiftUI 客户端 · 数据接口来自社区整理的 bilibili-API-collect，仅用于个人学习研究。")
-        }
-    }
-}
-
-/// 设置页的 sheet 外壳：系统导航栏 + 「完成」。
-///
-/// iPhone / iPad 都是整页 sheet（设置里有列表与开关，popover 太挤）；
-/// 导航容器与账户卡共用 `BiliSheetNavigation`，iOS 15 上也一致。
-struct IOSSettingsSheet: View {
-    @EnvironmentObject private var session: SessionStore
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        BiliSheetNavigation {
-            IOSSettingsView()
-                .navigationTitle("设置")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .biliTrailing) {
-                        Button("完成") { dismiss() }
-                    }
-                }
-        }
-        .environmentObject(session)
     }
 }
 #endif
