@@ -17,14 +17,34 @@ struct PlayerPlaceholderView: View {
 
     let content: Content
 
+    /// 底色档位：纯黑底用系统次级色；铺了封面（`PlayerPosterView`）就换成白色 ——
+    /// 浅色封面上那层次级灰几乎看不见。
+    var tone: Tone = .page
+
+    enum Tone {
+        case page
+        case overMedia
+    }
+
+    private var primaryColor: Color {
+        tone == .overMedia ? .white : .primary
+    }
+
+    private var secondaryColor: Color {
+        tone == .overMedia ? Color.white.opacity(0.82) : .secondary
+    }
+
     var body: some View {
         switch content {
         case .loading(let title):
             VStack(spacing: 10) {
                 ProgressView()
+                    .tint(tone == .overMedia ? .white : nil)
                 Text(title)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryColor)
+                    // 封面是照片，压暗之后仍可能是一块浅色底：给白字补一点投影保证可读
+                    .shadow(color: .black.opacity(tone == .overMedia ? 0.45 : 0), radius: 4)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -32,12 +52,12 @@ struct PlayerPlaceholderView: View {
             VStack(spacing: 6) {
                 Image(systemName: icon)
                     .font(.largeTitle)
-                    .foregroundStyle(.secondary)
-                Text(title).font(.headline)
+                    .foregroundStyle(secondaryColor)
+                Text(title).font(.headline).foregroundStyle(primaryColor)
                 if let subtitle {
                     Text(subtitle)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryColor)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -46,12 +66,12 @@ struct PlayerPlaceholderView: View {
             VStack(spacing: 6) {
                 Image(systemName: icon)
                     .font(.largeTitle)
-                    .foregroundStyle(.secondary)
-                Text(title).font(.headline)
+                    .foregroundStyle(secondaryColor)
+                Text(title).font(.headline).foregroundStyle(primaryColor)
                 if let detail {
                     Text(detail)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryColor)
                         .multilineTextAlignment(.center)
                 }
                 Button("重试") {

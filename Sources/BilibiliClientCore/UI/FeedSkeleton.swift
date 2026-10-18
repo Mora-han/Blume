@@ -116,14 +116,25 @@ struct MediaDetailSkeleton: View {
     /// 这时传 `false`，免得出现两块占位、也免得 hero 转场落点对不上。
     var showsVideoBox: Bool = true
 
+    /// 画面占位里要铺的封面（视频详情传当前视频封面）。
+    ///
+    /// 传了就换成「封面 + 转圈」的 `PlayerPosterView` —— 点开视频的头几百毫秒里，
+    /// 画面盒已经是用户刚才点的那张封面，而不是一块灰/黑；传 nil（直播等）保持灰块。
+    var coverURL: String?
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             if showsVideoBox {
                 Color.clear
                     .aspectRatio(16 / 9, contentMode: .fit)
                     .overlay {
-                        RoundedRectangle(cornerRadius: 12, style: .circular)
-                            .fill(.quaternary.opacity(0.55))
+                        if let coverURL, !coverURL.isEmpty {
+                            PlayerPosterView(pic: coverURL)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .circular))
+                        } else {
+                            RoundedRectangle(cornerRadius: 12, style: .circular)
+                                .fill(.quaternary.opacity(0.55))
+                        }
                     }
             }
 

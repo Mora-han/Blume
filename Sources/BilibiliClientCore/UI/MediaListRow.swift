@@ -55,5 +55,7 @@ struct MediaListRow: View {
         .padding(10)
         .contentCard(cornerRadius: 14)
         .hoverScale(scale: 1.01, cornerRadius: 14)
+        // 同 `VideoCardView`：登记封面，详情页首帧就能铺上（见 `VideoCoverCache`）
+        .onAppear { VideoCoverCache.shared.store(bvid: bvid ?? "", pic: coverURL) }
     }
 }

@@ -91,6 +91,9 @@ struct VideoDetailView: View {
     @State private var navBaseCount = 0
     /// `tabVisibility.$isVisible` 的基线：订阅瞬间会回放当前值，第一次只立基线。
     @State private var visibilityBaseline: Bool?
+    /// 本页是否已经出过画。出过之后，切清晰度 / 换分P 触发的短暂 loading 不再铺封面
+    /// （否则画面会在视频与封面之间来回闪）。
+    @State private var hasShownFirstFrame = false
 
     var body: some View {
         Group {
@@ -197,7 +200,11 @@ struct VideoDetailView: View {
             }
         }
         .biliOnChange(of: player.state) { _, state in
-            if state == .ready { bindSystemPlayer() }
+            if state == .ready {
+                // 一旦出过画，后续的 loading（切清晰度 / 换分P）就不再铺封面
+                hasShownFirstFrame = true
+                bindSystemPlayer()
+            }
         }
         .sheet(isPresented: $showLogin) { LoginView() }
         .sheet(isPresented: $showFavoritePicker) {
@@ -218,26 +225,25 @@ struct VideoDetailView: View {
 
     /// 加载态。
     ///
-    /// iOS 上与真实版式**逐项对齐**：先是通栏的画面盒（黑色底板 + 与真实播放同一句
-    /// 「正在加载播放地址…」），再是缩进 24pt 的信息骨架。两个理由：
+    /// iOS 上与真实版式**逐项对齐**：先是通栏的画面盒（铺当前视频封面 + 「正在加载播放
+    /// 地址…」），再是缩进 24pt 的信息骨架。三个理由：
     ///
+    /// - 用户刚点的就是这张封面：封面先铺上，画面出来时原地切换，整段过程是连着的；
     /// - hero 转场的落点就是这个画面盒（见 `HeroZoomTransition.playerBoxRect`），落地即
-    ///   接上真实播放盒；否则封面会长到一块内缩 24pt 的骨架封面上，落地后再跳一下；
+    ///   接上同一张封面；否则封面会长到一块内缩 24pt 的骨架块上，落地后再跳一下；
     /// - 详情加载完从骨架切到正文时画面尺寸也不变，不再有「骨架小一圈 → 播放盒通栏」
     ///   的跳动。
     ///
-    /// macOS 保持原样（既不涉及 hero，也没有通栏画面）。
+    /// macOS 保持原版式（骨架内嵌 16:9 画面位，宽窗口下还要切两栏，通栏会破坏排版），
+    /// 但画面位里同样铺封面 —— 两边「先看到封面再看到画面」的观感一致。
     @ViewBuilder
     private var loadingBody: some View {
         #if os(iOS)
         VStack(spacing: 0) {
-            ZStack {
-                Color.black
-                PlayerPlaceholderView(content: .loading("正在加载播放地址…"))
-            }
-            .modifier(PlayerAspectBox())
-            .heroPlayerArea()
-            .clipped()
+            PlayerPosterView(pic: coverPic)
+                .modifier(PlayerAspectBox())
+                .heroPlayerArea()
+                .clipped()
 
             ScrollView {
                 MediaDetailSkeleton(showsVideoBox: false)
@@ -247,11 +253,18 @@ struct VideoDetailView: View {
         }
         #else
         ScrollView {
-            MediaDetailSkeleton()
+            MediaDetailSkeleton(coverURL: coverPic)
                 .contentWidth()
                 .padding(24)
         }
         #endif
+    }
+
+    /// 画面盒用的封面：详情回来优先用详情里的，之前用卡片登记的那份
+    /// （详情只带 bvid 进来，封面要等接口 —— 见 `VideoCoverCache`）。
+    private var coverPic: String? {
+        if let pic = detail?.view.pic, !pic.isEmpty { return pic }
+        return VideoCoverCache.shared.cover(for: bvid)
     }
 
     private func load() async {
@@ -731,10 +744,9 @@ struct VideoDetailView: View {
     private var playerStage: some View {
         switch player.state {
         case .idle, .loading:
-            ZStack {
-                Color.black
-                PlayerPlaceholderView(content: .loading("正在加载播放地址…"))
-            }
+            // 还没出过画 → 铺封面（点开视频的这段等待里，盒子里就是用户刚点的那张图）；
+            // 出过画之后（切清晰度、换分P 的短暂 loading）保持黑底，避免画面与封面互闪。
+            PlayerPosterView(pic: hasShownFirstFrame ? nil : coverPic)
         case .failed:
             ZStack {
                 Color.black

@@ -43,6 +43,8 @@ struct VideoCardView: View {
         .padding(10)
         .contentCard()
         .hoverScale(cornerRadius: 18)
+        // 顺手登记封面：详情页在详情接口回来之前就能铺上这张图（见 `VideoCoverCache`）
+        .onAppear { VideoCoverCache.shared.store(bvid: bvid, pic: pic) }
     }
 
     private var thumbnail: some View {
