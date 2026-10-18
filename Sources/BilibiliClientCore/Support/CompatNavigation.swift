@@ -277,6 +277,11 @@ struct BiliNavigationStack<Root: View>: View {
         #if os(iOS)
         if #available(iOS 16.0, *), BiliCompat.hasModern(.navigationStack) {
             NavigationStack(path: $path) {
+                // 这里**不**挂 hero 转场代理：SwiftUI 自己的 `NavigationStack` 不走
+                // `UINavigationControllerDelegate` 的转场回调（实测 push/pop 全程不询问
+                // animator），挂了也只能原样透传，白担一层代理的风险。
+                // iOS 16/17 保留系统 push；iOS 15 的 `NavigationView` 才走自建 hero
+                // （见下面那个分支）；iOS 18+ 有系统 zoom。
                 root.biliNavDestinationsTable(vis: vis, heroNS: heroNS)
             }
             .environment(\.biliRouteSink, sink)
@@ -284,6 +289,9 @@ struct BiliNavigationStack<Root: View>: View {
         } else {
             NavigationView {
                 root
+                    // 卡片 → 详情页的 hero 转场（iOS 15 没有系统 zoom，见 `HeroZoomTransition`）。
+                    // 挂在根页：零尺寸、不可见，只负责给本栈的 UINavigationController 装代理。
+                    .biliHeroTransitionHost()
                     // **强制 inline 标题模式**。
                     //
                     // iOS 15 的 `NavigationView` 默认走 `.automatic`，在没有标题时

@@ -92,6 +92,10 @@ struct VideoCardView: View {
                     .padding(6)
             }
         }
+        // hero 转场的源：iOS 15 上点卡片时，封面从这个矩形长成详情页的画面盒
+        // （见 `HeroZoomTransition`）。有系统 zoom 的 iOS 18+ 上是空操作。
+        // 圆角取封面盒自己的 12pt，快照用它起手、也缩回它，边缘才对得上。
+        .heroCoverAnchor(bvid, cornerRadius: 12)
     }
 
     private func rankColor(_ rank: Int) -> Color {

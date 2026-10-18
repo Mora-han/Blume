@@ -19,7 +19,7 @@ import UIKit
 /// | 液态玻璃 `glassEffect` | `.glassEffect(.regular)` | `.ultraThinMaterial` + 细描边 |
 /// | 顶栏共享背景 | `sharedBackgroundVisibility(.hidden)` | 无操作（旧档顶栏没有共享胶囊） |
 /// | 图标按钮玻璃底 | `glassEffect(.interactive)` | 浅色圆形/胶囊底 |
-/// | 卡片 zoom 转场 | `matchedTransitionSource` + `.zoom` | 系统默认 push |
+/// | 卡片 zoom 转场 | `matchedTransitionSource` + `.zoom` | 自建 hero：封面快照长大成画面盒（`UIViewControllerAnimatedTransitioning`） |
 /// | 弹性动画 `.snappy` | `.snappy(duration:)` | `spring` 近似曲线 |
 /// | `onChange(of:) { old, new }` | 双参数原生重载 | 自记旧值后同签名回调 |
 /// | `ContentUnavailableView` | 原生 | 同版式自绘（图标 + 标题 + 说明 + 动作） |

@@ -541,10 +541,15 @@ private struct LegacyFlowRows: View {
 /// 剩余空间**，在 VStack 里会被后续内容挤压（实测只剩一百多点），算出来的高度
 /// 会把画面压成一条扁带。所以上限必须取**真实屏幕高度**。
 struct PlayerAspectBox: ViewModifier {
-    /// 画面比例（B 站视频与直播都是 16:9）
-    var aspect: CGFloat = 16.0 / 9.0
+    /// B 站视频与直播都是 16:9
+    static let defaultAspect: CGFloat = 16.0 / 9.0
+    /// 竖屏时画面最多占屏幕高度的默认比例；剩下的留给下方信息区
+    static let defaultMaxScreenHeightRatio: CGFloat = 0.62
+
+    /// 画面比例
+    var aspect: CGFloat = PlayerAspectBox.defaultAspect
     /// 竖屏时画面最多占屏幕高度的比例；剩下的留给下方信息区
-    var maxScreenHeightRatio: CGFloat = 0.62
+    var maxScreenHeightRatio: CGFloat = PlayerAspectBox.defaultMaxScreenHeightRatio
 
     func body(content: Content) -> some View {
         content.frame(maxWidth: .infinity)
@@ -561,14 +566,24 @@ struct PlayerAspectBox: ViewModifier {
         // 用 key window 的 bounds 而不是 UIScreen.main：多窗口/分屏下更准，
         // 且 iOS 15 上取不到时还能退到 UIScreen。
         let screen = Self.keyWindowSize ?? UIScreen.main.bounds.size
-        guard screen.width > 0, screen.height > 0 else { return 220 }
-        let ideal = screen.width / max(aspect, 0.1)
-        let cap = screen.height * maxScreenHeightRatio
-        return max(min(ideal, cap), 1)
+        return Self.height(windowSize: screen,
+                           aspect: aspect,
+                           maxScreenHeightRatio: maxScreenHeightRatio)
         #else
         // macOS：由父级宽度决定，这里给 16:9 的占位，外层 `contentWidth()` 会约束宽度
         return 0
         #endif
+    }
+
+    /// 画面盒高度（单一来源）。
+    ///
+    /// 除了这里，hero 转场也要知道「播放盒落在哪」（`HeroZoomTransition.playerBoxRect`）。
+    /// 两边共用同一个函数，改动比例或封顶时不会只改一处、让转场落点错位。
+    static func height(windowSize: CGSize,
+                       aspect: CGFloat = PlayerAspectBox.defaultAspect,
+                       maxScreenHeightRatio: CGFloat = PlayerAspectBox.defaultMaxScreenHeightRatio) -> CGFloat {
+        guard windowSize.width > 0, windowSize.height > 0 else { return 220 }
+        return max(min(windowSize.width / max(aspect, 0.1), windowSize.height * maxScreenHeightRatio), 1)
     }
 
     #if os(iOS)

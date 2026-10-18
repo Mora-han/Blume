@@ -186,7 +186,8 @@ struct HistoryView: View {
             line2: item.authorName ?? "未知UP主",
             line3: "\(item.badge ?? (done ? "已看完" : "看到 \(Formatters.duration(item.progress ?? 0))")) · \(Formatters.timeAgo(item.viewAt ?? 0))",
             durationText: Formatters.duration(item.duration ?? 0),
-            progress: progress
+            progress: progress,
+            bvid: item.history?.bvid
         )
     }
 

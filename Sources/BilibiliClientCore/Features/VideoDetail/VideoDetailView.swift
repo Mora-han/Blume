@@ -95,11 +95,7 @@ struct VideoDetailView: View {
     var body: some View {
         Group {
             if isLoading {
-                ScrollView {
-                    MediaDetailSkeleton()
-                        .contentWidth()
-                        .padding(24)
-                }
+                loadingBody
             } else if let errorMessage {
                 ScrollView {
                     // 统一走共享的加载失败占位（图标/文案/重试按钮与其余页面一致）
@@ -113,6 +109,9 @@ struct VideoDetailView: View {
                 content(view)
             }
         }
+        // hero 转场的端点：pop 时据此知道「缩回哪张卡片」（iOS 15，见 `HeroZoomTransition`）。
+        // iOS 18+ 有系统 zoom，此调用为空操作。
+        .heroPageMarker(bvid)
         #if os(macOS)
         // 顶部大标题在 iOS 上删掉：标题只保留视频下方那一行（`videoInfoSection` 里的
         // Text），同一行标题重复出现两遍只是白占一整行高度。iOS 这里**完全不设**
@@ -215,6 +214,44 @@ struct VideoDetailView: View {
         } message: {
             Text(actionError ?? "")
         }
+    }
+
+    /// 加载态。
+    ///
+    /// iOS 上与真实版式**逐项对齐**：先是通栏的画面盒（黑色底板 + 与真实播放同一句
+    /// 「正在加载播放地址…」），再是缩进 24pt 的信息骨架。两个理由：
+    ///
+    /// - hero 转场的落点就是这个画面盒（见 `HeroZoomTransition.playerBoxRect`），落地即
+    ///   接上真实播放盒；否则封面会长到一块内缩 24pt 的骨架封面上，落地后再跳一下；
+    /// - 详情加载完从骨架切到正文时画面尺寸也不变，不再有「骨架小一圈 → 播放盒通栏」
+    ///   的跳动。
+    ///
+    /// macOS 保持原样（既不涉及 hero，也没有通栏画面）。
+    @ViewBuilder
+    private var loadingBody: some View {
+        #if os(iOS)
+        VStack(spacing: 0) {
+            ZStack {
+                Color.black
+                PlayerPlaceholderView(content: .loading("正在加载播放地址…"))
+            }
+            .modifier(PlayerAspectBox())
+            .heroPlayerArea()
+            .clipped()
+
+            ScrollView {
+                MediaDetailSkeleton(showsVideoBox: false)
+                    .contentWidth()
+                    .padding(24)
+            }
+        }
+        #else
+        ScrollView {
+            MediaDetailSkeleton()
+                .contentWidth()
+                .padding(24)
+        }
+        #endif
     }
 
     private func load() async {
@@ -677,6 +714,8 @@ struct VideoDetailView: View {
             .modifier(PlayerAspectBox())
             .clipped()
             .overlay { playerBorder }
+            // pop 时 hero 快照的源：挂在画面上，拿到的是真实几何（横屏 / iPad 都对）
+            .heroPlayerArea()
         #if os(macOS)
         // 只有 macOS 需要知道画面的屏幕位置（分离窗口要精确覆盖到画面上）
         .background(

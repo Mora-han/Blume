@@ -158,7 +158,8 @@ struct FavoritesView: View {
                                         title: media.title ?? "",
                                         line2: media.upper?.name ?? "未知UP主",
                                         line3: "收藏于 \(Formatters.timeAgo(media.favTime ?? 0)) · 播放 \(Formatters.count(media.cntInfo?.play ?? 0))",
-                                        durationText: Formatters.duration(media.duration ?? 0)
+                                        durationText: Formatters.duration(media.duration ?? 0),
+                                        bvid: media.bvid
                                     )
                                 }
                                 .buttonStyle(.plain)

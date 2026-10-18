@@ -7,8 +7,11 @@ import SwiftUI
 /// 用 iOS 18 的 `matchedTransitionSource`（源端：卡片）+ `navigationTransition(.zoom)`
 /// （目的端：详情页）即可让进入与退出共用同一个缩放动画 —— 返回按钮与侧滑都自动反播。
 ///
-/// **iOS 15~17 自动降级**：这套 API 不存在时两处都退化为空操作，走系统默认的横向
-/// push/返回动画。功能不受影响（照样进得去、回得来），只是少了那一段缩放。
+/// **旧系统降级**：这套 API 不存在时两处都退化为空操作。
+/// - iOS 15 由 `HeroZoomTransition` 接上**同款效果**（自建 UIKit 转场：封面快照长大成
+///   画面盒、退出时缩回卡片），所以「旧系统没有 zoom」这条缺口已经补上；
+/// - iOS 16/17 的 `NavigationStack` 拦不到转场（它不询问 delegate 的 animator），
+///   仍是系统默认 push/返回动画。功能不受影响（照样进得去、回得来）。
 ///
 /// 关键约束：
 /// - **命名空间按导航栈一份**（`RootView.TabNavStack` 注入）：keep-alive 下多个标签栈同时
@@ -45,7 +48,8 @@ extension View {
         if #available(iOS 18.0, *) {
             navigationTransition(.zoom(sourceID: VideoHeroID(bvid: bvid), in: ns))
         } else {
-            // iOS 15~17：没有 zoom 转场，保留系统默认 push（功能不变）
+            // iOS 15~17：没有 zoom 转场。iOS 15 由 `HeroZoomTransition` 自建同款 zoom，
+            // iOS 16/17 的 `NavigationStack` 拦不到转场，保留系统默认 push（功能不变）
             self
         }
     }
