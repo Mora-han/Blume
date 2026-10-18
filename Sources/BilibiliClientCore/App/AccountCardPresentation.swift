@@ -56,18 +56,22 @@ private struct AccountCardHost: ViewModifier {
     /// 用设备类型而不是 `horizontalSizeClass`：后者在首次布局前会短暂给出 `.compact`，
     /// 两档若各自据此判断，切换瞬间可能同时认为自己是当前形态。
     /// 设备类型在 App 生命周期内不变，是这里唯一稳定的判据。
-    private var usesCard: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var usesFormSheet: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
     func body(content: Content) -> some View {
         content
-            // iPad：居中的可拖动卡片（跟手位移、松手弹簧回位，见 `biliCard`）。
-            // 高度取 760pt：能放下设置页的大部分设置项，不必一进来就滚动；
-            // 再高就会在 11 吋 iPad 竖屏上顶到状态栏，失去「一张卡」的比例。
-            .biliCard(isPresented: cardBinding,
-                      preferredSize: CGSize(width: 560, height: 760),
-                      card: { cardContent })
-            // iPhone：系统上滑 sheet。
-            .sheet(isPresented: phoneBinding) { cardContent }
+            // iPad：系统**原生 formSheet**（居中、从屏幕底端滑上来、自带拖拽关闭与回弹）。
+            // 尺寸由 preferredContentSize 给；转场与手势全部由系统提供，无自绘。
+            .biliNativeSheet(isPresented: formSheetBinding,
+                             preferredSize: CGSize(width: 560, height: 760),
+                             card: { cardContent })
+            // iPhone：也是系统原生 sheet（紧凑宽度下呈现为从底部滑入的大卡）。
+            .sheet(isPresented: phoneBinding) {
+                cardContent
+                    .biliPresentationSizingFitted()
+                    .biliPresentationCorner(30)
+                    .biliPresentationBackground(Color(uiColor: .systemGroupedBackground))
+            }
             .task {
                 // `-account` / `-accountSettings`：等首帧布局完成再弹卡。
                 // 真实点按发生在布局之后，而首帧就置位时呈现会错过时机（实测弹不出来）。
@@ -98,15 +102,15 @@ private struct AccountCardHost: ViewModifier {
             .environmentObject(session)
     }
 
-    /// iPad 分支的开关。
-    private var cardBinding: Binding<Bool> {
-        Binding(get: { presentation.isPresented && usesCard },
+    /// iPad（formSheet 分支）的开关。
+    private var formSheetBinding: Binding<Bool> {
+        Binding(get: { presentation.isPresented && usesFormSheet },
                 set: { if !$0 { presentation.isPresented = false } })
     }
 
-    /// iPhone 分支的开关。
+    /// iPhone（紧凑宽度 sheet 分支）的开关。
     private var phoneBinding: Binding<Bool> {
-        Binding(get: { presentation.isPresented && !usesCard },
+        Binding(get: { presentation.isPresented && !usesFormSheet },
                 set: { if !$0 { presentation.isPresented = false } })
     }
 }
