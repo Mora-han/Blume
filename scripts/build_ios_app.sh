@@ -183,11 +183,32 @@ ICON_BUILD_DIR="$(mktemp -d)"
 test -f "$ICON_BUILD_DIR/Assets.car"
 cp "$ICON_BUILD_DIR/Assets.car" "$APP_DIR/Assets.car"
 # 只把**主图标**那几张散落 PNG 拷到 .app 根目录：partial.plist 的 CFBundlePrimaryIcon
-# 是按文件名引用的，缺了它们图标不显示。备用图标只在 Assets.car 里按名字取，不需要散拷。
-# 启动屏资源同样留在 Assets.car 里按名字取。
+# 是按文件名引用的，缺了它们图标不显示。启动屏资源留在 Assets.car 里按名字取。
 for png in "$ICON_BUILD_DIR"/"$ICON_NAME"*.png; do
   [ -f "$png" ] && cp "$png" "$APP_DIR/"
 done
+
+# ---- 备用图标的散图（iOS 15/16 换图标必需）----
+# 坑位记录：`--alternate-app-icon` 只把备用图标写进 Assets.car，**不**产出它的散图、
+# 也**不**在 partial.plist 里给 CFBundleAlternateIcons 写 CFBundleIconFiles。
+# 于是 iOS 15 上 `setAlternateIconName` 找不到文件，报
+# 「未能完成操作（OSStatus 错误 -54）」（permErr：系统按旧管线逐个找散图，找不到就失败）。
+# 所以这里把备用图标当 `--app-icon` 单独编一趟，拿它的散图放进包根，
+# 再由下面的 python 步骤给 CFBundleAlternateIcons 补上 CFBundleIconFiles。
+ALTERNATE_ICON_DIR="$(mktemp -d)"
+"$ACTOOL" --compile "$ALTERNATE_ICON_DIR" \
+  --platform "$SDK_NAME" \
+  --minimum-deployment-target 15.0 \
+  --app-icon "$ALTERNATE_ICON_NAME" \
+  --output-partial-info-plist "$ALTERNATE_ICON_DIR/partial.plist" \
+  "$ALTERNATE_ICON_SOURCE" >/dev/null
+for png in "$ALTERNATE_ICON_DIR"/"$ALTERNATE_ICON_NAME"*.png; do
+  [ -f "$png" ] && cp "$png" "$APP_DIR/"
+done
+# 备用图标的 CFBundleIconFiles 直接取 actool 自己写的那份（它就是「这套图标当主图标时
+# 系统该找哪些文件」的权威答案），不要从文件名反推：~ipad 变体在数组里**不带** `~ipad` 后缀，
+# 而且 iPhone 与 iPad 两份键的文件清单并不相同（iPad 多一个 76x76），反推必错。
+ALTERNATE_ICON_PLIST="$ALTERNATE_ICON_DIR/partial.plist"
 
 # actool 产出的 CFBundleIcons / CFBundleIcons~ipad 直接并进 Info.plist
 ICON_PLIST="$ICON_BUILD_DIR/partial.plist"
@@ -231,12 +252,15 @@ cp "$SPLASH_ART" "$APP_DIR/"
 # 否则侧载装的版本和 Xcode 真机调试的版本会被当成两个不同的 App。
 BUNDLE_ID="${BUNDLE_ID:-com.mora.BilibiliClient}"
 
-python3 - "$APP_DIR/Info.plist" "$ICON_PLIST" "$VERSION" "$BUILD" "$BUNDLE_ID" "$APP_NAME" <<'PY'
+python3 - "$APP_DIR/Info.plist" "$ICON_PLIST" "$ALTERNATE_ICON_PLIST" "$VERSION" "$BUILD" "$BUNDLE_ID" "$APP_NAME" "$ALTERNATE_ICON_NAME" <<'PY'
 import plistlib, sys
 
-out_path, icon_plist_path, version, build, bundle_id, app_name = sys.argv[1:7]
+(out_path, icon_plist_path, alt_plist_path, version, build, bundle_id, app_name,
+ alternate_name) = sys.argv[1:9]
 with open(icon_plist_path, "rb") as f:
     icons = plistlib.load(f)
+with open(alt_plist_path, "rb") as f:
+    alt_icons = plistlib.load(f)
 
 plist = {
     "CFBundleDevelopmentRegion": "zh_CN",
@@ -286,6 +310,24 @@ plist = {
     "UIBackgroundModes": ["audio"],
 }
 plist.update(icons)
+
+# ---- 备用图标补 CFBundleIconFiles（iOS 15/16 换图标必需）----
+# actool 用 `--alternate-app-icon` 只会写出 CFBundleIconName（指向 Assets.car），
+# 而 CFBundleIconName 这条路径要 iOS 17 才可靠。iOS 15/16 上系统改图标走旧管线：
+# 按 CFBundleIconFiles 里的文件名去包根找散图，找不到就报
+# 「未能完成操作（OSStatus 错误 -54）」（实测 iOS 15 就是这个错）。
+# 文件清单从「备用图标当主图标编译」的那份 partial.plist 里取（见上面的说明），
+# 分别补进 CFBundleIcons 与 CFBundleIcons~ipad，两代系统都能切。
+if alternate_name:
+    for icons_key in ("CFBundleIcons", "CFBundleIcons~ipad"):
+        alternates = plist.get(icons_key, {}).get("CFBundleAlternateIcons")
+        if not alternates or alternate_name not in alternates:
+            continue
+        # 从同名键的主图标条目里取 CFBundleIconFiles（就是该设备族该找的文件清单）。
+        source = alt_icons.get(icons_key, {}).get("CFBundlePrimaryIcon", {})
+        files = source.get("CFBundleIconFiles")
+        if files:
+            alternates[alternate_name]["CFBundleIconFiles"] = files
 
 with open(out_path, "wb") as f:
     plistlib.dump(plist, f)
