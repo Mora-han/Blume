@@ -217,14 +217,17 @@ public final class SessionStore: ObservableObject {
     private func fetchUserProfile() async {
         guard !cookies.isEmpty else { return }
 
-        // nav：主资料。失败不覆盖既有资料，也不登出。
+        // **先备好设备指纹再问 nav**。
+        // 没有 buvid3 等指纹时，B 站对 /nav 直接回 -101，看起来和「凭证失效」一样。
+        await APIClient.shared.ensureFingerprint()
+
         let nav: NavData?
         do {
             nav = try await APIClient.shared.get("/x/web-interface/nav")
         } catch APIError.biz(let code, _) where code == -101 {
-            // 服务端明确说「未登录」：凭证已失效，这才是真正的掉登录
-            AppLog.app.info("服务端判定未登录，清除本地凭证")
-            clearInvalidCredential()
+            // -101 的含义只有「这次请求没被认成登录」，实测无 cookie、假 cookie、
+            // 缺指纹、被风控都返回它——**不能**据此删凭证。走「延迟确认」。
+            await notePossibleRejection()
             return
         } catch {
             AppLog.app.debug("nav 拉取失败", metadata: ["error": "\(error)"])
@@ -255,11 +258,54 @@ public final class SessionStore: ObservableObject {
                            following: following,
                            follower: follower,
                            coin: nav.money ?? 0)
+        resetRejection()
         setPhase(.authenticated)
     }
 
-    /// 服务端明确拒绝凭证时调用：清本地、置未登录。
+    // MARK: - 凭证有效性的延迟确认
+
+    /// 连续被拒次数与首次被拒时间。
+    ///
+    /// 设计依据（实测）：`/x/web-interface/nav` 在**凭证过期、缺少 buvid 指纹、
+    /// 被风控限流**三种情况下都返回同一个 `-101 账号未登录`。单次 `-101` 无法区分，
+    /// 若直接据此清除凭证，用户会在网络抖动或风控时被踢下线——这正是「登录老是掉」
+    /// 的直接原因。因此改为：
+    /// - 每次 `-101` 记一次，并立刻复验一次（指纹此时已备好）；
+    /// - 只有累计 ≥3 次、且首次到最近一次跨越 ≥60 秒，才认为凭证真的失效；
+    /// - 期间任何一次成功都清零。网络错误不计入。
+    private var rejectionCount = 0
+    private var firstRejectionAt: Date?
+
+    private func notePossibleRejection() async {
+        if firstRejectionAt == nil { firstRejectionAt = Date() }
+        rejectionCount += 1
+
+        // 立刻复验：指纹已就绪，能排除「首次请求缺指纹」这条误判路径
+        if let nav: NavData = try? await APIClient.shared.get("/x/web-interface/nav"),
+           let mid = nav.mid, mid > 0 {
+            resetRejection()
+            return
+        }
+
+        let span = Date().timeIntervalSince(firstRejectionAt ?? Date())
+        AppLog.app.info("nav 拒绝登录", metadata: [
+            "count": "\(rejectionCount)",
+            "spanSec": "\(Int(span))",
+        ])
+
+        guard rejectionCount >= 3, span >= 60 else { return }
+        AppLog.app.info("凭证多次且持续被拒，判定失效")
+        clearInvalidCredential()
+    }
+
+    private func resetRejection() {
+        rejectionCount = 0
+        firstRejectionAt = nil
+    }
+
+    /// 服务端持续拒绝凭证时调用：清本地、置未登录。
     private func clearInvalidCredential() {
+        resetRejection()
         lastKnownSignedIn = false
         CredentialStore.delete()
         cookies = BiliCookies()
