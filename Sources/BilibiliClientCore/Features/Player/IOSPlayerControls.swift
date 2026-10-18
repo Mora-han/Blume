@@ -442,6 +442,7 @@ struct IOSPlayerControlOverlay: View {
     static let fastForwardHintTopInset: CGFloat = 44
 
     var body: some View {
+        GeometryReader { proxy in
         ZStack {
             // 左上角在线人数：常驻读数，不随栏收起
             topBadge
@@ -483,9 +484,16 @@ struct IOSPlayerControlOverlay: View {
             }
         }
         .environment(\.colorScheme, .dark)
+        // 坐标系挂在 GeometryReader 上，栏顶边按它上报
         .coordinateSpace(name: Self.coordinateSpace)
         .onAppear { installCardHooks() }
         .biliOnChange(of: model.presentedPanel) { _, _ in }
+        }
+        // GeometryReader 必须显式铺满，否则它会按子视图理想尺寸收缩
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // 测的是不含安全区的完整可用区域；栏要贴的是**屏幕**底边，
+        // 所以把安全区忽略掉，避免横屏/全屏时被 Home Indicator 顶上去。
+        .ignoresSafeArea()
     }
 
     /// 把「弹卡/收卡」的真实实现接到模型上。
