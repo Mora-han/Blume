@@ -23,6 +23,8 @@ struct BilibiliClientApp: App {
         if LaunchArgs.actionProbe {
             Task { await UserActionProbe.run(bvid: LaunchArgs.actionProbeBvid) }
         }
+        // 同一套登录引擎：macOS 也要显式 bootstrap 才会读持久化凭证
+        SessionStore.shared.bootstrap()
     }
 
     var body: some Scene {

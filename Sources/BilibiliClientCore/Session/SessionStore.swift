@@ -1,147 +1,242 @@
 import Foundation
 
+/// **移动端登录引擎（重写版）**。
+///
+/// ## 设计目标
+///
+/// 前几版的问题都出在「状态分散」：`loggedIn`、`user`、`APIClient.cookies`、
+/// `cookies` 四个地方各自演进，任何一处没跟上就表现为「掉登录」或「动态能看但我的
+/// 页面未登录」。这一版把**唯一真相**收敛到 `phase` + `cookies`，所有对外状态都由它
+/// 派生，任何凭证变更都必须经过 `commit(_:)` 这一个入口。
+///
+/// ## 状态机
+///
+/// ```
+///            restore 成功                       nav 成功
+///  restoring ─────────→ authenticated ──────────────→ authenticated(有资料)
+///      │                     │
+///      │ 明确为空             │ 服务端返回 -101
+///      ↓                     ↓
+///  signedOut ←───────────────┘
+/// ```
+///
+/// - `restoring`：正在读持久化。此时**不能**显示「未登录」——否则用户会看到一闪
+///   而过的未登录态，误以为掉线；
+/// - `unavailable`：读取失败（≠ 没有）。沿用上一次已知状态，稍后重试；
+/// - 任何一次「读不到」都不产生 `signedOut`。
+///
+/// ## 持久化
+///
+/// 交给 `CredentialStore`（沙盒文件为主 + 钥匙串副本）。这里只负责「何时读、何时写」，
+/// 不再各自拼 header。
 @MainActor
 public final class SessionStore: ObservableObject {
-    /// 全局共享实例：主界面与菜单栏卡片共用同一登录状态。
+
+    // MARK: - 全局单例
+
     public static let shared = SessionStore()
 
-    @Published var loggedIn = false
-    @Published var user: UserProfile?
+    // MARK: - 对外状态
 
-    private(set) var cookies = BiliCookies()
-
-    struct UserProfile {
-        let mid: Int
-        let name: String
-        let face: String
-        let level: Int
-        let following: Int
-        let follower: Int
-        let coin: Double
+    /// 登录阶段。UI 应按它渲染，而不是只看布尔值——
+    /// 「恢复中」和「未登录」是两件事。
+    public enum Phase: Equatable {
+        /// 正在从持久化读取（冷启动头几毫秒）
+        case restoring
+        /// 已登录
+        case authenticated
+        /// 明确未登录（没登录过 / 主动登出 / 凭证被服务端拒绝）
+        case signedOut
+        /// 读不到但也不能确定未登录：沿用上次已知状态，等待重试
+        case unavailable
     }
 
-    init() {
-        restoreCredential()
-    }
+    /// 当前阶段。
+    @Published public private(set) var phase: Phase = .restoring
 
-    /// 本次启动时钥匙串没读到，需要稍后补一次恢复。
-    @Published public private(set) var needsRestoreRetry = false
+    /// 用户资料。登录后异步补齐；补齐前可能是 nil（此时用 `selfMid` 兜底）。
+    @Published public private(set) var user: UserProfile?
 
-    /// 自己的 UID：优先取用户资料，资料还没拉到时退回 cookie 里的 `DedeUserID`。
-    ///
-    /// 动态页的 UP 筛选栏、关注列表这类功能只需要一个 mid，不该被「资料接口有没有
-    /// 成功」卡住——nav 被风控拦掉时 `user` 为 nil，但 cookie 里的 UID 一直是可靠的。
+    /// 登录态。保留布尔值以兼容既有大量调用点（`session.loggedIn`）。
+    /// 语义 = `phase == .authenticated`。
+    public var loggedIn: Bool { phase == .authenticated }
+
+    /// 当前凭证（只读）。所有请求头都由它派生。
+    public private(set) var cookies = BiliCookies()
+
+    /// 自己的 UID：资料没拉到就退回 cookie 里的 `DedeUserID`。
+    /// 动态页 UP 栏、关注列表只需要 mid，不该被「资料接口是否成功」卡住。
     public var selfMid: Int? {
         if let mid = user?.mid { return mid }
         guard let raw = cookies.dedeUserID, let value = Int(raw), value > 0 else { return nil }
         return value
     }
 
-    /// 把结构化的登录信息同时写进会话与网络层（不发请求、不落库）。
-    private func applyInMemory(_ saved: BiliCookies) {
-        cookies = saved
-        loggedIn = !saved.isEmpty
-        APIClient.shared.cookieHeader = saved.headerValue
-        APIClient.shared.cookies = saved
+    /// 是否需要稍后重试恢复（`phase == .unavailable` 时为 true）。
+    public var needsRestoreRetry: Bool { phase == .unavailable }
+
+    public struct UserProfile {
+        public let mid: Int
+        public let name: String
+        public let face: String
+        public let level: Int
+        public let following: Int
+        public let follower: Int
+        public let coin: Double
     }
 
-    /// 稍后重试恢复登录态（App 进入前台、首屏渲染后调用；幂等）。
-    ///
-    /// 只在「本次启动时确实没读到」时才重试，避免已登录状态下多余地读一次磁盘。
-    public func retryRestoreIfNeeded() {
-        guard needsRestoreRetry, !loggedIn else { return }
-        restoreCredential()
-    }
+    // MARK: - 内部
 
-    /// 从持久化存储恢复登录态。
-    ///
-    /// 三个分支必须分清——这是「掉登录」问题的核心：
-    /// - `.found`：登录过，恢复；
-    /// - `.missing`：确实没有（没登录过 / 主动登出），保持未登录；
-    /// - `.unavailable`：这次没读到（磁盘忙、沙盒迁移中…）。**绝不能当成登出**，
-    ///   标记待重试，等下次进入前台再补。
-    private func restoreCredential() {
-        switch CredentialStore.load() {
-        case .found(let saved) where !saved.isEmpty:
-            needsRestoreRetry = false
-            applyInMemory(saved)
-            AppLog.app.info("已恢复登录态", metadata: ["mid": "\(saved.dedeUserID ?? "-")"])
-            Task {
-                // 凭证临期/已过期就先续期，再拉资料。不续期的话 SESSDATA 一到期，
-                // 无论怎么持久化都会表现为「掉登录」。
-                await renewCredentialIfNeeded()
-                await refreshUser()
-            }
-        case .found, .missing:
-            needsRestoreRetry = false
-        case .unavailable:
-            needsRestoreRetry = true
-            AppLog.app.info("凭证暂不可读，稍后重试", metadata: ["state": "\(CredentialStore.debugSummary)"])
+    /// 恢复流程串行化：多处同时触发只跑一次。
+    private var bootstrapTask: Task<Void, Never>?
+    /// 资料请求串行化。
+    private var userTask: Task<Void, Never>?
+    /// 「曾登录过」：读取失败时用它决定是否沿用来登录态。
+    private var lastKnownSignedIn = false
+
+    private init() {}
+
+    // MARK: - 生命周期入口
+
+    /// 冷启动调用一次（App 入口）。幂等。
+    public func bootstrap() {
+        guard bootstrapTask == nil else { return }
+        bootstrapTask = Task { [weak self] in
+            await self?.performBootstrap()
+            self?.bootstrapTask = nil
         }
     }
 
-    /// 凭证临期或已过期时自动续期（幂等，失败静默保留旧凭证）。
-    ///
-    /// 触发点：启动恢复、进入前台、以及每次 `refreshUser` 前。续期成功后同时落盘，
-    /// 这样下次启动拿到的是新的一整套 cookie。
-    func renewCredentialIfNeeded() async {
-        guard loggedIn else { return }
-        // 没过期就不打扰服务端（SESSDATA 有效期很长，没必要每次启动都换）
-        guard cookies.sessdataExpired || cookies.sessdata == nil else { return }
-        guard let renewed = await AuthService.refreshCookies(cookies) else {
-            AppLog.app.info("凭证续期未成功，继续使用现有凭证")
+    /// 进入前台时调用。只在「上次没读成功」时才真的重读。
+    public func retryRestoreIfNeeded() {
+        guard phase == .unavailable || phase == .restoring else { return }
+        bootstrap()
+    }
+
+    /// 刷新用户资料（幂等，串行）。
+    public func refreshUser() async {
+        guard phase == .authenticated else { return }
+        if let existing = userTask {
+            await existing.value
             return
         }
-        applyInMemory(renewed)
-        CredentialStore.save(renewed)
+        let task = Task { [weak self] in await self?.fetchUserProfile(); return () }
+        userTask = task
+        await task.value
+        userTask = nil
+    }
+
+    // MARK: - 登录 / 登出
+
+    /// 扫码登录成功后写入凭证。
+    public func apply(cookies: BiliCookies) {
+        guard !cookies.isEmpty else { return }
+        lastKnownSignedIn = true
+        commit(cookies, persist: true)
+        Task {
+            await renewIfNeeded()
+            await refreshUser()
+        }
+    }
+
+    /// 主动登出。
+    public func logout() {
+        lastKnownSignedIn = false
+        CredentialStore.delete()
+        cookies = BiliCookies()
+        user = nil
+        APIClient.shared.cookies = BiliCookies()
+        APIClient.shared.cookieHeader = ""
+        setPhase(.signedOut)
+    }
+
+    // MARK: - 恢复
+
+    private func performBootstrap() async {
+        switch CredentialStore.load() {
+        case .found(let saved) where !saved.isEmpty:
+            lastKnownSignedIn = true
+            commit(saved, persist: false)
+            await renewIfNeeded()
+            await refreshUser()
+
+        case .found, .missing:
+            // 两个来源都明确没有：确实未登录
+            lastKnownSignedIn = false
+            cookies = BiliCookies()
+            user = nil
+            APIClient.shared.cookies = BiliCookies()
+            APIClient.shared.cookieHeader = ""
+            setPhase(.signedOut)
+
+        case .unavailable:
+            // 读不到 ≠ 没登录。沿用上次已知状态，标记待重试。
+            AppLog.app.info("凭证暂不可读，保持现状并稍后重试",
+                            metadata: ["store": "\(CredentialStore.debugSummary)"])
+            setPhase(lastKnownSignedIn ? .authenticated : .unavailable)
+        }
+    }
+
+    // MARK: - 凭证提交（唯一写入口）
+
+    /// 更新内存态、网络层与持久化。**所有凭证变更都必须走这里。**
+    private func commit(_ newCookies: BiliCookies, persist: Bool) {
+        cookies = newCookies
+        APIClient.shared.cookies = newCookies
+        APIClient.shared.cookieHeader = newCookies.headerValue
+        setPhase(newCookies.isEmpty ? .signedOut : .authenticated)
+
+        guard persist else { return }
+        if !CredentialStore.save(newCookies) {
+            AppLog.app.error("凭证保存失败，重启后可能掉登录",
+                             metadata: ["store": "\(CredentialStore.debugSummary)"])
+        }
+    }
+
+    private func setPhase(_ newPhase: Phase) {
+        guard phase != newPhase else { return }
+        phase = newPhase
+    }
+
+    // MARK: - 自动续期
+
+    /// 凭证临期就续期。失败时**保留现有凭证继续用**（不登出）。
+    private func renewIfNeeded() async {
+        guard !cookies.isEmpty, cookies.needsRenewal else { return }
+        guard let renewed = await AuthService.refreshCookies(cookies) else {
+            AppLog.app.info("凭证续期未成功，继续使用现有凭证",
+                            metadata: ["expired": "\(cookies.isExpired)"])
+            return
+        }
+        commit(renewed, persist: true)
         AppLog.app.info("凭证已续期")
     }
 
-    func apply(cookies: BiliCookies) {
-        needsRestoreRetry = false
-        applyInMemory(cookies)
-        if !CredentialStore.save(cookies) {
-            AppLog.app.error("登录凭证保存失败，重启后可能掉登录",
-                             metadata: ["state": "\(CredentialStore.debugSummary)"])
-        }
-        Task { await refreshUser() }
-    }
+    // MARK: - 用户资料
 
-    /// 用户资料在途标志：避免多个页面同时触发时重复打两次 nav。
-    private var userRefreshTask: Task<Void, Never>?
+    private func fetchUserProfile() async {
+        guard !cookies.isEmpty else { return }
 
-    /// 拉取用户资料。
-    ///
-    /// **两个接口分开等**：原先 `async let` 并行等 nav 与 nav/stat，任一失败就一起进
-    /// catch —— 风控把 `/nav/stat` 拦掉时，nav 明明成功（拿到了昵称、头像），却因为
-    /// 兄弟接口报错把整份资料丢掉了。表现就是「动态能看（只看 cookie），但『我的』
-    /// 页面没有 user、显示成未登录」。现在 stat 失败只让关注/粉丝数回退为 0，
-    /// 资料照常写入。
-    func refreshUser() async {
-        if userRefreshTask != nil { return }
-        let task = Task { await self.performRefreshUser() }
-        userRefreshTask = task
-        await task.value
-        userRefreshTask = nil
-    }
-
-    private func performRefreshUser() async {
-        guard loggedIn else { return }
-
-        // 主资料：成功就用它；失败只记日志，不影响已有 user
-        var nav: NavData?
+        // nav：主资料。失败不覆盖既有资料，也不登出。
+        let nav: NavData?
         do {
             nav = try await APIClient.shared.get("/x/web-interface/nav")
+        } catch APIError.biz(let code, _) where code == -101 {
+            // 服务端明确说「未登录」：凭证已失效，这才是真正的掉登录
+            AppLog.app.info("服务端判定未登录，清除本地凭证")
+            clearInvalidCredential()
+            return
         } catch {
             AppLog.app.debug("nav 拉取失败", metadata: ["error": "\(error)"])
-        }
-
-        guard let nav, let mid = nav.mid, let name = nav.uname, !name.isEmpty else {
-            // nav 没拿到（或明确返回未登录）：不覆盖已有资料
             return
         }
 
-        // 关注/粉丝量：可选，失败按 0 处理
+        guard let nav, let mid = nav.mid, let name = nav.uname, !name.isEmpty else {
+            // nav 返回了但内容为空：不覆盖既有资料（可能是风控降级响应）
+            return
+        }
+
+        // nav/stat：可选，失败按 0 处理
         struct NavStat: Decodable {
             let following: Int
             let follower: Int
@@ -153,26 +248,24 @@ public final class SessionStore: ObservableObject {
             follower = stat.follower
         }
 
-        user = UserProfile(
-            mid: mid,
-            name: name,
-            face: nav.face ?? "",
-            level: nav.levelInfo?.currentLevel ?? 0,
-            following: following,
-            follower: follower,
-            coin: nav.money ?? 0
-        )
-        // cookie 仍然有效却一直没有 user 的会话（例如上次启动时 nav 被风控拦了），
-        // 这次拿到了就说明登录态是真的，确保 loggedIn 与之一致。
-        loggedIn = true
+        user = UserProfile(mid: mid,
+                           name: name,
+                           face: nav.face ?? "",
+                           level: nav.levelInfo?.currentLevel ?? 0,
+                           following: following,
+                           follower: follower,
+                           coin: nav.money ?? 0)
+        setPhase(.authenticated)
     }
 
-    func logout() {
+    /// 服务端明确拒绝凭证时调用：清本地、置未登录。
+    private func clearInvalidCredential() {
+        lastKnownSignedIn = false
         CredentialStore.delete()
         cookies = BiliCookies()
         user = nil
-        loggedIn = false
-        APIClient.shared.cookieHeader = ""
         APIClient.shared.cookies = BiliCookies()
+        APIClient.shared.cookieHeader = ""
+        setPhase(.signedOut)
     }
 }

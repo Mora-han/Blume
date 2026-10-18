@@ -40,7 +40,7 @@ struct BilibiliClientiOSApp: App {
                 .environmentObject(router)
                 // 冷启动时钥匙串可能还没解锁（或读失败），进前台/首帧各补一次恢复。
                 // 这是「清后台再进就完全掉登录」的兜底：读不到不等于登出。
-                .onAppear { session.retryRestoreIfNeeded() }
+                .onAppear { session.bootstrap() }
                 .biliOnChange(of: scenePhase) { _, phase in
                     if phase == .active { session.retryRestoreIfNeeded() }
                 }
