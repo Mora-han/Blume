@@ -266,6 +266,14 @@ fi
 # ---- 签名 ----
 # 模拟器包必须 ad-hoc 签名才能装；真机 IPA 保持未签名，交给自签工具处理
 # （与 MeloX 的 build_ios_unsigned.sh 一致）。
+# 这里**不加** --entitlements：adhoc 签名携带 entitlements（尤其是
+# `com.apple.developer.default-data-protection`）会让系统在启动时判定
+# 授权与签名不匹配，直接拒绝启动（实测 FBSOpenApplicationServiceErrorDomain /
+# RequestDenied）。
+#
+# 凭证持久化因此不依赖 entitlements —— 主存储是沙盒文件，钥匙串只做副本。
+# 真实证书签名（Xcode 真机调试）时，entitlements 由 project.yml 里的
+# CODE_SIGN_ENTITLEMENTS 交给 Xcode 处理。
 if [ "$SDK_KIND" = "iphonesimulator" ]; then
   codesign --force --sign - "$APP_DIR" 2>/dev/null || true
   echo "Signed ad-hoc (模拟器)"

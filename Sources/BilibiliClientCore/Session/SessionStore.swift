@@ -21,23 +21,7 @@ public final class SessionStore: ObservableObject {
     }
 
     init() {
-        switch KeychainStore.loadResult() {
-        case .found(let saved) where !saved.isEmpty:
-            applyInMemory(saved)
-        case .found, .missing:
-            // 真的没登录过 / 主动登出过：保持未登录
-            break
-        case .unavailable(let status):
-            // 钥匙串这次读不到（设备刚开机未解锁、签名变化、钥匙串忙…）。
-            // **绝不能**当成登出：继续按未登录呈现，但把原因记下来；等
-            // `retryRestoreIfNeeded()` 有机会再补一次，补上就恢复登录态。
-            AppLog.app.info("钥匙串暂不可读，稍后重试",
-                            metadata: ["status": "\(status)"])
-            needsRestoreRetry = true
-        }
-        if loggedIn {
-            Task { await refreshUser() }
-        }
+        restoreCredential()
     }
 
     /// 本次启动时钥匙串没读到，需要稍后补一次恢复。
@@ -63,25 +47,63 @@ public final class SessionStore: ObservableObject {
 
     /// 稍后重试恢复登录态（App 进入前台、首屏渲染后调用；幂等）。
     ///
-    /// 只在「本次启动时确实没读到」时才重试，避免已登录状态下多余地读一次钥匙串。
+    /// 只在「本次启动时确实没读到」时才重试，避免已登录状态下多余地读一次磁盘。
     public func retryRestoreIfNeeded() {
         guard needsRestoreRetry, !loggedIn else { return }
-        switch KeychainStore.loadResult() {
+        restoreCredential()
+    }
+
+    /// 从持久化存储恢复登录态。
+    ///
+    /// 三个分支必须分清——这是「掉登录」问题的核心：
+    /// - `.found`：登录过，恢复；
+    /// - `.missing`：确实没有（没登录过 / 主动登出），保持未登录；
+    /// - `.unavailable`：这次没读到（磁盘忙、沙盒迁移中…）。**绝不能当成登出**，
+    ///   标记待重试，等下次进入前台再补。
+    private func restoreCredential() {
+        switch CredentialStore.load() {
         case .found(let saved) where !saved.isEmpty:
             needsRestoreRetry = false
             applyInMemory(saved)
-            Task { await refreshUser() }
+            AppLog.app.info("已恢复登录态", metadata: ["mid": "\(saved.dedeUserID ?? "-")"])
+            Task {
+                // 凭证临期/已过期就先续期，再拉资料。不续期的话 SESSDATA 一到期，
+                // 无论怎么持久化都会表现为「掉登录」。
+                await renewCredentialIfNeeded()
+                await refreshUser()
+            }
         case .found, .missing:
             needsRestoreRetry = false
         case .unavailable:
-            break
+            needsRestoreRetry = true
+            AppLog.app.info("凭证暂不可读，稍后重试", metadata: ["state": "\(CredentialStore.debugSummary)"])
         }
+    }
+
+    /// 凭证临期或已过期时自动续期（幂等，失败静默保留旧凭证）。
+    ///
+    /// 触发点：启动恢复、进入前台、以及每次 `refreshUser` 前。续期成功后同时落盘，
+    /// 这样下次启动拿到的是新的一整套 cookie。
+    func renewCredentialIfNeeded() async {
+        guard loggedIn else { return }
+        // 没过期就不打扰服务端（SESSDATA 有效期很长，没必要每次启动都换）
+        guard cookies.sessdataExpired || cookies.sessdata == nil else { return }
+        guard let renewed = await AuthService.refreshCookies(cookies) else {
+            AppLog.app.info("凭证续期未成功，继续使用现有凭证")
+            return
+        }
+        applyInMemory(renewed)
+        CredentialStore.save(renewed)
+        AppLog.app.info("凭证已续期")
     }
 
     func apply(cookies: BiliCookies) {
         needsRestoreRetry = false
         applyInMemory(cookies)
-        KeychainStore.save(cookies)
+        if !CredentialStore.save(cookies) {
+            AppLog.app.error("登录凭证保存失败，重启后可能掉登录",
+                             metadata: ["state": "\(CredentialStore.debugSummary)"])
+        }
         Task { await refreshUser() }
     }
 
@@ -146,7 +168,7 @@ public final class SessionStore: ObservableObject {
     }
 
     func logout() {
-        KeychainStore.delete()
+        CredentialStore.delete()
         cookies = BiliCookies()
         user = nil
         loggedIn = false

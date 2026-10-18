@@ -96,9 +96,19 @@ private struct FadeInImage: View {
     }
 
     var body: some View {
-        image
-            .resizable()
-            .aspectRatio(contentMode: .fill)
+        // `.fill` 会按「铺满父框」放大图片，超出部分必须由这里裁掉。
+        //
+        // 原先这里没有 `clipped()`：图片按 fill 放大后溢出父视图边界，卡片那层的
+        // `cornerRadius` 只裁它自己的形状层、裁不住这张更大的图，于是封面会盖到
+        // 卡片的左右 padding 之外——看起来就是「卡片左右被吞掉一块」。
+        // 裁剪必须紧跟在缩放之后（放在最里层），这样圆角裁剪链才完整。
+        Color.clear
+            .overlay {
+                image
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            }
+            .clipped()
             .opacity(visible ? 1 : 0)
             .onAppear {
                 guard firstShow else {

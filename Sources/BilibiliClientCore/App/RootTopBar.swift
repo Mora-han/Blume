@@ -113,250 +113,207 @@ extension View {
 }
 
 #if os(iOS)
-/// 点头像弹出的账户卡，**按 App Store「Apple 账户」卡逐项对齐量出来的参数**构建：
+/// 点头像弹出的账户卡（**完全由系统控件呈现**）。
 ///
-/// 参考图（iPad 11 吋横屏，屏 1210×834pt）量得的几何：
-/// - 卡片 498×567pt，白底分组灰、圆角约 30pt、居中、**无抓手条**；
-/// - 行卡左右各内缩 14pt（行卡宽 470.5pt）、圆角约 12pt；
-/// - 第一组两行各 62pt（带 44pt 头像），第二组每行 51pt；
-/// - 组内文字距行卡左边 16pt、分隔线同样从 16pt 处起；组间距 31pt；
-/// - 标题行在卡片顶部（图标 + 标题 + 右上角 X），标题区高约 85pt。
+/// ## 为什么重写
 ///
-/// 尺寸由内容给出（宽度固定 498），配合 `.biliPresentationSizingFitted()` 让系统
-/// 按内容定尺——这正是 App Store 那张卡的做法。
+/// 之前是自绘：固定 498pt 宽、手写行高/间距/分隔线缩进、`RoundedRectangle` 自己画
+/// 行卡底。问题一串——iPhone 上 498pt 超出屏宽被裁、旧系统 sheet 撑满整屏、
+/// 圆角与分组灰和系统不一致。
+///
+/// 现在整张卡就是一份 **`Form`**（iOS 上渲染为系统分组列表）：
+///
+/// - 分组、行高、分隔线缩进、圆角、按下高亮、深浅色、动态字体、VoiceOver——
+///   全部由系统负责，观感与「设置」里的账号页一致；
+/// - 宽度自适应：`Form` 天然铺满可用宽度，不再有固定宽度被裁的问题；
+/// - sheet 的高度由系统按内容给（`presentationDetents` 在旧系统的兜底见
+///   `CompactSheetHeight`）。
+///
+/// 内容组织成三组：账户 / 关于 / 操作。没有自绘的几何常量，改文案不会破坏排版。
 struct AccountCardSheet: View {
     @EnvironmentObject private var session: SessionStore
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showLogin = false
     @State private var cacheCleared = false
 
-    // 参考图量得的几何参数（iPad 上的「内容定尺」宽度）
-    private static let cardWidth: CGFloat = 498
-    private static let rowInset: CGFloat = 14
-    private static let rowRadius: CGFloat = 12
-    private static let textInset: CGFloat = 16
-    private static let plainRowHeight: CGFloat = 51
-    private static let avatarRowHeight: CGFloat = 62
-    private static let groupGap: CGFloat = 31
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-                .padding(.top, 16)
-                .padding(.bottom, 34)
-
-            group {
-                accountRow
-                separator
-                settingsRow
+        // iOS 15 没有 NavigationStack：用 NavigationView + 栈式样式，观感一致
+        // （都是系统导航栏 + 分组列表）。
+        AccountCardNavigation {
+            Form {
+                accountSection
+                aboutSection
+                actionSection
             }
+            .navigationTitle("账户")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .biliTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
 
-            spacer(Self.groupGap)
+    // MARK: - 账户
 
-            group {
-                versionRow
-                separator
-                githubRow
-                separator
-                cacheRow
+    @ViewBuilder
+    private var accountSection: some View {
+        Section {
+            if session.loggedIn, let user = session.user {
+                HStack(spacing: 14) {
+                    RemoteImage(url: Formatters.https(user.face), variant: .avatar)
+                        .frame(width: 44, height: 44)
+                        .clipShape(Circle())
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(user.name)
+                            .font(.body.weight(.semibold))
+                            .lineLimit(1)
+                        Text("Lv.\(user.level) · 关注 \(Formatters.count(user.following)) · 粉丝 \(Formatters.count(user.follower))")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.vertical, 4)
+            } else {
+                Button {
+                    showLogin = true
+                } label: {
+                    Label("扫码登录", systemImage: "qrcode")
+                }
+            }
+        }
+        .sheet(isPresented: $showLogin) {
+            LoginView().environmentObject(session)
+        }
+    }
+
+    // MARK: - 关于
+
+    private var aboutSection: some View {
+        Section {
+            NavigationLink {
+                AboutDetailView()
+            } label: {
+                Label("关于", systemImage: "info.circle")
+            }
+            Button {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            } label: {
+                Label("软件设置", systemImage: "gearshape")
+            }
+        }
+    }
+
+    // MARK: - 操作
+
+    @ViewBuilder
+    private var actionSection: some View {
+        Section {
+            Button {
+                URLCache.shared.removeAllCachedResponses()
+                BiliImages.clearCaches()
+                cacheCleared = true
+                Task {
+                    await Task.biliSleep(seconds: 1.4)
+                    cacheCleared = false
+                }
+            } label: {
+                HStack {
+                    Label("清除图片缓存", systemImage: "trash")
+                    Spacer()
+                    if cacheCleared {
+                        Text("已清除").foregroundStyle(.secondary)
+                    }
+                }
             }
 
             if session.loggedIn {
-                spacer(Self.groupGap)
-                group { signOutRow }
-            }
-
-            Color.clear.frame(height: 19)
-        }
-        // 宽度自适应：iPhone（紧凑宽度）上 498pt 远超屏宽，卡片会被裁掉两侧、
-        // 只剩中间一条字——必须按可用宽度铺满并留边距。iPad 仍用参考图的定尺宽度。
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(idealWidth: horizontalSizeClass == .compact ? nil : Self.cardWidth,
-               maxWidth: horizontalSizeClass == .compact ? .infinity : Self.cardWidth,
-               alignment: .leading)
-        .padding(.horizontal, horizontalSizeClass == .compact ? 12 : 0)
-        // 垂直方向也必须是「内容多高就多高」。
-        //
-        // iOS 18+ 有 `presentationSizing(.fitted)` 让系统按内容定尺；iOS 15~17 没有这个
-        // API，sheet 会默认占满整屏高度，内容挤在中间、上下各空一大块（实测截图里
-        // 标题离顶部还有两百多 pt）。这里用 `.fixedSize(vertical:)` 把内容的固有高度
-        // 定住，再用 `presentationDetents` 把 sheet 压到该高度，两档都能贴顶显示。
-        .fixedSize(horizontal: false, vertical: true)
-        .modifier(CompactSheetHeight())
-    }
-
-    // MARK: - 标题栏
-
-    /// 标题行：图标 + 「账户」+ 右上角圆形 X（参考图的 Apple 账户标题栏）。
-    private var header: some View {
-        HStack(spacing: 10) {
-            if session.loggedIn, let user = session.user {
-                RemoteImage(url: Formatters.https(user.face), variant: .avatar)
-                    .frame(width: 28, height: 28)
-                    .clipShape(Circle())
-            } else {
-                Image(systemName: "person.crop.circle")
-                    .font(.system(size: 24))
-                    .foregroundStyle(.secondary)
-            }
-            Text("账户")
-                .font(.headline)
-            Spacer(minLength: 0)
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 30, height: 30)
-                    .background(Color(uiColor: .quaternarySystemFill), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("关闭")
-        }
-        .padding(.horizontal, Self.rowInset)
-    }
-
-    // MARK: - 行
-
-    /// 账户行：登录态是头像 + 昵称 + 副标题；未登录态是去登录的入口。
-    @ViewBuilder
-    private var accountRow: some View {
-        if session.loggedIn, let user = session.user {
-            HStack(spacing: 14) {
-                RemoteImage(url: Formatters.https(user.face), variant: .avatar)
-                    .frame(width: 44, height: 44)
-                    .clipShape(Circle())
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(user.name)
-                        .font(.body.weight(.semibold))
-                        .lineLimit(1)
-                    Text("Lv.\(user.level) · 关注 \(Formatters.count(user.following)) · 粉丝 \(Formatters.count(user.follower))")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                Button(role: .destructive) {
+                    session.logout()
+                    dismiss()
+                } label: {
+                    Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
                 }
-                Spacer(minLength: 0)
             }
-            .padding(.horizontal, Self.textInset)
-            .frame(height: Self.avatarRowHeight)
-        } else {
-            Button {
-                showLogin = true
-            } label: {
-                row(icon: "qrcode", title: "扫码登录", height: Self.avatarRowHeight, chevron: true)
-            }
-            .buttonStyle(.plain)
+        } footer: {
+            Text("版本 \(BuildInfo.version)（\(BuildInfo.build)）")
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.top, 8)
         }
-    }
-
-    /// 「软件设置」：跳系统「设置」里本 App 的面板（设置页已并入系统设置）。
-    private var settingsRow: some View {
-        Button {
-            if let url = URL(string: UIApplication.openSettingsURLString) {
-                UIApplication.shared.open(url)
-            }
-        } label: {
-            row(title: "软件设置", chevron: true)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var versionRow: some View {
-        row(title: "版本", value: "\(BuildInfo.version)（\(BuildInfo.build)）")
-    }
-
-    private var githubRow: some View {
-        Button {
-            if let url = URL(string: "https://github.com/Mora-han/BilibiliClient") {
-                UIApplication.shared.open(url)
-            }
-        } label: {
-            row(title: "GitHub 项目主页", chevron: true)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var cacheRow: some View {
-        Button {
-            URLCache.shared.removeAllCachedResponses()
-            BiliImages.clearCaches()
-            cacheCleared = true
-            Task {
-                await Task.biliSleep(seconds: 1.4)
-                cacheCleared = false
-            }
-        } label: {
-            row(title: "清除图片缓存", value: cacheCleared ? "已清除" : nil)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var signOutRow: some View {
-        Button {
-            session.logout()
-        } label: {
-            Text("退出登录")
-                .font(.body)
-                .foregroundStyle(.red)
-                .frame(maxWidth: .infinity)
-                .frame(height: Self.plainRowHeight)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - 零件
-
-    /// 一行：可选前导图标 + 标题 + 右侧值/箭头。行高默认 51pt（参考图量得）。
-    private func row(icon: String? = nil, title: String, value: String? = nil,
-                     height: CGFloat = plainRowHeight, chevron: Bool = false) -> some View {
-        HStack(spacing: 14) {
-            if let icon {
-                Image(systemName: icon)
-                    .font(.system(size: 17))
-                    .frame(width: 24)
-                    .foregroundStyle(.secondary)
-            }
-            Text(title)
-                .font(.body)
-                .foregroundStyle(.primary)
-            Spacer(minLength: 0)
-            if let value {
-                Text(value)
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            if chevron {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .padding(.horizontal, Self.textInset)
-        .frame(height: height)
-        .contentShape(Rectangle())
-    }
-
-    /// 行卡：白底 + 12pt 圆角（参考图里一组行共用一张卡）。
-    private func group<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(spacing: 0, content: content)
-            .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: Self.rowRadius))
-            .padding(.horizontal, Self.rowInset)
-    }
-
-    /// 组内分隔线：从文字左缘（行内 16pt）起，不到行卡左边缘——与参考图一致。
-    private var separator: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(0.12))
-            .frame(height: 0.5)
-            .padding(.leading, Self.textInset)
-    }
-
-    private func spacer(_ height: CGFloat) -> some View {
-        Color.clear.frame(height: height)
     }
 }
 #endif
+
+#if os(iOS)
+/// 账户卡用的导航容器：新系统 `NavigationStack`，iOS 15 用 `NavigationView`。
+private struct AccountCardNavigation<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        if #available(iOS 16.0, *) {
+            NavigationStack { content }
+        } else {
+            NavigationView { content }
+                .navigationViewStyle(.stack)
+        }
+    }
+}
+#endif
+
+/// 「关于」详情页（账户卡里的二级页，系统导航栏负责返回）。
+private struct AboutDetailView: View {
+    var body: some View {
+        Form {
+            Section {
+                // `LabeledContent` 从 iOS 16 才有；用 HStack 写同样的「标签左、值右」
+                HStack {
+                    Text("版本")
+                    Spacer()
+                    Text("\(BuildInfo.version)（\(BuildInfo.build)）")
+                        .foregroundStyle(.secondary)
+                }
+                HStack {
+                    Text("接口")
+                    Spacer()
+                    Text("bilibili-API-collect")
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("本 App")
+            }
+
+            Section {
+                Button {
+                    if let url = URL(string: "https://github.com/Mora-han/BilibiliClient") {
+                        AppPlatform.openExternally(url)
+                    }
+                } label: {
+                    HStack {
+                        Label("GitHub 项目主页", systemImage: "link")
+                        Spacer()
+                        Image(systemName: "arrow.up.right")
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            } header: {
+                Text("链接")
+            }
+
+            Section {
+                Text("原生 SwiftUI 客户端，数据接口来自社区整理的 bilibili-API-collect，仅用于个人学习研究。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("关于")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+}

@@ -205,15 +205,18 @@ final class APIClient {
     /// 裸请求（不做 envelope 包装解析），用于二维码轮询、WBI 取 key 等特殊场景。
     func rawGet(path: String,
                 base: URL = APIConstants.apiBase,
-                query: [String: String] = [:]) async throws -> (Data, HTTPURLResponse) {
+                query: [String: String] = [:],
+                cookies: BiliCookies? = nil) async throws -> (Data, HTTPURLResponse) {
         var components = URLComponents(url: base.appendingPathComponent(path),
                                        resolvingAgainstBaseURL: false)!
         if !query.isEmpty {
             components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
         }
         var request = URLRequest(url: components.url!)
-        if !effectiveCookieHeader.isEmpty {
-            request.setValue(effectiveCookieHeader, forHTTPHeaderField: "Cookie")
+        // 显式给 cookie 时用它（续期接口必须带**当前**凭证，而不是可能已更新的全局值）
+        let header = cookies?.headerValue ?? effectiveCookieHeader
+        if !header.isEmpty {
+            request.setValue(header, forHTTPHeaderField: "Cookie")
         }
         let started = Date()
         do {

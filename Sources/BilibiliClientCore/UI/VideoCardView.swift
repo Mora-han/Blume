@@ -47,13 +47,18 @@ struct VideoCardView: View {
 
     private var thumbnail: some View {
         ZStack(alignment: .bottomTrailing) {
-            // 用透明视图撑出固定 16:9 的封面盒子：卡片尺寸与封面原始大小无关，
-            // 封面在其内填满（保持比例），避免小封面把整张卡片带矮。
+            // 封面盒子：固定 16:9，封面在盒子里 fill + 裁剪。
+            //
+            // 这里的 `.clipShape` 是必须的：`RemoteImage` 内部按 `.fill` 显示，
+            // 源图比例与 16:9 不一致时必然要裁掉一部分。裁剪放在**盒子**上，
+            // 而不是靠外层卡片的圆角去剪——外层只能裁到卡片自己的边界，
+            // 裁不住一张已经溢出的图（那正是「卡片左右被吞」的观感来源）。
             Color.clear
                 .aspectRatio(16 / 9, contentMode: .fit)
                 .overlay {
                     RemoteImage(url: Formatters.https(pic), variant: .card)
                 }
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             if duration > 0 {
                 Text(Formatters.duration(duration))
@@ -87,7 +92,6 @@ struct VideoCardView: View {
                     .padding(6)
             }
         }
-        .cornerRadius(12, style: .circular)
     }
 
     private func rankColor(_ rank: Int) -> Color {
