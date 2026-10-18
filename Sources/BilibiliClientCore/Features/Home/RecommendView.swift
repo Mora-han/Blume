@@ -55,8 +55,7 @@ struct RecommendView: View {
                                     title: item.title,
                                     line2: item.owner?.name ?? "未知UP主",
                                     line3: "播放 \(Formatters.count(item.stat?.view ?? 0))",
-                                    durationText: Formatters.duration(item.duration),
-                                    bvid: item.bvid
+                                    durationText: Formatters.duration(item.duration)
                                 )
                             }
                             .buttonStyle(.plain)

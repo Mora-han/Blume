@@ -541,56 +541,34 @@ private struct LegacyFlowRows: View {
 /// 剩余空间**，在 VStack 里会被后续内容挤压（实测只剩一百多点），算出来的高度
 /// 会把画面压成一条扁带。所以上限必须取**真实屏幕高度**。
 struct PlayerAspectBox: ViewModifier {
-    /// B 站视频与直播都是 16:9
-    static let defaultAspect: CGFloat = 16.0 / 9.0
-    /// 竖屏时画面最多占屏幕高度的默认比例；剩下的留给下方信息区
-    static let defaultMaxScreenHeightRatio: CGFloat = 0.62
-
-    /// 画面比例
-    var aspect: CGFloat = PlayerAspectBox.defaultAspect
+    /// 画面比例（B 站视频与直播都是 16:9）
+    var aspect: CGFloat = 16.0 / 9.0
     /// 竖屏时画面最多占屏幕高度的比例；剩下的留给下方信息区
-    var maxScreenHeightRatio: CGFloat = PlayerAspectBox.defaultMaxScreenHeightRatio
+    var maxScreenHeightRatio: CGFloat = 0.62
 
     func body(content: Content) -> some View {
-        #if os(iOS)
-        // iOS 必须给**固定高度**：`UIViewControllerRepresentable` 没有内在尺寸，
-        // `.aspectRatio(.fit)` 对它只是「建议」，画面会被撑满可用空间。
         content.frame(maxWidth: .infinity)
             .frame(height: resolvedHeight)
-        #else
-        // macOS：`NSViewRepresentable` 在 `.aspectRatio(.fit)` 下能正确按 16:9 排版，
-        // 而且高度天然跟着窗口 / 两栏宽度走、窗口变矮时自己缩。这里**不能**套一个
-        // 由屏幕宽度算出来的固定高度：窗口一窄，画面不是超出可用高度，就是把下面的
-        // 内容挤没。曾经这里返回 0，macOS 播放器被整块压成 0 高（v1.12.2 的回归）。
-        content.aspectRatio(aspect, contentMode: .fit)
-        #endif
     }
 
-    #if os(iOS)
     /// 由屏幕尺寸算出的固定高度。
     ///
     /// - 宽度取整屏宽（画面通栏），高度 = 宽 / 比例；
     /// - 再用「屏高 × 比例」封顶，横屏/小屏上不至于占满；
-    /// - 拿不到屏幕尺寸时退回固定 220pt，保证不会塌成 0。
+    /// - 拿不到屏幕尺寸时退回 16:9（不封顶），保证不会塌成 0。
     private var resolvedHeight: CGFloat {
+        #if os(iOS)
         // 用 key window 的 bounds 而不是 UIScreen.main：多窗口/分屏下更准，
         // 且 iOS 15 上取不到时还能退到 UIScreen。
         let screen = Self.keyWindowSize ?? UIScreen.main.bounds.size
-        return Self.height(windowSize: screen,
-                           aspect: aspect,
-                           maxScreenHeightRatio: maxScreenHeightRatio)
-    }
-    #endif
-
-    /// 画面盒高度（单一来源）。
-    ///
-    /// 除了这里，hero 转场也要知道「播放盒落在哪」（`HeroZoomTransition.playerBoxRect`）。
-    /// 两边共用同一个函数，改动比例或封顶时不会只改一处、让转场落点错位。
-    static func height(windowSize: CGSize,
-                       aspect: CGFloat = PlayerAspectBox.defaultAspect,
-                       maxScreenHeightRatio: CGFloat = PlayerAspectBox.defaultMaxScreenHeightRatio) -> CGFloat {
-        guard windowSize.width > 0, windowSize.height > 0 else { return 220 }
-        return max(min(windowSize.width / max(aspect, 0.1), windowSize.height * maxScreenHeightRatio), 1)
+        guard screen.width > 0, screen.height > 0 else { return 220 }
+        let ideal = screen.width / max(aspect, 0.1)
+        let cap = screen.height * maxScreenHeightRatio
+        return max(min(ideal, cap), 1)
+        #else
+        // macOS：由父级宽度决定，这里给 16:9 的占位，外层 `contentWidth()` 会约束宽度
+        return 0
+        #endif
     }
 
     #if os(iOS)

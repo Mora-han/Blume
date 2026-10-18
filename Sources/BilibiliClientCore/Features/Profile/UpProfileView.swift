@@ -170,8 +170,7 @@ struct UpProfileView: View {
                                 title: video.title ?? "未知标题",
                                 line2: "投稿视频",
                                 line3: "播放 \(Formatters.count(video.stat?.view ?? 0))",
-                                durationText: Formatters.duration(video.duration ?? 0),
-                                bvid: video.bvid
+                                durationText: Formatters.duration(video.duration ?? 0)
                             )
                         }
                         .buttonStyle(.plain)

@@ -175,8 +175,7 @@ struct WatchLaterView: View {
             line2: item.owner?.name ?? "未知UP主",
             line3: "添加于 \(Formatters.timeAgo(item.addAt ?? 0)) · 播放 \(Formatters.count(item.stat?.view ?? 0))",
             durationText: Formatters.duration(item.duration ?? 0),
-            progress: progress,
-            bvid: item.bvid
+            progress: progress
         )
     }
 

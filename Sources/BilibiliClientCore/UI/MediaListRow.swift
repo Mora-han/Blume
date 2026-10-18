@@ -7,9 +7,6 @@ struct MediaListRow: View {
     let line3: String
     var durationText: String?
     var progress: Double?
-    /// 封面所属视频的 bvid：只有视频条目才给，用来接 hero 转场
-    /// （iOS 15 的卡片 → 详情 zoom，见 `HeroZoomTransition`）。直播、动态等条目留空。
-    var bvid: String?
     var body: some View {
         HStack(spacing: 12) {
             ZStack(alignment: .bottomTrailing) {
@@ -26,8 +23,6 @@ struct MediaListRow: View {
                         .padding(5)
                 }
             }
-            // hero 转场的源：圆角与封面的 `.cornerRadius(10)` 一致
-            .heroCoverAnchor(bvid, cornerRadius: 10)
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(title)
@@ -55,7 +50,5 @@ struct MediaListRow: View {
         .padding(10)
         .contentCard(cornerRadius: 14)
         .hoverScale(scale: 1.01, cornerRadius: 14)
-        // 同 `VideoCardView`：登记封面，详情页首帧就能铺上（见 `VideoCoverCache`）
-        .onAppear { VideoCoverCache.shared.store(bvid: bvid ?? "", pic: coverURL) }
     }
 }

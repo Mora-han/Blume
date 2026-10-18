@@ -425,8 +425,7 @@ struct SearchView: View {
             title: video.cleanTitle,
             line2: "\(video.author ?? "未知UP主") · \(video.typename ?? "")",
             line3: "播放 \(Formatters.count(video.play ?? 0)) · 弹幕 \(Formatters.count(video.videoReview ?? 0)) · 收藏 \(Formatters.count(video.favorites ?? 0)) · \(Formatters.timeAgo(video.pubdate ?? 0))",
-            durationText: video.duration,
-            bvid: video.bvid
+            durationText: video.duration
         )
     }
 

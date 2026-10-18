@@ -43,8 +43,6 @@ struct VideoCardView: View {
         .padding(10)
         .contentCard()
         .hoverScale(cornerRadius: 18)
-        // 顺手登记封面：详情页在详情接口回来之前就能铺上这张图（见 `VideoCoverCache`）
-        .onAppear { VideoCoverCache.shared.store(bvid: bvid, pic: pic) }
     }
 
     private var thumbnail: some View {
@@ -94,10 +92,6 @@ struct VideoCardView: View {
                     .padding(6)
             }
         }
-        // hero 转场的源：iOS 15 上点卡片时，封面从这个矩形长成详情页的画面盒
-        // （见 `HeroZoomTransition`）。有系统 zoom 的 iOS 18+ 上是空操作。
-        // 圆角取封面盒自己的 12pt，快照用它起手、也缩回它，边缘才对得上。
-        .heroCoverAnchor(bvid, cornerRadius: 12)
     }
 
     private func rankColor(_ rank: Int) -> Color {

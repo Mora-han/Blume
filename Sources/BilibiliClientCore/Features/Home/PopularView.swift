@@ -52,8 +52,7 @@ struct PopularView: View {
                                     title: video.title ?? "未知标题",
                                     line2: "#\(index + 1) \(video.owner?.name ?? "未知UP主")",
                                     line3: "播放 \(Formatters.count(video.stat?.view ?? 0))",
-                                    durationText: Formatters.duration(video.duration ?? 0),
-                                    bvid: video.bvid
+                                    durationText: Formatters.duration(video.duration ?? 0)
                                 )
                             }
                             .buttonStyle(.plain)

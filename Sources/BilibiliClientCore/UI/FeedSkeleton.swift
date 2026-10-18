@@ -110,33 +110,14 @@ private struct MediaListRowSkeleton: View {
 /// 与 `VideoDetailView` / `LiveDetailView` 加载态的真实布局同构（画面在上、信息在下），
 /// 外层沿用两页加载态已有的 `maxWidth: 980` + `padding(24)` 约束，替换后版面不跳。
 struct MediaDetailSkeleton: View {
-    /// 顶部是否自带 16:9 画面占位块。
-    ///
-    /// 详情页的 iOS 加载态用**真实画面盒**顶上（见 `VideoDetailView.loadingBody`），
-    /// 这时传 `false`，免得出现两块占位、也免得 hero 转场落点对不上。
-    var showsVideoBox: Bool = true
-
-    /// 画面占位里要铺的封面（视频详情传当前视频封面）。
-    ///
-    /// 传了就换成「封面 + 转圈」的 `PlayerPosterView` —— 点开视频的头几百毫秒里，
-    /// 画面盒已经是用户刚才点的那张封面，而不是一块灰/黑；传 nil（直播等）保持灰块。
-    var coverURL: String?
-
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            if showsVideoBox {
-                Color.clear
-                    .aspectRatio(16 / 9, contentMode: .fit)
-                    .overlay {
-                        if let coverURL, !coverURL.isEmpty {
-                            PlayerPosterView(pic: coverURL)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .circular))
-                        } else {
-                            RoundedRectangle(cornerRadius: 12, style: .circular)
-                                .fill(.quaternary.opacity(0.55))
-                        }
-                    }
-            }
+            Color.clear
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .circular)
+                        .fill(.quaternary.opacity(0.55))
+                }
 
             VStack(alignment: .leading, spacing: 12) {
                 SkeletonBar(height: 20)
