@@ -656,39 +656,27 @@ struct VideoDetailView: View {
         await loadDanmaku(cid: cid)
     }
 
+    /// 播放画面区域。
+    ///
+    /// **几何由这里统一决定，播放器只负责填满**。
+    ///
+    /// 之前的问题：加载态用 `Rectangle`（严格服从外层的 `aspectRatio(.fit)`），
+    /// 而 `IOSPlayerViewController`（`UIViewControllerRepresentable`）没有任何内在
+    /// 尺寸，SwiftUI 会把它按「可用空间」撑开——于是视频一加载完，画面高度突然从
+    /// 16:9 撑到可用高度，表现为「两侧被拉长、画面被裁」。
+    ///
+    /// 现在改成：外层用 `Color.black` 画底板并**显式给出 16:9 的固定高度**，
+    /// 播放器作为 overlay 铺在这个盒子里。加载态、失败态、播放态三种情况共用
+    /// 同一个盒子，转换时几何零变化。
     @ViewBuilder
     private var playerSection: some View {
-        ZStack {
-            switch player.state {
-            case .idle, .loading:
-                Rectangle().fill(.black)
-                PlayerPlaceholderView(content: .loading("正在加载播放地址…"))
-            case .failed:
-                Rectangle().fill(.black)
-                PlayerPlaceholderView(content: .failed(icon: "play.slash",
-                                                       title: "播放失败",
-                                                       detail: player.errorMessage ?? "未知错误") {
-                    await retryPlayer()
-                })
-            case .ready:
-                if isPlayingInline, let avPlayer = player.player {
-                    // 默认形态：播放组件就是页面里的普通视图
-                    surface()
-                        .id(avPlayer)
-                } else {
-                    // 画面已移入播放窗口（分离/全屏）：页面位置留空
-                    Color.clear
-                }
-            }
-        }
-        .aspectRatio(16 / 9, contentMode: .fit)
-        .overlay {
-            // 有画面时保持完整矩形画面，不画边框；占位状态保留一圈细边
-            if !isPlayingInline {
-                Rectangle()
-                    .strokeBorder(.white.opacity(0.08), lineWidth: 1)
-            }
-        }
+        playerStage
+            .background { Color.black }
+            // 用几何常量而不是 `.aspectRatio(.fit)`：后者只约束「按比例」，
+            // 对没有内在尺寸的子视图不产生实际限制。
+            .modifier(PlayerAspectBox())
+            .clipped()
+            .overlay { playerBorder }
         #if os(macOS)
         // 只有 macOS 需要知道画面的屏幕位置（分离窗口要精确覆盖到画面上）
         .background(
@@ -697,6 +685,47 @@ struct VideoDetailView: View {
             })
         )
         #endif
+    }
+
+    /// 画面内容（加载 / 失败 / 播放三态）。放在与底板同尺寸的盒子里。
+    @ViewBuilder
+    private var playerStage: some View {
+        switch player.state {
+        case .idle, .loading:
+            ZStack {
+                Color.black
+                PlayerPlaceholderView(content: .loading("正在加载播放地址…"))
+            }
+        case .failed:
+            ZStack {
+                Color.black
+                PlayerPlaceholderView(content: .failed(icon: "play.slash",
+                                                       title: "播放失败",
+                                                       detail: player.errorMessage ?? "未知错误") {
+                    await retryPlayer()
+                })
+            }
+        case .ready:
+            if isPlayingInline, let avPlayer = player.player {
+                // 播放器只负责填满给定的盒子：`.frame(maxWidth:.infinity, maxHeight:.infinity)`
+                // 保证它接受外层尺寸，而不是反过来撑大外层。
+                surface()
+                    .id(avPlayer)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                // 画面已移入播放窗口（分离/全屏）：页面位置留空
+                Color.clear
+            }
+        }
+    }
+
+    /// 非播放态的一圈细边（播放中不画，保持画面干净）。
+    @ViewBuilder
+    private var playerBorder: some View {
+        if !isPlayingInline {
+            Rectangle()
+                .strokeBorder(.white.opacity(0.08), lineWidth: 1)
+        }
     }
 
     /// 画面当前是否正在页面内播放（决定页面显示播放组件还是空位）。

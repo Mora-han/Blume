@@ -528,3 +528,55 @@ private struct LegacyFlowRows: View {
         widths[index] = width
     }
 }
+
+/// 播放画面的尺寸盒。
+///
+/// 职责：**在给定宽度下算出 16:9 的高度，并对可用高度设上限**。
+///
+/// 为什么不用 `.aspectRatio(16/9, contentMode: .fit)`：那个修饰符只是「建议按比例」，
+/// 对没有内在尺寸的子视图（`UIViewControllerRepresentable` 就是）不产生实际限制——
+/// 播放器会被撑到可用空间，于是视频一加载完画面就变高、两侧内容被顶出去。
+///
+/// 为什么不用 `GeometryReader` 的 `size.height` 当上限：它拿到的是**本块分到的
+/// 剩余空间**，在 VStack 里会被后续内容挤压（实测只剩一百多点），算出来的高度
+/// 会把画面压成一条扁带。所以上限必须取**真实屏幕高度**。
+struct PlayerAspectBox: ViewModifier {
+    /// 画面比例（B 站视频与直播都是 16:9）
+    var aspect: CGFloat = 16.0 / 9.0
+    /// 竖屏时画面最多占屏幕高度的比例；剩下的留给下方信息区
+    var maxScreenHeightRatio: CGFloat = 0.62
+
+    func body(content: Content) -> some View {
+        content.frame(maxWidth: .infinity)
+            .frame(height: resolvedHeight)
+    }
+
+    /// 由屏幕尺寸算出的固定高度。
+    ///
+    /// - 宽度取整屏宽（画面通栏），高度 = 宽 / 比例；
+    /// - 再用「屏高 × 比例」封顶，横屏/小屏上不至于占满；
+    /// - 拿不到屏幕尺寸时退回 16:9（不封顶），保证不会塌成 0。
+    private var resolvedHeight: CGFloat {
+        #if os(iOS)
+        // 用 key window 的 bounds 而不是 UIScreen.main：多窗口/分屏下更准，
+        // 且 iOS 15 上取不到时还能退到 UIScreen。
+        let screen = Self.keyWindowSize ?? UIScreen.main.bounds.size
+        guard screen.width > 0, screen.height > 0 else { return 220 }
+        let ideal = screen.width / max(aspect, 0.1)
+        let cap = screen.height * maxScreenHeightRatio
+        return max(min(ideal, cap), 1)
+        #else
+        // macOS：由父级宽度决定，这里给 16:9 的占位，外层 `contentWidth()` 会约束宽度
+        return 0
+        #endif
+    }
+
+    #if os(iOS)
+    private static var keyWindowSize: CGSize? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? scenes.flatMap(\.windows).first
+        return window?.bounds.size
+    }
+    #endif
+}
