@@ -79,7 +79,14 @@ final class IOSPlayerBarModel: ObservableObject {
     /// 「暂停」这一刻凭空消失，看起来像 bug。有视频轨就说明这能力属于这条流，
     /// 暂停中照样该给入口（点了系统自己会起播）。
     var supportsPictureInPicture: Bool {
-        isPictureInPicturePossible || itemHasVideo || isPictureInPictureActive
+        // `player != nil` 是最先成立、之后不再变的条件。
+        //
+        // 只看 `itemHasVideo` 时，视频加载完成前它是 false、完成后变 true，
+        // 功能排于是从 7 个控件变成 8 个 —— 自适应宽度重算（44pt → 39.5pt），
+        // 整排按钮重新分布，用户看到的就是「暂停等图标的左右位置跳一下」。
+        // 控制栏本来就是在播放器就绪后才创建 overlay，所以加上这一条之后，
+        // 从控制栏出现的第一帧起控件数就恒定。
+        player != nil || isPictureInPicturePossible || itemHasVideo || isPictureInPictureActive
     }
     /// 画面正在浮窗里播（画中画）。
     ///
@@ -577,7 +584,6 @@ struct IOSPlayerControlOverlay: View {
 
     private var bottomCluster: some View {
         VStack(spacing: 6) {
-            sponsorNoticeRow
             if model.showTimeline {
                 progressRow
             } else {
@@ -592,6 +598,21 @@ struct IOSPlayerControlOverlay: View {
         // 铺满宽度：栏内功能排有一个 `Spacer` 用来分开左右两组按钮，
         // 若不受约束它会收缩到最小长度，整条栏被压成一小段（实测只剩约 200pt）。
         .frame(maxWidth: .infinity)
+        // 空降提示卡：做成**浮层**，绝不参与栏的布局。
+        //
+        // 它同样是异步出现的（SponsorBlock 数据回来后才有）。原先放在 VStack 里，
+        // 一出现就把整条栏顶高 60~80pt，控制栏整体上移——比标记带的 5pt 更明显。
+        // 现在用 overlay 浮在栏顶上方：`alignmentGuide(.top)` 把卡片的**底边**
+        // 当作对齐基准，因此不需要预先知道卡片高度，栏高也完全不受影响。
+        .overlay(alignment: .topTrailing) {
+            if let notice = model.sponsorNotice {
+                SponsorNoticeCard(notice: notice,
+                                  onUndo: { model.undoSponsorAction() },
+                                  onDismiss: { model.dismissSponsorNotice() })
+                    .alignmentGuide(.top) { $0[.bottom] + 4 }
+                    .padding(.trailing, 12)
+            }
+        }
         .background {
             // 底衬：让白色按钮在密集弹幕上仍可读。
             //
@@ -619,20 +640,6 @@ struct IOSPlayerControlOverlay: View {
         )
         .onPreferenceChange(BarTopKey.self) {
             model.barTop = $0 == .greatestFiniteMagnitude ? 0 : $0
-        }
-    }
-
-    /// 空降提示卡：贴在进度排上方，右侧对齐（与 macOS 同一位置语义）
-    @ViewBuilder
-    private var sponsorNoticeRow: some View {
-        if let notice = model.sponsorNotice {
-            HStack {
-                Spacer()
-                SponsorNoticeCard(notice: notice,
-                                  onUndo: { model.undoSponsorAction() },
-                                  onDismiss: { model.dismissSponsorNotice() })
-                    .padding(.bottom, 4)
-            }
         }
     }
 
@@ -671,10 +678,20 @@ struct IOSPlayerControlOverlay: View {
                     }
                 }
                 .tint(.white)
-
-                if !model.sponsorMarkers.isEmpty {
-                    IOSPlayerMarkerStrip(markers: model.sponsorMarkers,
-                                         duration: model.duration)
+                // 空降标记带：画成**浮层**，不参与进度行的布局。
+                //
+                // SponsorBlock 数据是异步返回的。原先它作为 VStack 的一项出现时，
+                // 进度行立刻高出 5pt（3pt 带 + 2pt 间距），整条控制栏随之上移
+                // ——用户看到的就是「视频加载完成后控制栏跳一下」。
+                //
+                // 现在挂成 Slider 的 overlay，并用 `offset` 落进下面那 6pt 的行间
+                // 距里：栏高与「加载中」时完全一致，标记回来时不会推动任何东西。
+                .overlay(alignment: .bottom) {
+                    if !model.sponsorMarkers.isEmpty {
+                        IOSPlayerMarkerStrip(markers: model.sponsorMarkers,
+                                             duration: model.duration)
+                            .offset(y: 6)
+                    }
                 }
             }
 
@@ -730,7 +747,13 @@ struct IOSPlayerControlOverlay: View {
         var count = 1                                  // 播放/暂停
         if model.hasDanmakuToggle { count += 2 }       // 弹幕开关 + 弹幕设置
         if model.showsSpeedControl { count += 1 }      // 倍速
-        if !model.qualities.isEmpty { count += 1 }     // 画质
+        // 画质槽位**常驻**（即使清晰度列表还没回来）。
+        //
+        // 它是功能排里唯一一个「加载完成后才可能多出来」的控件：播放地址返回前
+        // `qualities` 为空，若此时不画这个按钮，控件数就是 7 —— 加载完成后变 8，
+        // 自适应宽度从 45.7pt 缩到 39.5pt，整排按钮重新分布，
+        // 用户看到的就是「暂停等图标的左右位置跳一下」。常驻后数量恒为 8。
+        count += 1                                     // 画质
         count += 1                                     // AirPlay
         if model.supportsPictureInPicture { count += 1 }
         count += 1                                     // 全屏
@@ -797,21 +820,24 @@ struct IOSPlayerControlOverlay: View {
                 }
             }
 
-            if !model.qualities.isEmpty {
-                // 画质：原生 popover 卡片
-                cardButton(.quality,
-                           maxSize: Self.choiceCardMaxSize,
-                           label: { barText(shortQualityName(model.currentQualityName ?? "画质"),
-                                            selected: model.presentedPanel == .quality,
-                                            width: width) },
-                           accessibility: "画质") {
-                    choiceList(options: model.qualities.map { quality in
-                        (label: quality.name,
-                         selected: quality.id == model.currentQualityId,
-                         action: { model.selectQuality(quality) })
-                    })
-                }
+            // 画质：**始终占位**（见 `functionControlCount` 的说明）。
+            // 清晰度还没拿到时显示「画质」并禁止点击，但**位置与宽度不变**，
+            // 于是加载完成后按钮不会移位。
+            cardButton(.quality,
+                       maxSize: Self.choiceCardMaxSize,
+                       label: { barText(model.qualities.isEmpty
+                                        ? "画质"
+                                        : shortQualityName(model.currentQualityName ?? "画质"),
+                                        selected: model.presentedPanel == .quality,
+                                        width: width) },
+                       accessibility: "画质") {
+                choiceList(options: model.qualities.map { quality in
+                    (label: quality.name,
+                     selected: quality.id == model.currentQualityId,
+                     action: { model.selectQuality(quality) })
+                })
             }
+            .disabled(model.qualities.isEmpty)
 
             // AirPlay：系统路由选择器，原生入口 + 原生面板，投屏中自己高亮
             RoutePickerButton()
