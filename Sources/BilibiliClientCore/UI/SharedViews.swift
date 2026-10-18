@@ -552,28 +552,35 @@ struct PlayerAspectBox: ViewModifier {
     var maxScreenHeightRatio: CGFloat = PlayerAspectBox.defaultMaxScreenHeightRatio
 
     func body(content: Content) -> some View {
+        #if os(iOS)
+        // iOS 必须给**固定高度**：`UIViewControllerRepresentable` 没有内在尺寸，
+        // `.aspectRatio(.fit)` 对它只是「建议」，画面会被撑满可用空间。
         content.frame(maxWidth: .infinity)
             .frame(height: resolvedHeight)
+        #else
+        // macOS：`NSViewRepresentable` 在 `.aspectRatio(.fit)` 下能正确按 16:9 排版，
+        // 而且高度天然跟着窗口 / 两栏宽度走、窗口变矮时自己缩。这里**不能**套一个
+        // 由屏幕宽度算出来的固定高度：窗口一窄，画面不是超出可用高度，就是把下面的
+        // 内容挤没。曾经这里返回 0，macOS 播放器被整块压成 0 高（v1.12.2 的回归）。
+        content.aspectRatio(aspect, contentMode: .fit)
+        #endif
     }
 
+    #if os(iOS)
     /// 由屏幕尺寸算出的固定高度。
     ///
     /// - 宽度取整屏宽（画面通栏），高度 = 宽 / 比例；
     /// - 再用「屏高 × 比例」封顶，横屏/小屏上不至于占满；
-    /// - 拿不到屏幕尺寸时退回 16:9（不封顶），保证不会塌成 0。
+    /// - 拿不到屏幕尺寸时退回固定 220pt，保证不会塌成 0。
     private var resolvedHeight: CGFloat {
-        #if os(iOS)
         // 用 key window 的 bounds 而不是 UIScreen.main：多窗口/分屏下更准，
         // 且 iOS 15 上取不到时还能退到 UIScreen。
         let screen = Self.keyWindowSize ?? UIScreen.main.bounds.size
         return Self.height(windowSize: screen,
                            aspect: aspect,
                            maxScreenHeightRatio: maxScreenHeightRatio)
-        #else
-        // macOS：由父级宽度决定，这里给 16:9 的占位，外层 `contentWidth()` 会约束宽度
-        return 0
-        #endif
     }
+    #endif
 
     /// 画面盒高度（单一来源）。
     ///
