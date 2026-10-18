@@ -1104,14 +1104,34 @@ struct NativeSegmentedControl: NSViewRepresentable {
 ///
 /// 两代系统行为一致（都是系统分段 + 系统滚动视图），选中态、按下态、无障碍
 /// 朗读全由 UIKit 负责，不是自绘。
+/// 带固有宽度的横向滚动容器。
+///
+/// `UIScrollView` 没有固有尺寸，放进工具栏（`ToolbarItem`）时 SwiftUI 会把它压成
+/// 0 宽 —— 实测整条 UP 栏直接消失。这里把内容宽度当作固有宽度上报，
+/// 工具栏才知道该给它多宽。
+final class ScrollingSegmentScrollView: UIScrollView {
+    var idealWidth: CGFloat = 120
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: idealWidth, height: UIView.noIntrinsicMetric)
+    }
+}
+
 struct ScrollableSegmentedControl: UIViewRepresentable {
     let titles: [String]
     @Binding var selection: Int
     /// 控件高度（`UIScrollView` 没有固有高度，必须由调用点给）。
     var height: CGFloat = 32
+    /// 可用的横向空间（由调用点的 `GeometryReader` 传入）。
+    ///
+    /// 不用 `scroll.bounds.width` 是因为 `updateUIView` 时它可能还没完成首次布局（为 0），
+    /// 拿 0 去比较会让控件宽度算错。
+    var availableWidth: CGFloat = 0
 
-    func makeUIView(context: Context) -> UIScrollView {
-        let scroll = UIScrollView()
+    /// 内容允许的最大宽度：超过就滚动（工具栏里不能无限占位）。
+    var maxWidth: CGFloat = 300
+
+    func makeUIView(context: Context) -> ScrollingSegmentScrollView {
+        let scroll = ScrollingSegmentScrollView()
         scroll.showsHorizontalScrollIndicator = false
         scroll.showsVerticalScrollIndicator = false
         // 内容不满一屏时也允许轻微回弹，手感与系统横向选择器一致
@@ -1127,7 +1147,7 @@ struct ScrollableSegmentedControl: UIViewRepresentable {
         return scroll
     }
 
-    func updateUIView(_ scroll: UIScrollView, context: Context) {
+    func updateUIView(_ scroll: ScrollingSegmentScrollView, context: Context) {
         context.coordinator.selection = $selection
         guard let control = context.coordinator.control else { return }
 
@@ -1147,17 +1167,30 @@ struct ScrollableSegmentedControl: UIViewRepresentable {
             control.selectedSegmentIndex = selection
         }
 
-        // 每段按文字宽度定尺：等分会让长名字（UP 主昵称）被截断
-        let font = UIFont.preferredFont(forTextStyle: .subheadline)
-        for (index, title) in titles.enumerated() where index < control.numberOfSegments {
-            let textWidth = (title as NSString).size(withAttributes: [.font: font]).width
-            control.setWidth(ceil(textWidth) + 26, forSegmentAt: index)
-        }
+        // **不设自定义段宽**：让 `UISegmentedControl` 自己和系统默认规则分摊宽度。
+        // 这样它的外观与「我的」顶部的 `NativeSegmentedControl`（+`fixedSize()`）
+        // 完全一致——同一套系统内边距、同一套圆角和选中态；差别只在外层多了一个
+        // 可横向滚动的 `UIScrollView`，段数多到超屏时才需要滑动。
+        // （早先按「文字宽 + 26pt」逐段设宽，胶囊被撑得比系统样式松一圈。）
+        control.setContentHuggingPriority(.required, for: .horizontal)
+        control.setContentCompressionResistancePriority(.required, for: .horizontal)
         let fitted = control.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-        control.frame = CGRect(x: 0, y: 0,
-                               width: max(fitted.width, 0),
-                               height: max(height, 1))
+
+        // **段数少时铺满、段数多时按内容宽滚动**：
+        // - 内容比可用宽度窄（比如只有「全部」一段）→ 用可用宽度，和「我的」顶部
+        //   那个 `NativeSegmentedControl` 的铺满观感一致；
+        // - 内容更宽（关注了很多 UP）→ 保持内容宽度，交给外层滚动。
+        let usable = availableWidth > 1 ? availableWidth : scroll.bounds.width
+        let width = usable > 1 ? max(fitted.width, usable) : fitted.width
+        control.frame = CGRect(x: 0, y: 0, width: max(width, 1), height: max(height, 1))
         scroll.contentSize = control.frame.size
+
+        // 把内容宽度上报成固有宽度（有上限），工具栏据此决定显示多宽
+        let ideal = min(fitted.width, maxWidth)
+        if abs(scroll.idealWidth - ideal) > 0.5 {
+            scroll.idealWidth = ideal
+            scroll.invalidateIntrinsicContentSize()
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(selection: $selection) }
