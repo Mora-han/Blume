@@ -18,10 +18,10 @@ cd "$(dirname "$0")/.."
 APP_NAME="BilibiliClient"
 PRODUCT="BilibiliClientiOS"          # Package.swift 里的 iOS executableTarget
 ICON_NAME="Bilibiliclient"
-# 图标的**唯一素材来源**是 assets/AppIcons.xcassets（官方经典 appiconset），
-# 由 scripts/gen_ios_appicons.sh 从两份 Icon Composer 素材渲染而来。
-# 不直接编 `.icon`：Xcode 27 会把它写成只有一张 1024 的新式 rendition，
-# iOS 15/16 读不了（见 gen_ios_appicons.sh 顶部说明）。
+# 图标的**唯一素材来源**是 assets/AppIcons.xcassets（官方经典 appiconset，
+# 平铺 PNG、无 alpha、无圆角），由 scripts/gen_ios_appicons.sh 合成。
+# **完全不用** Icon Composer 的 `.icon`：它带 glass / shadow / translucency
+# 这些 iOS 26 特效，会把效果烘进像素，iOS 15/16 判图标无效（OSStatus -54）。
 ICON_SOURCE="assets/AppIcons.xcassets"
 # 备用图标（设置里可切换的浅色版）：名字必须与 AppIconStore 里的
 # `alternateName` 一致，也决定 Info.plist 里 CFBundleAlternateIcons 的键。
@@ -83,7 +83,7 @@ public enum BuildInfo {
 }
 SWIFT
 
-# 图标素材缺失就先从 Icon Composer 源生成（AppIcons.xcassets 受版本控制，
+# 图标素材缺失就先从图层素材合成（AppIcons.xcassets 受版本控制，
 # 正常情况下已存在；这条只为「刚 clone / 改过素材」兜底）。
 if [ ! -d "assets/AppIcons.xcassets" ] || [ ! -d "assets/AppIconFiles" ]; then
   echo "缺少图标素材，先运行 gen_ios_appicons.sh"

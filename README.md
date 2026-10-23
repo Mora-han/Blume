@@ -3,7 +3,7 @@
 一个原生哔哩哔哩客户端，使用 SwiftUI 构建，同时面向 **macOS 与 iPadOS / iOS**：
 业务代码共享一份（`BilibiliClientCore`），只在真正跨不过去的平台能力处做分支。
 
-> 当前版本：**1.12.4** · 最低系统要求：**macOS 26.0** 或 **iOS / iPadOS 15.0**
+> 当前版本：**1.12.5** · 最低系统要求：**macOS 26.0** 或 **iOS / iPadOS 15.0**
 
 ## 功能
 
@@ -100,14 +100,17 @@ macOS 构建产物位于 `dist/`，iOS 产物位于 `dist/ios/`。
 ./scripts/gen_ios_appicons.sh
 ```
 
-它会渲染出 `assets/AppIcons.xcassets`（两个标准 appiconset，各 18 个尺寸、无 alpha）
-和 `assets/AppIconFiles`（包根散图 + `CFBundleIconFiles` 清单），两者都受版本控制。
+它以 `assets/*.icon/Assets/` 里的图层为素材，**自己合成**平铺 PNG，产出：
 
-**不要**把 Icon Composer 的 `.icon` 直接编进 iOS 包：Xcode 27 会把它写成「一张 1024
-的新式 rendition」，iOS 15/16 的 CoreUI 读不了，`setAlternateIconName` 直接回
-permErr（OSStatus -54）。图标必须以经典 appiconset 的形式进 `Assets.car`，同时
-在包根留一整套散图 —— 新旧两条系统管线就都有内容可读。`build_ios_app.sh` 与
-Xcode 的 post-build 阶段都会自动补齐，产物落地前有自检兜底。
+- `assets/AppIcons.xcassets`：两个标准 appiconset，各 18 个尺寸，无 alpha。
+- `assets/AppIconFiles`：包根散图（iOS 15 的旧管线按名字找）。
+
+两者都受版本控制。**App 图标绝对不要用 Icon Composer 的 `.icon`**：icon.json 里带着
+`glass`、`shadow`（0.5）、`translucency`（0.3）、`fill: system-light`，actool 会把这些
+效果和圆角遮罩一起烘进像素——那是 iOS 26 的渲染管线，iOS 15/16 拿到就判图标无效，
+`setAlternateIconName` 回 permErr（OSStatus -54）。经典做法是交给系统一张平铺 PNG，
+圆角由桌面去切。`build_ios_app.sh` 与 Xcode 的 post-build 阶段都会自动补齐散图与
+`CFBundleIconFiles`，产物落地前有自检兜底。
 
 ### 在 Xcode 里连真机调试
 

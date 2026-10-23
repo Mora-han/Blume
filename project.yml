@@ -39,9 +39,9 @@ targets:
       - path: Sources/BilibiliClientiOS
       - path: Sources/BilibiliClientCore/Generated
       # App 图标（主图标 + 设置里可切换的浅色版）：标准 appiconset，18 个尺寸、
-      # 无 alpha，由 scripts/gen_ios_appicons.sh 从两份 Icon Composer 素材生成。
-      # **不**直接编 `.icon`：Xcode 27 会写成只有一张 1024 的新式 rendition，
-      # iOS 15/16 读不了，setAlternateIconName 会回 permErr（-54）。
+      # 无 alpha、无圆角，由 scripts/gen_ios_appicons.sh 从图层素材合成。
+      # **完全不用** Icon Composer 的 `.icon`：它带 glass / shadow / translucency
+      # 这些 iOS 26 特效，会把效果烘进像素，iOS 15/16 判图标无效（-54）。
       # 配合下面的 ASSETCATALOG_COMPILER_APPICON_NAME / ALTERNATE_APPICON_NAMES
       # 写入 CFBundlePrimaryIcon / CFBundleAlternateIcons。
       - path: assets/AppIcons.xcassets
