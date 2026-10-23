@@ -23,8 +23,6 @@ struct IOSSettingsView: View {
     @AppStorage(SponsorPreferences.muteSegmentsKey) private var sponsorMutesSegments = true
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var cacheCleared = false
-    /// 图标切换（iOS 官方换图标能力，见 `AppIconStore`）。
-    @ObservedObject private var iconStore = AppIconStore.shared
 
     private var isCompactWidth: Bool { horizontalSizeClass == .compact }
 
@@ -35,7 +33,6 @@ struct IOSSettingsView: View {
 
     var body: some View {
         Form {
-            iconSection
             appearanceSection
             danmakuSection
             sponsorSection
@@ -43,43 +40,6 @@ struct IOSSettingsView: View {
             favoriteSection
             storageSection
         }
-    }
-
-    // MARK: - 图标
-
-    /// 图标选择：两个样式并排显示预览，点一下即由系统替换桌面图标。
-    ///
-    /// 用并排的预览卡而不是 `Picker`：换图标是**看图选**的事，缩略图比文字直观得多
-    /// （系统「设置」里改壁纸/图标也是这个形态）。选中态用系统强调色描边 + 勾标记。
-    @ViewBuilder
-    private var iconSection: some View {
-        Section {
-            HStack(spacing: 16) {
-                ForEach(AppIconStyle.allCases) { style in
-                    IconChoiceCell(style: style,
-                                   isSelected: iconStore.style == style,
-                                   isEnabled: iconStore.isSupported) {
-                        iconStore.select(style)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.vertical, 6)
-
-            if let message = iconStore.errorMessage {
-                Text(message)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-            }
-        } header: {
-            Text("图标")
-        } footer: {
-            Text(iconStore.isSupported
-                 ? "切换后桌面图标由系统重新绘制，出现在主屏与 App 资源库；已打开的 App 不受影响。"
-                 : "本设备不支持更换图标。")
-        }
-        // 回到前台时对一次系统状态：换图标是系统行为，可能被外部（如恢复备份）改回去。
-        .onAppear { iconStore.refresh() }
     }
 
     // MARK: - 外观
@@ -202,56 +162,6 @@ struct IOSSettingsView: View {
         } header: {
             Text("存储")
         }
-    }
-}
-
-// MARK: - 图标选项
-
-/// 单个图标选项：预览图 + 名称 + 选中态。
-///
-/// 预览图来自 asset catalog（`AppIconPrimary` / `AppIconLight`），由构建脚本从同一份
-/// `.icon` 渲染而来，所以显示的就是系统实际会用的那张图，不会出现「预览与实物不符」。
-private struct IconChoiceCell: View {
-    let style: AppIconStyle
-    let isSelected: Bool
-    let isEnabled: Bool
-    let action: () -> Void
-
-    private var cornerRadius: CGFloat { 13 }
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 8) {
-                Image(style.previewImageName)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: 64, height: 64)
-                    // 图标本身已是圆角方形，这里不再裁剪，只加一层与系统一致的描边。
-                    .overlay {
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(isSelected ? Color.accentColor : Color.primary.opacity(0.12),
-                                          lineWidth: isSelected ? 2.5 : 1)
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        // 选中标记：系统强调色圆底 + 白勾（与列表选中同一套语义）。
-                        if isSelected {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 18))
-                                .foregroundStyle(.white, Color.accentColor)
-                                .offset(x: 5, y: 5)
-                        }
-                    }
-
-                Text(style.label)
-                    .font(.footnote)
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-            }
-        }
-        .buttonStyle(.plain)
-        .disabled(!isEnabled)
-        .opacity(isEnabled ? 1 : 0.4)
-        .accessibilityLabel(style.label)
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 }
 #endif

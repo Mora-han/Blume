@@ -18,23 +18,10 @@ cd "$(dirname "$0")/.."
 APP_NAME="BilibiliClient"
 PRODUCT="BilibiliClientiOS"          # Package.swift 里的 iOS executableTarget
 ICON_NAME="Bilibiliclient"
-# 图标的**唯一素材来源**是 assets/AppIcons.xcassets（官方经典 appiconset，
-# 平铺 PNG、无 alpha、无圆角），由 scripts/gen_ios_appicons.sh 合成。
-# **完全不用** Icon Composer 的 `.icon`：它带 glass / shadow / translucency
-# 这些 iOS 26 特效，会把效果烘进像素，iOS 15/16 判图标无效（OSStatus -54）。
-ICON_SOURCE="assets/AppIcons.xcassets"
-# 备用图标（设置里可切换的浅色版）：名字必须与 AppIconStore 里的
-# `alternateName` 一致，也决定 Info.plist 里 CFBundleAlternateIcons 的键。
-ALTERNATE_ICON_NAME="BilibiliclientLight"
-# 备用图标与主图标同源，都在 AppIcons.xcassets 里（两个 appiconset）。
-ALTERNATE_ICON_SOURCE="assets/BilibiliclientLight.icon"
-ALTERNATE_CATALOG="assets/AppIcons.xcassets"
+ICON_SOURCE="assets/Bilibiliclient.icon"
 # 启动屏底色（命名色 LaunchBackground，白/黑两种外观）：storyboard 按名字引用，必须编进
 # Assets.car，做法是与图标同一趟 actool。
 ASSET_CATALOG="assets/LaunchScreen.xcassets"
-# 设置页的图标预览图集（AppIconPrimary / AppIconLight）。也走同一趟 actool，
-# 免得为了两张缩略图再编一次 Assets.car（同一个包里两份 Assets.car 会互相覆盖）。
-ICON_PREVIEW_CATALOG="assets/AppIconPreviews.xcassets"
 ACTOOL="${ACTOOL:-/Applications/Xcode-beta.app/Contents/Developer/usr/bin/actool}"
 # 系统启动屏本体（storyboard 源文件）。iOS 只认编译产物，必须用 ibtool 编出来再放进包：
 # 放在包根目录与 Base.lproj/ 都能被认到（两个位置都实测过），这里跟 Xcode 自己编译 storyboard
@@ -82,13 +69,6 @@ public enum BuildInfo {
     public static let build = "$BUILD"
 }
 SWIFT
-
-# 图标素材缺失就先从图层素材合成（AppIcons.xcassets 受版本控制，
-# 正常情况下已存在；这条只为「刚 clone / 改过素材」兜底）。
-if [ ! -d "assets/AppIcons.xcassets" ] || [ ! -d "assets/AppIconFiles" ]; then
-  echo "缺少图标素材，先运行 gen_ios_appicons.sh"
-  ./scripts/gen_ios_appicons.sh
-fi
 
 SDKROOT_PATH="$(xcrun --sdk "$SDK_NAME" --show-sdk-path)"
 echo "Using SDK: $SDKROOT_PATH ($TRIPLE)"
@@ -174,47 +154,26 @@ else
   rmdir "$APP_DIR/Frameworks" 2>/dev/null || true
 fi
 
-# ---- 图标 + 启动屏资源 ----
-#
-# 两个图标（主图标 + 设置里可切换的浅色版）都来自 assets/AppIcons.xcassets：
-# 标准的 appiconset，18 个尺寸、无 alpha。**不**直接编 Icon Composer 的 `.icon`——
-# Xcode 27 会把它写成「一张 1024 的新式 rendition」，iOS 15/16 的 CoreUI 读不了，
-# `setAlternateIconName` 直接回 permErr（OSStatus -54）。
-# 启动屏的命名色与图案在同一趟里编进同一个 Assets.car。
-# 预览图（设置页两张缩略图）另见 assets/AppIconPreviews.xcassets。
+# ---- 图标 + 启动屏资源：图标沿用 macOS 的 Icon Composer 资源，actool 直接出 iOS 尺寸与
+# ---- CFBundleIcons；启动屏的命名色与图案在同一趟里编进同一个 Assets.car ----
 ICON_BUILD_DIR="$(mktemp -d)"
 "$ACTOOL" --compile "$ICON_BUILD_DIR" \
   --platform "$SDK_NAME" \
   --minimum-deployment-target 15.0 \
   --app-icon "$ICON_NAME" \
-  --alternate-app-icon "$ALTERNATE_ICON_NAME" \
   --output-partial-info-plist "$ICON_BUILD_DIR/partial.plist" \
-  "$ALTERNATE_CATALOG" \
-  "$ASSET_CATALOG" \
-  "$ICON_PREVIEW_CATALOG" >/dev/null
+  "$ICON_SOURCE" \
+  "$ASSET_CATALOG" >/dev/null
 test -f "$ICON_BUILD_DIR/Assets.car"
 cp "$ICON_BUILD_DIR/Assets.car" "$APP_DIR/Assets.car"
+# 只把图标那几张散落 PNG 拷到 .app 根目录：partial.plist 的 CFBundleIcons 是按文件名引用的，
+# 缺了它们图标不显示。启动屏资源留在 Assets.car 里按名字取，不需要散拷。
+for png in "$ICON_BUILD_DIR"/"$ICON_NAME"*.png; do
+  [ -f "$png" ] && cp "$png" "$APP_DIR/"
+done
 
 # actool 产出的 CFBundleIcons / CFBundleIcons~ipad 直接并进 Info.plist
 ICON_PLIST="$ICON_BUILD_DIR/partial.plist"
-
-# ---- 设置页的图标预览图 ----
-# 预览图直接取 appiconset 里的成熟尺寸（60pt@2x / 76pt@2x~ipad），
-# 与图标本体同一份文件，不会因为两处渲染而漂。产物**受版本控制**
-# （assets/AppIconPreviews.xcassets），这里只刷新。
-render_icon_previews() {
-  local asset_name="$1" file_prefix="$2" imageset="$3"
-  local set_dir="assets/AppIconPreviews.xcassets/$imageset.imageset"
-  local src_dir="$ALTERNATE_CATALOG/$asset_name.appiconset"
-  [ -d "$set_dir" ] && [ -d "$src_dir" ] || return 0
-  for pair in "60x60@2x.png:${file_prefix}@2x.png" "76x76@2x~ipad.png:${file_prefix}@2x~ipad.png"; do
-    local src_name="${pair%%:*}" dst_name="${pair##*:}"
-    local src="$src_dir/$src_name"
-    [ -f "$src" ] && cp "$src" "$set_dir/$dst_name"
-  done
-}
-render_icon_previews "$ICON_NAME" "primary" "AppIconPrimary"
-render_icon_previews "$ALTERNATE_ICON_NAME" "light" "AppIconLight"
 
 # ---- 系统启动屏：ibtool 编译 storyboard ----
 # 编译产物放包根（.storyboardc），与 Xcode 编译同一份源文件的落点一致：
@@ -232,7 +191,7 @@ BUNDLE_ID="${BUNDLE_ID:-com.mora.BilibiliClient}"
 python3 - "$APP_DIR/Info.plist" "$ICON_PLIST" "$VERSION" "$BUILD" "$BUNDLE_ID" "$APP_NAME" <<'PY'
 import plistlib, sys
 
-(out_path, icon_plist_path, version, build, bundle_id, app_name) = sys.argv[1:7]
+out_path, icon_plist_path, version, build, bundle_id, app_name = sys.argv[1:7]
 with open(icon_plist_path, "rb") as f:
     icons = plistlib.load(f)
 
@@ -289,13 +248,6 @@ with open(out_path, "wb") as f:
     plistlib.dump(plist, f)
 print("Wrote", out_path)
 PY
-
-# ---- 图标散图 + CFBundleIconFiles 全量补齐（iOS 15/16 换图标必需）----
-# actool 在 --minimum-deployment-target 15.0 下只产 60x60@2x 与 76x76@2x~ipad 两张散图，
-# 而 iOS 15 的图标服务按 CFBundleIconFiles 的基名 + 设备倍率去包根找 @2x/@3x：
-# 3x 机型上缺 @3x 就报「未能完成操作（OSStatus 错误 -54）」（permErr）。
-# 这个脚本用 actool 在 10.3 目标下产出的**全套**散图补齐，并对四种组合逐一自检。
-./scripts/ios_app_icons.sh "$APP_DIR" --platform "$SDK_NAME"
 
 # ---- 签名 ----
 # 模拟器包必须 ad-hoc 签名才能装；真机 IPA 保持未签名，交给自签工具处理
