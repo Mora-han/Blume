@@ -65,6 +65,13 @@ struct BilibiliTextParser {
 /// 相比裸 `Text(text)`：链接可点、@/# 有样式、文本可选中；多行与 `lineLimit` 行为与
 /// `Text` 逐项一致——底层就是 `Text`，所以父视图给的排版约束（`fixedSize`、
 /// `lineLimit`、`foregroundStyle`）原样生效，调用点不用改。
+///
+/// **必须自带 `.fixedSize(horizontal: false, vertical: true)`**：
+/// 带 `.link` / `textSelection` 的 `Text` 在滚动容器里会按「只排一行」测量自身高度
+/// （横向仍是正确宽度，纵向却只报一行），于是长评论/长简介被压成一行并以省略号结尾
+/// ——用户看到的就是「评论只显示一行，后面都是 …」。这条修饰把纵向改成按真实换行后的
+/// 高度自撑，横向仍服从父级宽度，与 `DynamicDetailView` 里的裸 `Text` 写法一致。
+/// 已有的 `lineLimit(n)` 调用点不受影响：先截到 n 行、再按实际行数撑高。
 struct RichText: View {
     let text: String
     var font: Font = .callout
@@ -75,6 +82,7 @@ struct RichText: View {
         Text(BilibiliTextParser().attributedString(for: text))
             .font(font)
             .lineSpacing(lineSpacing ?? 0)
+            .fixedSize(horizontal: false, vertical: true)
             .modifier(RichTextSelection(selectable: selectable))
     }
 }

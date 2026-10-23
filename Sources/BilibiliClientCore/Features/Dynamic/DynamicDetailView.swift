@@ -79,6 +79,8 @@ struct DynamicDetailView: View {
             .frame(maxWidth: .infinity)
             .padding(24)
         }
+        // 评论同样走自动翻页：滚到接近底部即补下一页，与其余列表页一致
+        .autoLoadMore { await loadMoreComments() }
     }
 
     // MARK: - 内容
@@ -307,6 +309,7 @@ struct DynamicDetailView: View {
                                                          pageSize: 20)
             let fresh = comments.appendUnique(data.replies)
             commentPage += 1
+            // 空页/重复页即到底：自动翻页不会对着同一页反复请求
             hasMoreComments = fresh.count >= 20
         } catch {
             // 首屏失败给重试入口；翻页失败保留 hasMoreComments，用户还能再点一次

@@ -385,6 +385,8 @@ struct VideoDetailView: View {
             .contentWidth(alignment: .leading)
             .padding(.bottom, 24)
         }
+        // 评论区同样走自动翻页：滚到接近底部即补下一页，不再等用户点按钮
+        .autoLoadMore { await loadMoreComments(aid: view.aid) }
     }
 
     /// 画面块：单栏与两栏共用**同一份**修饰链。
@@ -476,6 +478,9 @@ struct VideoDetailView: View {
                     .padding(.horizontal, infoPadding)
                     .padding(.bottom, 24)
                 }
+                // 单栏时评论在本列末尾：滚到底自动补页。两栏时评论在右栏，
+                // 左列没有评论就不挂（否则左右两栏会对同一个评论区分头翻页）。
+                .autoLoadMore(enabled: !wide) { await loadMoreComments(aid: view.aid) }
             }
             .frame(maxWidth: .infinity)
 
@@ -552,6 +557,8 @@ struct VideoDetailView: View {
                     .padding(.horizontal, 20)
                     .padding(.vertical, 12)
             }
+            // 两栏（iPad / 宽窗）时评论在右栏：同样滚到底自动补页
+            .autoLoadMore { await loadMoreComments(aid: view.aid) }
         }
     }
 
@@ -1348,6 +1355,9 @@ struct VideoDetailView: View {
             let data = try await CommentService().videoComments(aid: aid, page: 1)
             comments = data.replies
             commentPage = 1
+            // 判据必须是「有没有内容」而不是「够不够一整页」：这个接口即使 ps=20
+            // 也常常只回 3 条（`nohot=1` 下的热门/置顶过滤），按整页判断会把
+            // 「还有下一页」误判成到底，评论区就再也不翻了。
             hasMoreComments = !data.replies.isEmpty
             commentTotal = data.page?.acount ?? data.page?.count
         } catch {
@@ -1361,9 +1371,11 @@ struct VideoDetailView: View {
         isLoadingComments = true
         do {
             let data = try await CommentService().videoComments(aid: aid, page: commentPage + 1)
-            comments.appendUnique(data.replies)
+            let fresh = comments.appendUnique(data.replies)
             commentPage += 1
-            hasMoreComments = !data.replies.isEmpty
+            // 「没有新增」就到底：接口翻过末尾后会反复回同一批或空页，
+            // 用这条判据挡住自动翻页对着同一页反复请求。
+            hasMoreComments = !fresh.isEmpty
         } catch {
             commentError = error.localizedDescription
         }

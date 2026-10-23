@@ -525,6 +525,18 @@ extension BiliScrollGeometry {
 
 #if os(iOS)
 /// iOS 15 档的滚动几何观察器：找到最近的 `UIScrollView`，KVO 偏移量并跟随尺寸变化。
+///
+/// **定位难点（曾经是「iOS 15 上翻页永远不触发」的唯一根因）**：`.background` 里的
+/// 宿主视图是 SwiftUI 的 `PlatformViewHost`，它在层级上**不是** `UIScrollView` 的后代
+/// ——沿父链往上走只会一路走到窗口，一个 `UIScrollView` 都遇不到。观察器因此从来没
+/// 接上过任何东西，`action` 一次都没被回调，`autoLoadMore` 的三道闸门永远等不到几何。
+///
+/// 所以这里三路兜底，与 `Support/PullToRefresh.swift` 里已经验证过的做法一致：
+/// 1. 父链（万一锚点确实挂在滚动内容内部）；
+/// 2. 从窗口根往下找**包含锚点中心、且面积最小**的 `UIScrollView`（即锚点所在的那个
+///    滚动容器；`.background` 会被撑成容器大小，面积最小者就是它本身）；
+/// 3. 延迟重试若干次：SwiftUI 建层级、导航栏显隐、页面重建都会换掉底层容器，
+///    每次布局回调都核对目标是否还是同一个。
 struct BiliScrollGeometryReader<T: Equatable>: UIViewRepresentable {
     let transform: (BiliScrollGeometry) -> T
     let action: (T, T) -> Void
@@ -537,30 +549,106 @@ struct BiliScrollGeometryReader<T: Equatable>: UIViewRepresentable {
         view.isUserInteractionEnabled = false
         context.coordinator.transform = transform
         context.coordinator.action = action
+        view.scheduleAttachmentAttempts()
         return view
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {
         context.coordinator.transform = transform
         context.coordinator.action = action
+        (uiView as? BindView)?.attachIfNeeded()
+    }
+
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.detach()
     }
 
     final class BindView: UIView {
         weak var coordinator: Coordinator?
+        /// 定位尝试次数上限。不是「找到就停」的计数器：详情页推入时，内层
+        /// `ScrollView` 要等一帧才完成布局，这期间只能找到外层的整页容器——
+        /// 必须允许后续布局回调把目标纠正过来，否则会一直盯着外层容器
+        /// （表现为「评论滚到底没有自动加载」）。
+        private var attempts = 0
 
         override func didMoveToSuperview() {
             super.didMoveToSuperview()
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let coordinator else { return }
-                var node: UIView? = self.superview
-                while let current = node {
-                    if let scroll = current as? UIScrollView {
-                        coordinator.attach(scroll)
-                        return
-                    }
-                    node = current.superview
+            attachIfNeeded()
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            attachIfNeeded()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            attachIfNeeded()
+        }
+
+        func scheduleAttachmentAttempts() {
+            // 覆盖「页面推入 / 换档 / 转屏」几个容易换掉底层容器的时机
+            for delay in [0.05, 0.2, 0.5, 1.0, 1.8, 3.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    self?.attachIfNeeded()
                 }
             }
+        }
+
+        /// 确保此刻接在**最合适**的那个 `UIScrollView` 上。
+        ///
+        /// 判据分两种情况：
+        /// - **已经接上**：只有在确实找到了**另一个更小的、包含锚点**的容器时才切换
+        ///   （详情页那种「外层整页容器 + 内层信息区容器」的嵌套，早期会误接外层）。
+        ///   找不到更好的就保持现状——绝不能因为「锚点当前滚出了可视区」就拆掉重接，
+        ///   那样用户在顶部滚到评论时会在半途失联（一次 detach 之后如果定位失败，
+        ///   几何就再也不会更新了）。
+        /// - **还没接上**：直接定位，找不到就等下一次布局回调。
+        func attachIfNeeded() {
+            guard let coordinator else { return }
+            if let current = coordinator.scrollView, current.window === window {
+                if let better = locateScrollView(), better !== current,
+                   area(of: better) < area(of: current) {
+                    coordinator.attach(better)
+                }
+                return
+            }
+            guard attempts < 240 else { return }
+            attempts += 1
+            guard let scroll = locateScrollView() else { return }
+            coordinator.attach(scroll)
+        }
+
+        private func area(of scroll: UIScrollView) -> CGFloat {
+            let size = scroll.convert(scroll.bounds, to: nil).size
+            return size.width * size.height
+        }
+
+        private func locateScrollView() -> UIScrollView? {
+            // 1) 父链
+            var node: UIView? = superview
+            while let current = node {
+                if let scroll = current as? UIScrollView { return scroll }
+                node = current.superview
+            }
+            // 2) 从窗口根找「包含锚点中心且面积最小」的 UIScrollView
+            guard let window else { return nil }
+            let center = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: window)
+            var best: (view: UIScrollView, area: CGFloat)?
+            func walk(_ view: UIView) {
+                if let scroll = view as? UIScrollView {
+                    let frameInWindow = scroll.convert(scroll.bounds, to: window)
+                    if frameInWindow.contains(center) {
+                        let area = frameInWindow.width * frameInWindow.height
+                        if best == nil || area < best!.area {
+                            best = (scroll, area)
+                        }
+                    }
+                }
+                view.subviews.forEach(walk)
+            }
+            walk(window)
+            return best?.view
         }
     }
 
@@ -568,11 +656,15 @@ struct BiliScrollGeometryReader<T: Equatable>: UIViewRepresentable {
         var transform: (BiliScrollGeometry) -> T = { _ in fatalError() }
         var action: (T, T) -> Void = { _, _ in }
 
-        private weak var scrollView: UIScrollView?
+        private(set) weak var scrollView: UIScrollView?
         private var offsetObservation: NSKeyValueObservation?
         private var hasPrevious = false
         private var previous: T?
         private var observers: [NSObjectProtocol] = []
+
+        func isAttached(to scroll: UIScrollView) -> Bool {
+            scrollView === scroll
+        }
 
         func attach(_ scroll: UIScrollView) {
             guard scrollView !== scroll else { return }
@@ -582,6 +674,7 @@ struct BiliScrollGeometryReader<T: Equatable>: UIViewRepresentable {
                 self?.publish()
             }
             scroll.addObserver(self, forKeyPath: "contentSize", options: [.new], context: nil)
+            scroll.addObserver(self, forKeyPath: "contentInset", options: [.new], context: nil)
             let center = NotificationCenter.default
             observers.append(center.addObserver(forName: UIDevice.orientationDidChangeNotification,
                                                object: nil, queue: .main) { [weak self] _ in
@@ -594,6 +687,7 @@ struct BiliScrollGeometryReader<T: Equatable>: UIViewRepresentable {
             offsetObservation?.invalidate()
             offsetObservation = nil
             scrollView?.removeObserver(self, forKeyPath: "contentSize")
+            scrollView?.removeObserver(self, forKeyPath: "contentInset")
             observers.forEach(NotificationCenter.default.removeObserver)
             observers.removeAll()
             scrollView = nil

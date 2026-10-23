@@ -256,28 +256,43 @@ struct LoadMoreFooter: View {
 extension View {
     /// 滚动接近底部时自动加载下一页：剩余可滚动距离不足 threshold 即触发。
     ///
-    /// 三个闸门缺一不可（曾经的实现只有 `remaining < threshold`，实测一次搜索能
+    /// 三道闸门缺一不可（曾经的实现只有 `remaining < threshold`，实测一次搜索能
     /// 连翻 50 页、推荐流每 400ms 打一个请求——请求风暴正是把 B 站搜索限流撞开的
     /// 直接原因）：
     ///
     /// 1. **必须滚动过**（offset > 0）：停在顶部时 `remaining` 天然偏小，不设这道
     ///    闸门就会在首屏加载完后不停预取；
     /// 2. **单飞**：一次只允许一个加载在途，几何变化连发也不会排队堆请求；
-    /// 3. **配额**：每次「贴近底部」最多自动补 5 页，剩余距离回到阈值以上才重置——
-    ///    即便某个滚动容器报的 contentSize 不可靠，也翻不出去。
+    /// 3. **配额**：一次连续贴底最多自动补 5 页，翻页成功会把这一格还回去。
     ///
-    /// 用户主动滚动 / 点「加载更多」按钮不受配额影响。
-    func autoLoadMore(threshold: CGFloat = 2000, load: @escaping () async -> Void) -> some View {
-        modifier(AutoLoadMoreModifier(threshold: threshold, load: load))
+    /// 第 3 道的重置判据曾经是「remaining 回到阈值以上」——这正是「下拉到一定程度
+    /// 就到头了」的根因：一路拖到底、不往回滚时，每翻一页追加的内容又把 remaining
+    /// 推高到阈值以上，于是配额永远清不掉，补满 5 页后闸门**永久**关闭；底部随即
+    /// 显示「没有更多内容了」，其实后面还有几十页。现在改成：
+    /// - 只在**真正离开底部**（remaining 超过阈值 + 一屏）才整体清零；
+    /// - 翻页有结果就把预算还回去，用户还在底部就继续补，请求风暴由「单飞」挡住。
+    /// - Parameter enabled: 传 `false` 时完全不挂（同一个评论区可能同时存在两个
+    ///   滚动容器，比如单栏左列与两栏右栏；只让真正装着评论的那个去翻页）。
+    func autoLoadMore(threshold: CGFloat = 2000,
+                      enabled: Bool = true,
+                      load: @escaping () async -> Void) -> some View {
+        modifier(AutoLoadMoreModifier(threshold: threshold, enabled: enabled, load: load))
     }
 }
 
 private struct AutoLoadMoreModifier: ViewModifier {
     let threshold: CGFloat
+    let enabled: Bool
     let load: () async -> Void
 
+    /// 一次连续贴底最多自动补几页（`contentSize` 报错时的兜底闸门）。
+    private static let autoBudget = 5
+
     @State private var inFlight = false
+    /// 本轮连续贴底已经用掉的预算格数。
     @State private var autoCount = 0
+    /// 在途那一页发起时的内容高度。`nil` = 当前没有待核对的翻页。
+    @State private var pendingContent: CGFloat?
 
     private struct Signal: Equatable {
         let remaining: CGFloat
@@ -298,8 +313,21 @@ private struct AutoLoadMoreModifier: ViewModifier {
                     container: geometry.containerSize.height
                 )
             } action: { _, signal in
-                if signal.remaining >= threshold {
-                    // 离开底部区域：重置这一轮的预取配额
+                guard enabled else { return }
+                // 核对上一页：真的翻出了内容就把那一格预算还回去。
+                //
+                // 必须在几何回调里核对，不能在 `Task` 里 `await load()` 之后读
+                // `@State`：那样读到的是闭包捕获的旧值，归还从不生效（实测
+                // `autoCount` 一路涨到 5，第 6 页起静默停住）。几何回调与
+                // `inFlight` 走同一套状态读写，可靠。
+                if let before = pendingContent {
+                    pendingContent = nil
+                    if signal.content > before + 1 { autoCount = max(0, autoCount - 1) }
+                }
+                // 真离开底部（往回滚出一屏以上）才把配额整体清零。
+                // 绝不能用「remaining 变大」当判据：翻页成功本身就会让它变大，
+                // 那样配额永远清不掉——正是「下拉到一定程度就到头了」的根因。
+                if signal.remaining >= threshold + signal.container {
                     autoCount = 0
                 }
                 // 「贴近底部」= 用户滚动过，或内容整个塞得下视口（最后几条不足一屏时
@@ -308,9 +336,13 @@ private struct AutoLoadMoreModifier: ViewModifier {
                 guard signal.remaining < threshold,
                       nearBottom,
                       !inFlight,
-                      autoCount < 5 else { return }
+                      autoCount < Self.autoBudget else { return }
                 inFlight = true
                 autoCount += 1
+                // 记下发起时的内容高度，下一次几何回调据此判断这页是否成功。
+                // 失败的页会真的消耗一格预算：绝不在失败后立刻重试，那会对着
+                // 限流中的接口打连环请求（本模块历史上最严重的问题）。
+                pendingContent = signal.content
                 Task {
                     await load()
                     inFlight = false
@@ -383,7 +415,7 @@ struct FlowLayout: View {
     }
 
     var body: some View {
-        if #available(iOS 16.0, macOS 13.0, *) {
+        if #available(iOS 16.0, macOS 13.0, *), BiliCompat.hasModern(.modernLayout) {
             NativeFlowLayout(spacing: spacing, content: content)
         } else {
             LegacyFlowLayout(spacing: spacing, content: content)
@@ -447,16 +479,46 @@ private struct NativeFlowLayoutRep: Layout {
 /// 每个子视图先用一个隐藏的量尺测出自身尺寸（`fixedSize` 后取宽度），再按同一套
 /// 规则分行。量尺与渲染是同一批子视图实例，`@State`/`@Environment` 都跟着走，
 /// 不会出现「量的是 A、画的是 B」。
+///
+/// **可用宽度必须用 `.background` 里的量尺取，不能套一层 `GeometryReader`**：
+/// `GeometryReader` 没有内在尺寸，它会把父级给的可用高度整块吃掉——放在
+/// `ScrollView` 的内容里就是「标签下面拖出整整一屏空白」，而且它连宽度都不上报给
+/// 排版，首帧分行必然算错。`.background` 不参与父级的尺寸提议，量到宽度却不撑高度。
 private struct LegacyFlowLayout: View {
     var spacing: CGFloat = 8
     let content: () -> AnyView
 
+    /// 测出来的内容高度。`GeometryReader` 自己没有内在高度，会吃掉父级给的**全部**
+    /// 可用高度——放在 `ScrollView` 里就是标签下面拖出整整一屏空白，同时把后面的
+    /// 评论挤出可视区、压成一行（「简介区域一大段空白」「评论只显示一行」两个
+    /// 现象是同一个根因）。所以这里把真实高度量回来再写进 `frame(height:)`。
+    @State private var contentHeight: CGFloat = 0
+
     var body: some View {
         GeometryReader { proxy in
+            // 宽度取 `GeometryReader` 的提议宽度：它由父级给出，与内容是否溢出无关。
             _VariadicView.Tree(LegacyFlowRoot(spacing: spacing, available: proxy.size.width)) {
                 content()
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                // 这里量的是**行堆栈自身**的高度，正是我们要的那一维；
+                // 宽度不参与，所以不存在「越量越宽」的自我循环。
+                GeometryReader { inner in
+                    Color.clear.preference(key: LegacyFlowHeightKey.self, value: inner.size.height)
+                }
+            }
         }
+        // 首帧还没有测量值时先占 1pt：绝不占用整屏，测到后立刻长到真实高度。
+        .frame(height: contentHeight > 0 ? contentHeight : 1)
+        .onPreferenceChange(LegacyFlowHeightKey.self) { contentHeight = $0 }
+    }
+}
+
+private struct LegacyFlowHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 
@@ -503,15 +565,24 @@ private struct LegacyFlowRows: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// 分行：宽度未知（首帧还没量到）时先全部放一行，量完立刻重排。
+    /// 分行：可用宽度还没量到（首帧）时先全部排进一行，量到后下一帧立刻重排。
+    ///
+    /// 这里不能用「宽度 0」硬算：0 宽的项会让 `x + width > available` 从第二项起
+    /// 恒成立，首帧会渲染成一列（每个胶囊各占一行），随后再跳回收拢的排版——
+    /// 视觉上就是标签区一进页面先拉高、再塌回去。所以宽度未知时明确走「单行」。
     private var rows: [[Int]] {
+        guard available > 0 else {
+            return items.isEmpty ? [] : [Array(items.indices)]
+        }
         var result: [[Int]] = []
         var current: [Int] = []
         var x: CGFloat = 0
         for index in items.indices {
-            // 没量到宽度时按 0 处理：首帧「都在一行」，随后一帧内就修正为正确分行
+            // 单项宽度没量到（极少见）就按 0 处理：宁可先挤在一行，也不拆成两行
             let width = widths[index] ?? 0
-            if x > 0, x + width > available {
+            // 1pt 容差：宽度是四舍五入后的像素值，边界上「正好放得下」的那一项
+            // 会被判成放不下而挤到下一行（表现为最后一个胶囊被裁、右边缘忽宽忽窄）。
+            if x > 0, x + width > available + 1 {
                 result.append(current)
                 current = []
                 x = 0
