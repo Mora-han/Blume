@@ -51,6 +51,62 @@ public enum AppIconStyle: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// 包内图标资源自检。
+///
+/// iOS 15 / 16 换图标走旧管线：按 `CFBundleIconFiles` 里的**基名 + 设备倍率**
+/// 去包根找散图（`<基名>@2x.png` / `@3x.png` / `@2x~ipad.png`），缺一个就整体失败，
+/// 而系统只回一句 permErr（-54），不说是哪个文件。这里把同一套规则复刻一遍，
+/// 让失败原因当场可读。
+enum BundleIconAudit {
+    /// 当前设备族对应的 Info.plist 键。
+    private static var iconsKey: String {
+        UIDevice.current.userInterfaceIdiom == .pad ? "CFBundleIcons~ipad" : "CFBundleIcons"
+    }
+
+    /// 这套样式在 plist 里的条目（主图标取 `CFBundlePrimaryIcon`，备用取同名键）。
+    private static func entry(for style: AppIconStyle) -> [String: Any]? {
+        guard let icons = Bundle.main.object(forInfoDictionaryKey: iconsKey) as? [String: Any] else {
+            return nil
+        }
+        guard let name = style.alternateName else {
+            return icons["CFBundlePrimaryIcon"] as? [String: Any]
+        }
+        let alternates = icons["CFBundleAlternateIcons"] as? [String: Any]
+        return alternates?[name] as? [String: Any]
+    }
+
+    /// 该样式缺失的资源；空数组表示系统该找的文件都在。
+    static func missingPieces(style: AppIconStyle) -> [String] {
+        guard let entry = entry(for: style) else {
+            return ["\(iconsKey) 里没有 \(style.label) 的条目"]
+        }
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        guard let bases = entry["CFBundleIconFiles"] as? [String], !bases.isEmpty else {
+            return ["\(style.label) 缺 CFBundleIconFiles（iOS 15/16 只认这份清单）"]
+        }
+        var gaps: [String] = []
+        for base in bases {
+            // 与系统同样的找法：满足任意一个倍率即可；iPad 还要求 ~ipad 变体。
+            var candidates = ["\(base)@2x.png", "\(base)@3x.png", "\(base).png"]
+            if isPad { candidates.insert("\(base)@2x~ipad.png", at: 0) }
+            let found = candidates.contains { resourceExists($0) }
+            if !found { gaps.append("缺 \(base) 散图") }
+        }
+        return gaps
+    }
+
+    private static func resourceExists(_ filename: String) -> Bool {
+        let url = Bundle.main.bundleURL.appendingPathComponent(filename)
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    /// 一行可进日志的现状：清单有几项、缺几项。
+    static func describe(style: AppIconStyle) -> String {
+        let gaps = missingPieces(style: style)
+        return gaps.isEmpty ? "清单完整" : gaps.joined(separator: ",")
+    }
+}
+
 /// 图标切换。用 iOS 官方的 `setAlternateIconName` 完成，其余交给系统。
 @MainActor
 public final class AppIconStore: ObservableObject {
@@ -90,7 +146,7 @@ public final class AppIconStore: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 if let error {
-                    self.errorMessage = error.localizedDescription
+                    self.errorMessage = Self.diagnose(error, style: style)
                 } else {
                     self.errorMessage = nil
                     self.style = style
@@ -99,9 +155,27 @@ public final class AppIconStore: ObservableObject {
                     "style": .string(style.rawValue),
                     "systemName": .string(UIApplication.shared.alternateIconName ?? "primary"),
                     "ok": .string(error == nil ? "1" : "0"),
+                    "detail": .string(BundleIconAudit.describe(style: style)),
                 ])
             }
         }
+    }
+
+    /// 把系统的错误翻译成能直接拿去排查的话。
+    ///
+    /// iOS 15 换图标失败只会给一句「未能完成操作（OSStatus 错误 -54）」（permErr），
+    /// 它本身不含任何线索：真正的意思是「按 `CFBundleIconFiles` 的基名去包根找散图，
+    /// 没找到」。所以失败时顺手把包里的图标清单核一遍，把缺口写进提示，
+    /// 免得又要连 Mac 抓日志才知道是哪个文件缺了。
+    private static func diagnose(_ error: Error, style: AppIconStyle) -> String {
+        let nsError = error as NSError
+        var text = nsError.localizedDescription
+        if nsError.domain == NSOSStatusErrorDomain {
+            text += "（OSStatus \(nsError.code)）"
+        }
+        let gaps = BundleIconAudit.missingPieces(style: style)
+        if gaps.isEmpty { return text }
+        return text + "\n图标资源不全：" + gaps.joined(separator: "；")
     }
 
     /// `-setIcon <primary|light>`：启动后台切换图标（截图/自动化验证用）。

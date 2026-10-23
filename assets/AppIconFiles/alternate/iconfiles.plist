@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIcons</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array>
+				<string>BilibiliclientLight20x20</string>
+				<string>BilibiliclientLight29x29</string>
+				<string>BilibiliclientLight40x40</string>
+				<string>BilibiliclientLight60x60</string>
+				<string>BilibiliclientLight1024x1024</string>
+			</array>
+			<key>CFBundleIconName</key>
+			<string>BilibiliclientLight</string>
+		</dict>
+	</dict>
+	<key>CFBundleIcons~ipad</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array>
+				<string>BilibiliclientLight20x20</string>
+				<string>BilibiliclientLight29x29</string>
+				<string>BilibiliclientLight40x40</string>
+				<string>BilibiliclientLight76x76</string>
+				<string>BilibiliclientLight83.5x83.5</string>
+			</array>
+			<key>CFBundleIconName</key>
+			<string>BilibiliclientLight</string>
+		</dict>
+	</dict>
+</dict>
+</plist>

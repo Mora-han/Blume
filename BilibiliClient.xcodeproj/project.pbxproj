@@ -10,26 +10,56 @@
 		00789899A4BB5FC854F4B154 /* BuildInfo.generated.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B4838F70C57CA600C3C2C0B /* BuildInfo.generated.swift */; };
 		2E8805C815D39F0118F7C984 /* BilibiliClientCore in Frameworks */ = {isa = PBXBuildFile; productRef = 20B8A82986D4E3CF0E270571 /* BilibiliClientCore */; };
 		38A0F4CA915B72F08A942193 /* LaunchOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38C0791E6CC74FA5DB401537 /* LaunchOverlay.swift */; };
+		60B7C3C11ACB11975D3D4840 /* AppIconAlt.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E0A9CD068906DA05135AC065 /* AppIconAlt.xcassets */; };
 		70FE0C80628D5E86459EBB60 /* AppIconPreviews.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 9BAC19569882D97E1627241C /* AppIconPreviews.xcassets */; };
 		8493D7EA87FF73C61A14C42B /* Bilibiliclient.icon in Resources */ = {isa = PBXBuildFile; fileRef = 3FE99A0985E031C293BCE2B8 /* Bilibiliclient.icon */; };
 		CADCA4ED493653130B18DBAF /* splash-art.png in Resources */ = {isa = PBXBuildFile; fileRef = FC19C91BFDAEC521C2088E6E /* splash-art.png */; };
-		E1DD36D679B4D29692929E5E /* BilibiliclientLight.icon in Resources */ = {isa = PBXBuildFile; fileRef = C2FB6504F99FFCBF09BBB9D2 /* BilibiliclientLight.icon */; };
 		E3EDD1B2A8F9946AB1170B40 /* BilibiliClientiOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1777E85443A0453F8EA7ABC5 /* BilibiliClientiOSApp.swift */; };
 		F61AC1945079CDAF6A9C7A05 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 26CF4E260F207B2E6AC5C593 /* LaunchScreen.storyboard */; };
 		FC63BAC0F9AFF5A153713BF3 /* LaunchScreen.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 58A2CAB117EAF480F1556E00 /* LaunchScreen.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		066AD904275712E80B3606AE /* BilibiliclientLight60x60@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "BilibiliclientLight60x60@3x.png"; sourceTree = "<group>"; };
 		1777E85443A0453F8EA7ABC5 /* BilibiliClientiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BilibiliClientiOSApp.swift; sourceTree = "<group>"; };
+		20A92B9B40D9CC3E2ECB1149 /* BilibiliclientLight40x40@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "BilibiliclientLight40x40@2x.png"; sourceTree = "<group>"; };
+		250855E2A86912F70F7BEBE7 /* BilibiliclientLight60x60@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "BilibiliclientLight60x60@2x.png"; sourceTree = "<group>"; };
 		26CF4E260F207B2E6AC5C593 /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
+		26F8D2FC54EB6A6842EC1A19 /* Bilibiliclient76x76@2x~ipad.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "Bilibiliclient76x76@2x~ipad.png"; sourceTree = "<group>"; };
+		272AFEBEEB62AF6654C7C22E /* BilibiliclientLight40x40@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "BilibiliclientLight40x40@3x.png"; sourceTree = "<group>"; };
+		2BE150458A650C75191C6F6F /* BilibiliclientLight40x40@2x~ipad.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "BilibiliclientLight40x40@2x~ipad.png"; sourceTree = "<group>"; };
 		38C0791E6CC74FA5DB401537 /* LaunchOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchOverlay.swift; sourceTree = "<group>"; };
+		3CA1CCC6A83F6537AB25683E /* BilibiliclientLight29x29@2x~ipad.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "BilibiliclientLight29x29@2x~ipad.png"; sourceTree = "<group>"; };
+		3F20CF54886539E9EB3E5B52 /* iconfiles.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = iconfiles.plist; sourceTree = "<group>"; };
 		3FE99A0985E031C293BCE2B8 /* Bilibiliclient.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = Bilibiliclient.icon; sourceTree = "<group>"; };
+		43CD0ABF508A54003B40C560 /* Bilibiliclient29x29@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "Bilibiliclient29x29@3x.png"; sourceTree = "<group>"; };
+		4B9DD06A5837B67F65D3FE73 /* BilibiliclientLight76x76@2x~ipad.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "BilibiliclientLight76x76@2x~ipad.png"; sourceTree = "<group>"; };
+		589B9A4E685EDBD2AB3FDE0D /* Bilibiliclient60x60@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "Bilibiliclient60x60@3x.png"; sourceTree = "<group>"; };
 		58A2CAB117EAF480F1556E00 /* LaunchScreen.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = LaunchScreen.xcassets; sourceTree = "<group>"; };
+		5989628176AC1984B5543E25 /* Bilibiliclient1024x1024.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Bilibiliclient1024x1024.png; sourceTree = "<group>"; };
+		5D03B23FBDA262F8847387CB /* BilibiliclientLight20x20@2x~ipad.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "BilibiliclientLight20x20@2x~ipad.png"; sourceTree = "<group>"; };
+		6657B0B0CF496284F1419E86 /* Bilibiliclient20x20@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "Bilibiliclient20x20@2x.png"; sourceTree = "<group>"; };
 		6B4838F70C57CA600C3C2C0B /* BuildInfo.generated.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuildInfo.generated.swift; sourceTree = "<group>"; };
+		764F7B43C013129FF5B49BB5 /* BilibiliclientLight1024x1024.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = BilibiliclientLight1024x1024.png; sourceTree = "<group>"; };
+		7CA2C4AFDCC4730D0D697E39 /* Bilibiliclient40x40@2x~ipad.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "Bilibiliclient40x40@2x~ipad.png"; sourceTree = "<group>"; };
+		90AFD7FCB9E48FE5C75EE82A /* BilibiliclientLight20x20@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "BilibiliclientLight20x20@3x.png"; sourceTree = "<group>"; };
 		9BAC19569882D97E1627241C /* AppIconPreviews.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = AppIconPreviews.xcassets; sourceTree = "<group>"; };
 		B8208803DD786236B3154DD3 /* BilibiliClient */ = {isa = PBXFileReference; lastKnownFileType = folder; name = BilibiliClient; path = .; sourceTree = SOURCE_ROOT; };
-		C2FB6504F99FFCBF09BBB9D2 /* BilibiliclientLight.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = BilibiliclientLight.icon; sourceTree = "<group>"; };
-		F195D083E36F51B7A606BC96 /* BilibiliClient.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BilibiliClient.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB4DC9670E9AD5BF8177B842 /* BilibiliclientLight20x20@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "BilibiliclientLight20x20@2x.png"; sourceTree = "<group>"; };
+		BDDDC05ADA107155896B6F64 /* Bilibiliclient29x29@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "Bilibiliclient29x29@2x.png"; sourceTree = "<group>"; };
+		C306DF8F9E786AA3A81D5A8D /* Bilibiliclient83.5x83.5@2x~ipad.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "Bilibiliclient83.5x83.5@2x~ipad.png"; sourceTree = "<group>"; };
+		C4985CA402EF079E046507CD /* Bilibiliclient40x40@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "Bilibiliclient40x40@2x.png"; sourceTree = "<group>"; };
+		C501B8298311B4075B91B749 /* Bilibiliclient20x20@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "Bilibiliclient20x20@3x.png"; sourceTree = "<group>"; };
+		C957EDA403E1E6BC2D64147A /* iconfiles.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = iconfiles.plist; sourceTree = "<group>"; };
+		D4DB45C94D8552CBAF61DB51 /* Bilibiliclient60x60@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "Bilibiliclient60x60@2x.png"; sourceTree = "<group>"; };
+		D5561ED56ECCB69CF06EDCA8 /* Bilibiliclient20x20@2x~ipad.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "Bilibiliclient20x20@2x~ipad.png"; sourceTree = "<group>"; };
+		E0A9CD068906DA05135AC065 /* AppIconAlt.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = AppIconAlt.xcassets; sourceTree = "<group>"; };
+		E6229369DF91365743A235BC /* BilibiliclientLight83.5x83.5@2x~ipad.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "BilibiliclientLight83.5x83.5@2x~ipad.png"; sourceTree = "<group>"; };
+		E8ACF3E3613CA1A659295940 /* Bilibiliclient29x29@2x~ipad.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "Bilibiliclient29x29@2x~ipad.png"; sourceTree = "<group>"; };
+		EB0AF5FF2E9431F6181D58D4 /* BilibiliclientLight29x29@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "BilibiliclientLight29x29@2x.png"; sourceTree = "<group>"; };
+		F195D083E36F51B7A606BC96 /* BilibiliClient.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = BilibiliClient.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F50113BD9CA37EA4111FA0D6 /* Bilibiliclient40x40@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "Bilibiliclient40x40@3x.png"; sourceTree = "<group>"; };
+		F9502082B3F8240DDC9518A6 /* BilibiliclientLight29x29@3x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "BilibiliclientLight29x29@3x.png"; sourceTree = "<group>"; };
 		FC19C91BFDAEC521C2088E6E /* splash-art.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "splash-art.png"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -63,6 +93,15 @@
 			path = Sources;
 			sourceTree = "<group>";
 		};
+		44103E9D23415940E745E76E /* AppIconFiles */ = {
+			isa = PBXGroup;
+			children = (
+				FEFD0A3614CF37EFC73C8B83 /* alternate */,
+				8F2C7354BB71171AE7139DF9 /* primary */,
+			);
+			path = AppIconFiles;
+			sourceTree = "<group>";
+		};
 		5D93443B05B6C01B5DB75FEA /* Products */ = {
 			isa = PBXGroup;
 			children = (
@@ -77,6 +116,28 @@
 				B8208803DD786236B3154DD3 /* BilibiliClient */,
 			);
 			name = Packages;
+			sourceTree = "<group>";
+		};
+		8F2C7354BB71171AE7139DF9 /* primary */ = {
+			isa = PBXGroup;
+			children = (
+				6657B0B0CF496284F1419E86 /* Bilibiliclient20x20@2x.png */,
+				D5561ED56ECCB69CF06EDCA8 /* Bilibiliclient20x20@2x~ipad.png */,
+				C501B8298311B4075B91B749 /* Bilibiliclient20x20@3x.png */,
+				BDDDC05ADA107155896B6F64 /* Bilibiliclient29x29@2x.png */,
+				E8ACF3E3613CA1A659295940 /* Bilibiliclient29x29@2x~ipad.png */,
+				43CD0ABF508A54003B40C560 /* Bilibiliclient29x29@3x.png */,
+				C4985CA402EF079E046507CD /* Bilibiliclient40x40@2x.png */,
+				7CA2C4AFDCC4730D0D697E39 /* Bilibiliclient40x40@2x~ipad.png */,
+				F50113BD9CA37EA4111FA0D6 /* Bilibiliclient40x40@3x.png */,
+				D4DB45C94D8552CBAF61DB51 /* Bilibiliclient60x60@2x.png */,
+				589B9A4E685EDBD2AB3FDE0D /* Bilibiliclient60x60@3x.png */,
+				26F8D2FC54EB6A6842EC1A19 /* Bilibiliclient76x76@2x~ipad.png */,
+				C306DF8F9E786AA3A81D5A8D /* Bilibiliclient83.5x83.5@2x~ipad.png */,
+				5989628176AC1984B5543E25 /* Bilibiliclient1024x1024.png */,
+				C957EDA403E1E6BC2D64147A /* iconfiles.plist */,
+			);
+			path = primary;
 			sourceTree = "<group>";
 		};
 		910B9CD86B63994552A524D8 /* Generated */ = {
@@ -109,10 +170,11 @@
 		CA215DC934842823A1559D39 /* assets */ = {
 			isa = PBXGroup;
 			children = (
+				E0A9CD068906DA05135AC065 /* AppIconAlt.xcassets */,
 				9BAC19569882D97E1627241C /* AppIconPreviews.xcassets */,
 				3FE99A0985E031C293BCE2B8 /* Bilibiliclient.icon */,
-				C2FB6504F99FFCBF09BBB9D2 /* BilibiliclientLight.icon */,
 				58A2CAB117EAF480F1556E00 /* LaunchScreen.xcassets */,
+				44103E9D23415940E745E76E /* AppIconFiles */,
 			);
 			path = assets;
 			sourceTree = "<group>";
@@ -134,6 +196,28 @@
 			path = App;
 			sourceTree = "<group>";
 		};
+		FEFD0A3614CF37EFC73C8B83 /* alternate */ = {
+			isa = PBXGroup;
+			children = (
+				BB4DC9670E9AD5BF8177B842 /* BilibiliclientLight20x20@2x.png */,
+				5D03B23FBDA262F8847387CB /* BilibiliclientLight20x20@2x~ipad.png */,
+				90AFD7FCB9E48FE5C75EE82A /* BilibiliclientLight20x20@3x.png */,
+				EB0AF5FF2E9431F6181D58D4 /* BilibiliclientLight29x29@2x.png */,
+				3CA1CCC6A83F6537AB25683E /* BilibiliclientLight29x29@2x~ipad.png */,
+				F9502082B3F8240DDC9518A6 /* BilibiliclientLight29x29@3x.png */,
+				20A92B9B40D9CC3E2ECB1149 /* BilibiliclientLight40x40@2x.png */,
+				2BE150458A650C75191C6F6F /* BilibiliclientLight40x40@2x~ipad.png */,
+				272AFEBEEB62AF6654C7C22E /* BilibiliclientLight40x40@3x.png */,
+				250855E2A86912F70F7BEBE7 /* BilibiliclientLight60x60@2x.png */,
+				066AD904275712E80B3606AE /* BilibiliclientLight60x60@3x.png */,
+				4B9DD06A5837B67F65D3FE73 /* BilibiliclientLight76x76@2x~ipad.png */,
+				E6229369DF91365743A235BC /* BilibiliclientLight83.5x83.5@2x~ipad.png */,
+				764F7B43C013129FF5B49BB5 /* BilibiliclientLight1024x1024.png */,
+				3F20CF54886539E9EB3E5B52 /* iconfiles.plist */,
+			);
+			path = alternate;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -144,6 +228,7 @@
 				08A2341484FDFFC43A780C8D /* Sources */,
 				B12771BB8CD81F5B08117A78 /* Resources */,
 				E0CCA1EA0D7059A6477084A1 /* Frameworks */,
+				29F943DB1324851C5871B0D5 /* 补全 iOS 图标散图与清单 */,
 			);
 			buildRules = (
 			);
@@ -199,9 +284,9 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				60B7C3C11ACB11975D3D4840 /* AppIconAlt.xcassets in Resources */,
 				70FE0C80628D5E86459EBB60 /* AppIconPreviews.xcassets in Resources */,
 				8493D7EA87FF73C61A14C42B /* Bilibiliclient.icon in Resources */,
-				E1DD36D679B4D29692929E5E /* BilibiliclientLight.icon in Resources */,
 				F61AC1945079CDAF6A9C7A05 /* LaunchScreen.storyboard in Resources */,
 				FC63BAC0F9AFF5A153713BF3 /* LaunchScreen.xcassets in Resources */,
 				CADCA4ED493653130B18DBAF /* splash-art.png in Resources */,
@@ -209,6 +294,28 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		29F943DB1324851C5871B0D5 /* 补全 iOS 图标散图与清单 */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "补全 iOS 图标散图与清单";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# 只在产出可运行的 .app 时才补（编译中间阶段的解包目录没有签名可谈）。\n\"${SRCROOT}/scripts/ios_app_icons.sh\" \"${TARGET_BUILD_DIR}/${WRAPPER_NAME}\" \\\n  --platform \"${PLATFORM_NAME}\" \\\n  --resign \"${EXPANDED_CODE_SIGN_IDENTITY:--}\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		08A2341484FDFFC43A780C8D /* Sources */ = {
@@ -294,8 +401,8 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = Bilibiliclient;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 242;
-				DEVELOPMENT_TEAM = W8XC874X4A;
+				CURRENT_PROJECT_VERSION = 244;
+				DEVELOPMENT_TEAM = WTANQ3L4S3;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Xcode/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
@@ -303,7 +410,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.12.1;
+				MARKETING_VERSION = 1.12.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mora.BilibiliClient;
 				PRODUCT_NAME = BilibiliClient;
 				SDKROOT = iphoneos;
@@ -321,8 +428,8 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = Bilibiliclient;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 242;
-				DEVELOPMENT_TEAM = W8XC874X4A;
+				CURRENT_PROJECT_VERSION = 244;
+				DEVELOPMENT_TEAM = WTANQ3L4S3;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Xcode/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
@@ -330,7 +437,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.12.1;
+				MARKETING_VERSION = 1.12.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mora.BilibiliClient;
 				PRODUCT_NAME = BilibiliClient;
 				SDKROOT = iphoneos;

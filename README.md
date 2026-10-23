@@ -3,7 +3,7 @@
 一个原生哔哩哔哩客户端，使用 SwiftUI 构建，同时面向 **macOS 与 iPadOS / iOS**：
 业务代码共享一份（`BilibiliClientCore`），只在真正跨不过去的平台能力处做分支。
 
-> 当前版本：**1.12.2** · 最低系统要求：**macOS 26.0** 或 **iOS / iPadOS 15.0**
+> 当前版本：**1.12.3** · 最低系统要求：**macOS 26.0** 或 **iOS / iPadOS 15.0**
 
 ## 功能
 
@@ -93,6 +93,18 @@ swift run
 ```
 
 macOS 构建产物位于 `dist/`，iOS 产物位于 `dist/ios/`。
+
+图标素材（iOS 换图标用）改动后跑一次：
+
+```bash
+./scripts/ios_app_icons.sh --refresh-assets   # 刷新 assets/AppIconFiles 与 AppIconAlt.xcassets
+```
+
+起作用的不是 `actool` 在部署目标 15.0 下产出的那两张散图（它只给 60x60@2x 与
+76x76@2x~ipad），而是按 10.3 目标编出来的**全套** 14 张：iOS 15/16 换图标时按
+`CFBundleIconFiles` 的基名 + 设备倍率去找 `@3x`，缺了就报「未能完成操作
+（OSStatus 错误 -54）」。这条补齐在 `build_ios_app.sh` 与 Xcode 的 post-build 阶段
+都会自动跑，产物落地前有自检兜底。
 
 ### 在 Xcode 里连真机调试
 

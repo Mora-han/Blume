@@ -40,12 +40,17 @@ targets:
       - path: Sources/BilibiliClientCore/Generated
       - path: assets/Bilibiliclient.icon
         buildPhase: resources
-      # 备用图标（设置里可切换的浅色版）。与上一条一样是 Icon Composer 的 `.icon` 资源，
-      # 必须本文件声明，Xcode 才会把它编进 Assets.car；配合下面的
-      # ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES 写入 CFBundleAlternateIcons，
-      # 运行时才能用系统 API（setAlternateIconName）切换。
-      - path: assets/BilibiliclientLight.icon
+      # 备用图标（设置里可切换的浅色版）用**老式 iconset**，而不是 Icon Composer 的
+      # `.icon`：iOS 15 的图标服务读多尺寸 rendition，`.icon` 只会写一张 1024。
+      # 这份 iconset 由 scripts/ios_app_icons.sh 从 assets/BilibiliclientLight.icon
+      # 刷新而来；配合下面的 ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES 写入
+      # CFBundleAlternateIcons，运行时才能用 setAlternateIconName 切换。
+      - path: assets/AppIconAlt.xcassets
         buildPhase: resources
+      # 打包时散图与 CFBundleIconFiles 的补齐要用的素材（iconset 的全尺寸散图 +
+      # actool 给的权威清单），由 scripts/ios_app_icons.sh --refresh-assets 维护。
+      - path: assets/AppIconFiles
+        buildPhase: none
       # 设置页里两张图标预览图（从同一份 .icon 渲染而来，由 build_ios_app.sh 刷新）。
       - path: assets/AppIconPreviews.xcassets
         buildPhase: resources
@@ -78,6 +83,8 @@ targets:
         # 备用图标：actool 会把它编进 Assets.car 并写出 CFBundleAlternateIcons，
         # 名称要与 AppIconStore 的 alternateName 一致（脚本那条路径是同名参数）。
         ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: BilibiliclientLight
+        # Xcode 这条路径也要补散图与 CFBundleIconFiles（iOS 15 换图标必需），
+        # 否则真机调试包会和命令行包行为不一致，见文件末尾的 postBuildScripts。
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: NO
         CODE_SIGN_STYLE: Automatic
@@ -88,5 +95,17 @@ targets:
         # 不要手改；直接跑 `xcodegen generate` 时必须自己传这两个环境变量。
         MARKETING_VERSION: "${MARKETING_VERSION}"
         CURRENT_PROJECT_VERSION: "${CURRENT_PROJECT_VERSION}"
+    # Xcode 构建完再跑一次图标补全：actool 在部署目标 15.0 下只产 2 张散图，
+    # iOS 15 会按 CFBundleIconFiles 的基名 + 倍率找 @3x，缺了就报 -54。
+    # 这一步把 assets/AppIconFiles 里的全套散图拷进 .app 并补清单（脚本对签名无副作用，
+    # 跑在签名之后：只新增资源文件与改 Info.plist，Xcode 会在本阶段后重新封装）。
+    postBuildScripts:
+      - name: 补全 iOS 图标散图与清单
+        script: |
+          # 只在产出可运行的 .app 时才补（编译中间阶段的解包目录没有签名可谈）。
+          "${SRCROOT}/scripts/ios_app_icons.sh" "${TARGET_BUILD_DIR}/${WRAPPER_NAME}" \
+            --platform "${PLATFORM_NAME}" \
+            --resign "${EXPANDED_CODE_SIGN_IDENTITY:--}"
+        basedOnDependencyAnalysis: false
     scheme:
       testTargets: []
