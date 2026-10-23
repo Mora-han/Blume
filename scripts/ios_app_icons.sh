@@ -32,10 +32,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 PRIMARY_ICON_NAME="Bilibiliclient"
-PRIMARY_ICON_SOURCE="assets/Bilibiliclient.icon"
 ALTERNATE_ICON_NAME="BilibiliclientLight"
-ALTERNATE_ICON_SOURCE="assets/BilibiliclientLight.icon"
-ALT_CATALOG="assets/AppIconAlt.xcassets"
+# 图标唯一的素材来源：assets/AppIcons.xcassets（官方 appiconset，见 gen_ios_appicons.sh）。
+APP_ICONS_CATALOG="assets/AppIcons.xcassets"
 ICON_FILES_ROOT="assets/AppIconFiles"
 ACTOOL="${ACTOOL:-$(xcrun --find actool)}"
 
@@ -61,73 +60,43 @@ done
 
 # ─────────────────────────── 刷新受版本控制的素材 ───────────────────────────
 if [ "$REFRESH_ASSETS" = "1" ]; then
-  PM_DIR="$(mktemp -d)"
-  AL_DIR="$(mktemp -d)"
-  trap 'rm -rf "$PM_DIR" "$AL_DIR"' EXIT
-
-  harvest() {
-    local name="$1" source="$2" out="$3"
-    "$ACTOOL" --compile "$out" \
+  # 散图直接取 appiconset 里的那份 PNG，再用 actool 拿「这套图标当主图标时
+  # 系统该找哪些文件」的权威清单。不从 .icon 现编：图标母版已经统一到 appiconset，
+  # 两边分头渲染迟早会漂。
+  for pair in "primary:$PRIMARY_ICON_NAME" "alternate:$ALTERNATE_ICON_NAME"; do
+    slug="${pair%%:*}"
+    name="${pair##*:}"
+    set_dir="$APP_ICONS_CATALOG/$name.appiconset"
+    dst_dir="$ICON_FILES_ROOT/$slug"
+    if [ ! -d "$set_dir" ]; then
+      echo "缺少 $set_dir，先跑：./scripts/gen_ios_appicons.sh" >&2
+      exit 1
+    fi
+    rm -rf "$dst_dir"
+    mkdir -p "$dst_dir"
+    for png in "$set_dir"/*.png; do
+      [ -f "$png" ] || continue
+      base="$(basename "$png")"
+      case "$base" in
+        # appiconset 的文件名是 `60x60@2x.png`；包根散图要 `<图标名>60x60@2x.png`。
+        *@1x~ipad.png) base="${base%@1x~ipad.png}@1x~ipad.png" ;;
+      esac
+      # 去掉 `@<scale>` 前面的尺寸名再拼图标名，得到 actool 认的散图命名。
+      cp "$png" "$dst_dir/$name$base"
+    done
+    # actool 的清单：把 appiconset 当主图标编一趟，取 CFBundleIconFiles。
+    scratch="$(mktemp -d)"
+    "$ACTOOL" --compile "$scratch" \
       --platform "$PLATFORM" \
       --minimum-deployment-target "$LEGACY_TARGET" \
       --app-icon "$name" \
-      --output-partial-info-plist "$out/partial.plist" \
-      "$source" >/dev/null
-    test -f "$out/partial.plist"
-  }
-
-  harvest "$PRIMARY_ICON_NAME" "$PRIMARY_ICON_SOURCE" "$PM_DIR"
-  harvest "$ALTERNATE_ICON_NAME" "$ALTERNATE_ICON_SOURCE" "$AL_DIR"
-
-  for pair in "primary:$PM_DIR" "alternate:$AL_DIR"; do
-    slug="${pair%%:*}"
-    dir="${pair##*:}"
-    rm -rf "$ICON_FILES_ROOT/$slug"
-    mkdir -p "$ICON_FILES_ROOT/$slug"
-    cp "$dir"/*.png "$ICON_FILES_ROOT/$slug/"
-    # actool 的清单是「这套图标当主图标时系统该找哪些文件」的权威答案，
-    # 存一份随素材一起版本控制，补 plist 时直接读，不再重算。
-    cp "$dir/partial.plist" "$ICON_FILES_ROOT/$slug/iconfiles.plist"
+      --output-partial-info-plist "$scratch/partial.plist" \
+      "$APP_ICONS_CATALOG" >/dev/null
+    cp "$scratch/partial.plist" "$dst_dir/iconfiles.plist"
+    rm -rf "$scratch"
   done
 
-  python3 - "$ALT_CATALOG" "$ALTERNATE_ICON_NAME" "$ICON_FILES_ROOT/alternate" <<'PY'
-import json, os, shutil, sys
-
-catalog, name, src = sys.argv[1:4]
-set_dir = os.path.join(catalog, f"{name}.appiconset")
-shutil.rmtree(catalog, ignore_errors=True)
-os.makedirs(set_dir, exist_ok=True)
-
-# 显式登记，不从像素反推：~ipad 后缀与 83.5x83.5 这种非整数尺寸反推必错。
-spec = [
-    ("iphone", "20x20", "2x"), ("iphone", "20x20", "3x"),
-    ("iphone", "29x29", "2x"), ("iphone", "29x29", "3x"),
-    ("iphone", "40x40", "2x"), ("iphone", "40x40", "3x"),
-    ("iphone", "60x60", "2x"), ("iphone", "60x60", "3x"),
-    ("ipad", "20x20", "2x"), ("ipad", "29x29", "2x"),
-    ("ipad", "40x40", "2x"), ("ipad", "76x76", "2x"),
-    ("ipad", "83.5x83.5", "2x"),
-    ("ios-marketing", "1024x1024", "1x"),
-]
-
-images = []
-for idiom, size, scale in spec:
-    suffix = "~ipad" if idiom == "ipad" else ""
-    filename = f"{size}@{scale}{suffix}.png"
-    src_path = os.path.join(src, f"{name}{filename}")
-    if not os.path.isfile(src_path):
-        continue
-    shutil.copy(src_path, os.path.join(set_dir, filename))
-    images.append({"filename": filename, "idiom": idiom, "scale": scale, "size": size})
-
-with open(os.path.join(set_dir, "Contents.json"), "w") as f:
-    json.dump({"images": images, "info": {"author": "xcode", "version": 1}}, f, indent=2)
-with open(os.path.join(catalog, "Contents.json"), "w") as f:
-    json.dump({"info": {"author": "xcode", "version": 1}}, f, indent=2)
-print(f"刷新 {set_dir}：{len(images)} 张")
-PY
-
-  echo "素材已刷新：${ICON_FILES_ROOT}、${ALT_CATALOG}"
+  echo "素材已刷新：${ICON_FILES_ROOT}（来源 ${APP_ICONS_CATALOG}）"
   [ -z "$APP_DIR" ] && exit 0
 fi
 

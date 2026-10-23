@@ -18,14 +18,17 @@ cd "$(dirname "$0")/.."
 APP_NAME="BilibiliClient"
 PRODUCT="BilibiliClientiOS"          # Package.swift 里的 iOS executableTarget
 ICON_NAME="Bilibiliclient"
-ICON_SOURCE="assets/Bilibiliclient.icon"
+# 图标的**唯一素材来源**是 assets/AppIcons.xcassets（官方经典 appiconset），
+# 由 scripts/gen_ios_appicons.sh 从两份 Icon Composer 素材渲染而来。
+# 不直接编 `.icon`：Xcode 27 会把它写成只有一张 1024 的新式 rendition，
+# iOS 15/16 读不了（见 gen_ios_appicons.sh 顶部说明）。
+ICON_SOURCE="assets/AppIcons.xcassets"
 # 备用图标（设置里可切换的浅色版）：名字必须与 AppIconStore 里的
 # `alternateName` 一致，也决定 Info.plist 里 CFBundleAlternateIcons 的键。
 ALTERNATE_ICON_NAME="BilibiliclientLight"
+# 备用图标与主图标同源，都在 AppIcons.xcassets 里（两个 appiconset）。
 ALTERNATE_ICON_SOURCE="assets/BilibiliclientLight.icon"
-# 备用图标编进 Assets.car 用的是**老式 iconset**（由 scripts/ios_app_icons.sh 从同一份
-# `.icon` 刷新而来）：iOS 15 的图标服务读多尺寸 rendition，`.icon` 只写一张 1024。
-ALTERNATE_CATALOG="assets/AppIconAlt.xcassets"
+ALTERNATE_CATALOG="assets/AppIcons.xcassets"
 # 启动屏底色（命名色 LaunchBackground，白/黑两种外观）：storyboard 按名字引用，必须编进
 # Assets.car，做法是与图标同一趟 actool。
 ASSET_CATALOG="assets/LaunchScreen.xcassets"
@@ -79,6 +82,13 @@ public enum BuildInfo {
     public static let build = "$BUILD"
 }
 SWIFT
+
+# 图标素材缺失就先从 Icon Composer 源生成（AppIcons.xcassets 受版本控制，
+# 正常情况下已存在；这条只为「刚 clone / 改过素材」兜底）。
+if [ ! -d "assets/AppIcons.xcassets" ] || [ ! -d "assets/AppIconFiles" ]; then
+  echo "缺少图标素材，先运行 gen_ios_appicons.sh"
+  ./scripts/gen_ios_appicons.sh
+fi
 
 SDKROOT_PATH="$(xcrun --sdk "$SDK_NAME" --show-sdk-path)"
 echo "Using SDK: $SDKROOT_PATH ($TRIPLE)"
@@ -164,15 +174,14 @@ else
   rmdir "$APP_DIR/Frameworks" 2>/dev/null || true
 fi
 
-# ---- 图标 + 启动屏资源：主图标沿用 macOS 的 Icon Composer 资源，actool 直接出 iOS 尺寸与
-# ---- CFBundleIcons；启动屏的命名色与图案在同一趟里编进同一个 Assets.car ----
+# ---- 图标 + 启动屏资源 ----
 #
-# 备用图标（设置里可切换，见 AppIconStore）走 `assets/AppIconAlt.xcassets` 里的老式
-# iconset，而不是 Icon Composer 的 `.icon`：老式 iconset 编进 Assets.car 的是
-# **多尺寸 rendition**，iOS 15 的图标服务认得；`.icon` 只会写一张 1024 的新式 rendition。
-# 散图与清单的补齐见 scripts/ios_app_icons.sh（iOS 15 换图标失败的真因在那里）。
-# 预览图（设置页里显示的两张缩略图）由同一份 .icon 单独编译取 120/152pt 散图，
-# 拷进 assets/AppIconPreviews.xcassets 的对应图片集；两份图标素材不重复维护。
+# 两个图标（主图标 + 设置里可切换的浅色版）都来自 assets/AppIcons.xcassets：
+# 标准的 appiconset，18 个尺寸、无 alpha。**不**直接编 Icon Composer 的 `.icon`——
+# Xcode 27 会把它写成「一张 1024 的新式 rendition」，iOS 15/16 的 CoreUI 读不了，
+# `setAlternateIconName` 直接回 permErr（OSStatus -54）。
+# 启动屏的命名色与图案在同一趟里编进同一个 Assets.car。
+# 预览图（设置页两张缩略图）另见 assets/AppIconPreviews.xcassets。
 ICON_BUILD_DIR="$(mktemp -d)"
 "$ACTOOL" --compile "$ICON_BUILD_DIR" \
   --platform "$SDK_NAME" \
@@ -180,7 +189,6 @@ ICON_BUILD_DIR="$(mktemp -d)"
   --app-icon "$ICON_NAME" \
   --alternate-app-icon "$ALTERNATE_ICON_NAME" \
   --output-partial-info-plist "$ICON_BUILD_DIR/partial.plist" \
-  "$ICON_SOURCE" \
   "$ALTERNATE_CATALOG" \
   "$ASSET_CATALOG" \
   "$ICON_PREVIEW_CATALOG" >/dev/null
@@ -191,30 +199,22 @@ cp "$ICON_BUILD_DIR/Assets.car" "$APP_DIR/Assets.car"
 ICON_PLIST="$ICON_BUILD_DIR/partial.plist"
 
 # ---- 设置页的图标预览图 ----
-# 两份 .icon 各自单独编译一趟，取 60pt@2x / 76pt@2x~ipad 两张散图写进图片集。
-# 单独编译而不是从主产物里挑：备用图标的尺寸集不会被 actool 写成散图（实测），
-# 只有把它当 --app-icon 编译才拿得到。产物是**受版本控制**的（见 assets/AppIconPreviews.xcassets），
-# 这里只是刷新它，保证预览与图标本身永远同源。
+# 预览图直接取 appiconset 里的成熟尺寸（60pt@2x / 76pt@2x~ipad），
+# 与图标本体同一份文件，不会因为两处渲染而漂。产物**受版本控制**
+# （assets/AppIconPreviews.xcassets），这里只刷新。
 render_icon_previews() {
-  local source="$1" asset_name="$2" file_prefix="$3"
-  local out
-  out="$(mktemp -d)"
-  "$ACTOOL" --compile "$out" \
-    --platform "$SDK_NAME" \
-    --minimum-deployment-target 15.0 \
-    --app-icon "$asset_name" \
-    --output-partial-info-plist "$out/partial.plist" \
-    "$source" >/dev/null 2>&1 || return 0
-  local set_dir="assets/AppIconPreviews.xcassets/$asset_name.imageset"
-  [ -d "$set_dir" ] || return 0
-  for pair in "60x60@2x:${file_prefix}@2x.png" "76x76@2x~ipad:${file_prefix}@2x~ipad.png"; do
+  local asset_name="$1" file_prefix="$2" imageset="$3"
+  local set_dir="assets/AppIconPreviews.xcassets/$imageset.imageset"
+  local src_dir="$ALTERNATE_CATALOG/$asset_name.appiconset"
+  [ -d "$set_dir" ] && [ -d "$src_dir" ] || return 0
+  for pair in "60x60@2x.png:${file_prefix}@2x.png" "76x76@2x~ipad.png:${file_prefix}@2x~ipad.png"; do
     local src_name="${pair%%:*}" dst_name="${pair##*:}"
-    local src="$out/${asset_name}${src_name}.png"
+    local src="$src_dir/$src_name"
     [ -f "$src" ] && cp "$src" "$set_dir/$dst_name"
   done
 }
-render_icon_previews "$ICON_SOURCE" "$ICON_NAME" "primary"
-render_icon_previews "$ALTERNATE_ICON_SOURCE" "$ALTERNATE_ICON_NAME" "light"
+render_icon_previews "$ICON_NAME" "primary" "AppIconPrimary"
+render_icon_previews "$ALTERNATE_ICON_NAME" "light" "AppIconLight"
 
 # ---- 系统启动屏：ibtool 编译 storyboard ----
 # 编译产物放包根（.storyboardc），与 Xcode 编译同一份源文件的落点一致：

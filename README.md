@@ -3,7 +3,7 @@
 一个原生哔哩哔哩客户端，使用 SwiftUI 构建，同时面向 **macOS 与 iPadOS / iOS**：
 业务代码共享一份（`BilibiliClientCore`），只在真正跨不过去的平台能力处做分支。
 
-> 当前版本：**1.12.3** · 最低系统要求：**macOS 26.0** 或 **iOS / iPadOS 15.0**
+> 当前版本：**1.12.4** · 最低系统要求：**macOS 26.0** 或 **iOS / iPadOS 15.0**
 
 ## 功能
 
@@ -94,17 +94,20 @@ swift run
 
 macOS 构建产物位于 `dist/`，iOS 产物位于 `dist/ios/`。
 
-图标素材（iOS 换图标用）改动后跑一次：
+图标素材（`assets/*.icon`）改动后跑一次：
 
 ```bash
-./scripts/ios_app_icons.sh --refresh-assets   # 刷新 assets/AppIconFiles 与 AppIconAlt.xcassets
+./scripts/gen_ios_appicons.sh
 ```
 
-起作用的不是 `actool` 在部署目标 15.0 下产出的那两张散图（它只给 60x60@2x 与
-76x76@2x~ipad），而是按 10.3 目标编出来的**全套** 14 张：iOS 15/16 换图标时按
-`CFBundleIconFiles` 的基名 + 设备倍率去找 `@3x`，缺了就报「未能完成操作
-（OSStatus 错误 -54）」。这条补齐在 `build_ios_app.sh` 与 Xcode 的 post-build 阶段
-都会自动跑，产物落地前有自检兜底。
+它会渲染出 `assets/AppIcons.xcassets`（两个标准 appiconset，各 18 个尺寸、无 alpha）
+和 `assets/AppIconFiles`（包根散图 + `CFBundleIconFiles` 清单），两者都受版本控制。
+
+**不要**把 Icon Composer 的 `.icon` 直接编进 iOS 包：Xcode 27 会把它写成「一张 1024
+的新式 rendition」，iOS 15/16 的 CoreUI 读不了，`setAlternateIconName` 直接回
+permErr（OSStatus -54）。图标必须以经典 appiconset 的形式进 `Assets.car`，同时
+在包根留一整套散图 —— 新旧两条系统管线就都有内容可读。`build_ios_app.sh` 与
+Xcode 的 post-build 阶段都会自动补齐，产物落地前有自检兜底。
 
 ### 在 Xcode 里连真机调试
 

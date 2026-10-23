@@ -38,17 +38,16 @@ targets:
       # 避免把 macOS target / 共享层源码重复编进 App。
       - path: Sources/BilibiliClientiOS
       - path: Sources/BilibiliClientCore/Generated
-      - path: assets/Bilibiliclient.icon
+      # App 图标（主图标 + 设置里可切换的浅色版）：标准 appiconset，18 个尺寸、
+      # 无 alpha，由 scripts/gen_ios_appicons.sh 从两份 Icon Composer 素材生成。
+      # **不**直接编 `.icon`：Xcode 27 会写成只有一张 1024 的新式 rendition，
+      # iOS 15/16 读不了，setAlternateIconName 会回 permErr（-54）。
+      # 配合下面的 ASSETCATALOG_COMPILER_APPICON_NAME / ALTERNATE_APPICON_NAMES
+      # 写入 CFBundlePrimaryIcon / CFBundleAlternateIcons。
+      - path: assets/AppIcons.xcassets
         buildPhase: resources
-      # 备用图标（设置里可切换的浅色版）用**老式 iconset**，而不是 Icon Composer 的
-      # `.icon`：iOS 15 的图标服务读多尺寸 rendition，`.icon` 只会写一张 1024。
-      # 这份 iconset 由 scripts/ios_app_icons.sh 从 assets/BilibiliclientLight.icon
-      # 刷新而来；配合下面的 ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES 写入
-      # CFBundleAlternateIcons，运行时才能用 setAlternateIconName 切换。
-      - path: assets/AppIconAlt.xcassets
-        buildPhase: resources
-      # 打包时散图与 CFBundleIconFiles 的补齐要用的素材（iconset 的全尺寸散图 +
-      # actool 给的权威清单），由 scripts/ios_app_icons.sh --refresh-assets 维护。
+      # 包根散图 + CFBundleIconFiles 的补齐素材（由 gen_ios_appicons.sh 生成），
+      # 供构建后的补齐脚本使用。
       - path: assets/AppIconFiles
         buildPhase: none
       # 设置页里两张图标预览图（从同一份 .icon 渲染而来，由 build_ios_app.sh 刷新）。
