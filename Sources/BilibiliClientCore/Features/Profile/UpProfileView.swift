@@ -50,6 +50,13 @@ struct UpProfileView: View {
         videos.filter { !($0.bvid ?? "").isEmpty }
     }
 
+    /// 本页 UP 主名字：卡片下方那一行显示的就是它。
+    /// 投稿列表接口不带 UP 主名（那是本页主人），原先传空串 → 卡片统一显示
+    /// 「未知UP主」，看起来像数据缺失。
+    private var upName: String {
+        card?.name ?? ""
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -154,7 +161,7 @@ struct UpProfileView: View {
                                 title: video.title ?? "未知标题",
                                 pic: video.pic ?? "",
                                 duration: video.duration ?? 0,
-                                ownerName: "",
+                                ownerName: upName,
                                 viewCount: video.stat?.view ?? 0,
                                 badgeText: nil
                             )
@@ -168,7 +175,7 @@ struct UpProfileView: View {
                             MediaListRow(
                                 coverURL: video.pic ?? "",
                                 title: video.title ?? "未知标题",
-                                line2: "投稿视频",
+                                line2: upName,
                                 line3: "播放 \(Formatters.count(video.stat?.view ?? 0))",
                                 durationText: Formatters.duration(video.duration ?? 0)
                             )
@@ -187,52 +194,99 @@ struct UpProfileView: View {
         }
     }
 
+    /// UP 主头部卡片。
+    ///
+    /// 布局要点（iPhone 宽度下的排版崩坏就是这么来的）：
+    /// - 头像 + 信息 + 关注按钮那一行**只放名字/等级/签名**，三项统计另起一行、
+    ///   横跨整张卡片。原先统计和名字挤在同一个 `HStack` 里，右边那个 `Spacer()`
+    ///   会把剩余宽度全吃掉，信息列只剩 ~130pt：`Text` 被压到最小宽度后逐字换行，
+    ///   于是「关注 / 粉丝 / 投稿」竖着排、UP 主名字一个字一行、认证胶囊也竖成长条。
+    /// - 名字与认证胶囊都要 `lineLimit(1)` + `fixedSize`（按自身宽度排版）：
+    ///   否则在窄宽度下它们仍会被压缩换行。
     private func header(_ card: UpCardData.Card) -> some View {
-        HStack(alignment: .top, spacing: 16) {
-            RemoteImage(url: Formatters.https(card.face ?? ""), variant: .avatar)
-                .frame(width: 76, height: 76)
-                .clipShape(Circle())
-                .overlay(Circle().strokeBorder(.white.opacity(0.15), lineWidth: 1))
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 16) {
+                RemoteImage(url: Formatters.https(card.face ?? ""), variant: .avatar)
+                    .frame(width: 76, height: 76)
+                    .clipShape(Circle())
+                    .overlay(Circle().strokeBorder(.white.opacity(0.15), lineWidth: 1))
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text(card.name ?? "未知用户")
                         .font(.title2.bold())
-                    if let title = card.official?.title, !title.isEmpty {
-                        Text(title)
-                            .font(.caption2)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(.blue.opacity(0.15), in: Capsule())
-                            .foregroundStyle(.blue)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+
+                    if let level = card.levelInfo?.currentLevel {
+                        Text("Lv.\(level)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
-                if let level = card.levelInfo?.currentLevel {
-                    Text("Lv.\(level)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                if let sign = card.sign, !sign.isEmpty {
-                    Text(sign)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-                HStack(spacing: 20) {
-                    Text("关注 \(Formatters.count(card.attention ?? 0))")
-                    Text("粉丝 \(Formatters.count(followerCount))")
-                    Text("投稿 \(usableVideos.count)\(hasMore ? "+" : "")")
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                // 名字/等级/认证按自身宽度排版：不参与「被 Spacer 抢剩下的宽度」。
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
+
+                Spacer(minLength: 8)
+
+                followButton
+                    .layoutPriority(2)
             }
 
-            Spacer()
+            // 认证文案可以很长（"2025年度虚拟UP主、2024年度原创音乐奖UP主、2022百大UP主"）。
+            // **必须放在整卡宽度这一层**：塞进右边那个被 `Spacer` + 关注按钮挤过的小列里，
+            // 它只有 ~130pt 可用——换行会拉成竖条（修复前那样），单行则被截成
+            // "2025年度虚…"。这里单行 + 缩字，宽度不够时整体缩小而不是省略。
+            if let title = card.official?.title, !title.isEmpty {
+                Text(title)
+                    .font(.caption2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.blue.opacity(0.15), in: Capsule())
+                    .foregroundStyle(.blue)
+            }
 
-            followButton
+            if let sign = card.sign, !sign.isEmpty {
+                Text(sign)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            // 三项统计独占一行：每一项都不许换行，间距由 `Spacer` 均分。
+            HStack(spacing: 0) {
+                statItem("关注", Formatters.count(card.attention ?? 0))
+                Spacer(minLength: 12)
+                statItem("粉丝", Formatters.count(followerCount))
+                Spacer(minLength: 12)
+                statItem("投稿", "\(usableVideos.count)\(hasMore ? "+" : "")")
+            }
+            // 上限 420pt：iPhone 上本来就不足这个宽度（三项自然铺满）；
+            // macOS 宽窗下不设上限会被 `Spacer` 拉到两三百点的间距，稀得看不出成组。
+            .frame(maxWidth: 420, alignment: .leading)
         }
         .padding(14)
         .contentCard(cornerRadius: 16)
+    }
+
+    /// 一项统计：标签在上、数值在下（与 B 站 App 同款），整体按自身宽度排版。
+    private func statItem(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .monospacedDigit()
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        // 关键：整组不换行、不被压缩。少了这条，iOS 15 会把「关注」拆成两行。
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var followButton: some View {

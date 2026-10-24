@@ -525,6 +525,17 @@ public enum LaunchArgs {
         return ProcessInfo.processInfo.arguments.contains("-openSearch")
     }
 
+    /// `-openUp <mid>`：起来就落进 UP 主主页（截图验证用，同 `-openVideo`）。
+    private static var upConsumed = false
+    public static func takeOpenUpMid() -> Int? {
+        guard !upConsumed else { return nil }
+        upConsumed = true
+        let args = ProcessInfo.processInfo.arguments
+        guard let idx = args.firstIndex(of: "-openUp"), idx + 1 < args.count,
+              let mid = Int(args[idx + 1]) else { return nil }
+        return mid
+    }
+
     /// `-openLive <房间号>`：起来就落进直播间（截图验证用，同 `-openVideo`）。
     /// 直播播放器与视频播放器共用同一套自建呈现层，改完必须能单独验到。
     private static var liveConsumed = false
@@ -634,6 +645,10 @@ private struct TabNavStack: View {
             // `-openLive <房间号>`：直达直播间（截图验证用）
             if isSelected, let roomId = LaunchArgs.takeOpenLiveRoomId(), path.isEmpty {
                 path = [AppRoute(live: roomId)]
+            }
+            // `-openUp <mid>`：直达 UP 主主页（截图验证用）
+            if isSelected, let mid = LaunchArgs.takeOpenUpMid(), path.isEmpty {
+                path = [AppRoute(up: mid)]
             }
             if isSelected, path != router.path {
                 router.path = path
