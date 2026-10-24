@@ -670,6 +670,8 @@ final class PlayerKitBridge: NSObject,
         let shouldRotate = FullscreenOrientation.shouldRotateForFullscreen(player: playerViewController.player)
         coordinator.animate(alongsideTransition: nil) { _ in
             guard shouldRotate else { return }
+            // 旋转紧贴转场的最后一帧发起：实测转场期间请求一律被冻结，但转场一结束
+            // 就发能把「放大结束 → 开始转屏」之间的空档压到最短（同一帧内衔接）。
             FullscreenOrientation.applyOnEnterFullscreen(player: playerViewController.player)
         }
     }
