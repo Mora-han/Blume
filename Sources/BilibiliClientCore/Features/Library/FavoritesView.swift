@@ -32,17 +32,9 @@ struct FavoritesView: View {
                 content
             }
         }
-        #if os(iOS)
-        // 编辑按钮放回页面内右上角（产品要求：不进顶栏、不和头像并排）。
-        // 挂在 body 最外层：登录与否都显示——原工具栏按钮就是这个行为
-        // （未登录时列表为空、按钮禁用）。点击效果与原先完全一致：
-        // withAnimation 切 isEditing。macOS 仍走工具栏（见下面 .toolbar）。
-        .overlay(alignment: .topTrailing) {
-            pageEditButton
-                .padding(.top, 8)
-                .padding(.trailing, 14)
-        }
-        #endif
+        // iOS 上**不再**提供页内「编辑」按钮（产品要求去掉「我的」右上角那颗）。
+        // 移除记录/取消收藏走长按菜单（见 rowContent 的 contextMenu），
+        // 编辑态本身仍由 macOS 工具栏按钮驱动。
         #if os(macOS)
         // iOS 上嵌在「我的」分段容器里，标题由容器统一给（见 RecommendView 说明）
         .navigationTitle("收藏")
@@ -81,22 +73,6 @@ struct FavoritesView: View {
         }
     }
 
-    /// 页面内右上角的「编辑 / 完成」按钮（仅 iOS）。行为与原工具栏按钮一致。
-    #if os(iOS)
-    private var pageEditButton: some View {
-        Button(isEditing ? "完成" : "编辑") {
-            withAnimation { isEditing.toggle() }
-        }
-        .font(.subheadline.weight(.medium))
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(.regularMaterial, in: Capsule())
-        .foregroundStyle(isEditing ? Color.accentColor : Color.primary)
-        .disabled(usableMedias.isEmpty)
-        .opacity(usableMedias.isEmpty ? 0.4 : 1)
-        .accessibilityLabel(isEditing ? "完成编辑" : "编辑")
-    }
-    #endif
 
     private var loginPrompt: some View {
         LoginRequiredView(title: "登录后查看收藏",
