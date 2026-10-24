@@ -664,16 +664,6 @@ final class PlayerKitBridge: NSObject,
         owner(for: playerViewController)?.noteFullscreenBegan()
         disablePauseOnFullscreenExit(playerViewController)
         startTrackingPlayback(playerViewController)
-        // 横屏视频才转横屏；竖屏稿件保持竖屏全屏（理由见 `FullscreenOrientation`）。
-        // 转向放在**转场完成之后**：动画还在跑时请求几何更新会被它按旧尺寸覆盖掉
-        // （实测：日志里请求了 landscape，屏幕仍是竖屏）。
-        let shouldRotate = FullscreenOrientation.shouldRotateForFullscreen(player: playerViewController.player)
-        coordinator.animate(alongsideTransition: nil) { _ in
-            guard shouldRotate else { return }
-            // 旋转紧贴转场的最后一帧发起：实测转场期间请求一律被冻结，但转场一结束
-            // 就发能把「放大结束 → 开始转屏」之间的空档压到最短（同一帧内衔接）。
-            FullscreenOrientation.applyOnEnterFullscreen(player: playerViewController.player)
-        }
     }
 
     func playerViewController(
@@ -688,9 +678,6 @@ final class PlayerKitBridge: NSObject,
             PlayerDebugHooks.lifecycle("avkit delegate: willEnd completion")
             self?.owner(for: playerViewController)?.noteFullscreenEnded()
             self?.stopTrackingPlayback()
-            // 退出全屏回到竖屏排版。放在转场完成之后：过渡动画还在跑时改方向，
-            // 目标帧会按旧方向量错，看起来就是「先缩到一半再跳一下」。
-            FullscreenOrientation.restorePortraitOnExitFullscreen()
         }
     }
 
