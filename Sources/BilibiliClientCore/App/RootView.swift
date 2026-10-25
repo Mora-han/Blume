@@ -61,9 +61,6 @@ public struct RootView: View {
     @State private var showAccountPanel = false
     @State private var searchText = ""
     @State private var submittedQuery = ""
-    /// 动态卡片 → 详情的 App Store 式展开（全局唯一一份呈现层，见 `DynamicPreviewPresentation`）。
-    @StateObject private var dynamicPreview = DynamicPreviewStore()
-    @Namespace private var dynamicPreviewNS
     #if os(macOS)
     /// 已访问过的根页面（keep-alive 名单）：访问过就常驻，切走只藏不删。
     @State private var visited: [SidebarItem] = [.home]
@@ -159,19 +156,6 @@ public struct RootView: View {
         // 不能挂在每个标签栈的根页上——4 个标签栈常驻，会各弹一份、叠出多张卡
         // （见 `AccountCardPresentation`）。卡内的「设置」「关于」是这张卡的二级页。
         .biliAccountCard()
-        // 动态卡片展开层（见 `DynamicPreviewPresentation`）：几何命名空间与发起端
-        // 都挂在 TabView 这一层，呈现层才能盖住标签栏、和卡片共用一份几何配对。
-        .environment(\.dynamicPreviewStore, dynamicPreview)
-        .environment(\.dynamicPreviewNS, dynamicPreviewNS)
-        .overlay {
-            DynamicPreviewHost(store: dynamicPreview, namespace: dynamicPreviewNS)
-        }
-        // 截图验证用：`-openDynamicPreview <id>` 起来就展开这条动态的呈现层。
-        .task {
-            if let id = LaunchArgs.takeOpenDynamicPreviewID() {
-                dynamicPreview.open(id)
-            }
-        }
         .preferredColorScheme(colorScheme)
         #endif
     }
@@ -573,19 +557,6 @@ public enum LaunchArgs {
     /// `-accountSettings`：启动即展开账户卡并停在其中的「设置」页（截图验证用）。
     public static var accountSettingsPreview: Bool {
         ProcessInfo.processInfo.arguments.contains("-accountSettings")
-    }
-
-    /// `-openDynamicPreview <id>`：启动即展开某条动态的卡片呈现层（截图验证用）。
-    ///
-    /// 模拟器点不了屏，也登不了录；动态流本身要登录才出内容，所以用这个参数直接
-    /// 拉起呈现层，验证「盖住标签栏、左上角关闭、详情页渲染」这几件事。
-    private static var dynamicPreviewConsumed = false
-    public static func takeOpenDynamicPreviewID() -> String? {
-        guard !dynamicPreviewConsumed else { return nil }
-        dynamicPreviewConsumed = true
-        let args = ProcessInfo.processInfo.arguments
-        guard let idx = args.firstIndex(of: "-openDynamicPreview"), idx + 1 < args.count else { return nil }
-        return args[idx + 1]
     }
 
     /// `-openDeep <bvid>`：起来就压两层栈（视频详情 → 搜索页）。
