@@ -156,6 +156,9 @@ struct DynamicFeedView: View {
 /// 动态卡片：视频动态点击直接播放；图片/文字/图文/转发等其他动态点击进入详情页。
 struct DynamicCardView: View {
     let item: DynamicItem
+    /// iOS 上纯图文动态点卡片走 App Store 式展开（见 `DynamicPreviewPresentation`）。
+    /// 普通环境值：拿不到就静默不展开，避免 EnvironmentObject 缺失直接崩。
+    @Environment(\.dynamicPreviewStore) private var previewStore
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -164,10 +167,23 @@ struct DynamicCardView: View {
             if isVideoPost {
                 cardBody
             } else {
+                #if os(iOS)
+                // 纯图文动态：整张卡放大成详情页再缩回来，iOS 15 起都能看到
+                // （matchedGeometryEffect，不依赖 iOS 18 的 navigationTransition）。
+                Button {
+                    previewStore?.open(item.idStr)
+                } label: {
+                    cardBody
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .dynamicPreviewSource(item.idStr)
+                #else
                 BiliLink(value: DynamicRoute(id: item.idStr)) {
                     cardBody
                 }
                 .buttonStyle(.plain)
+                #endif
             }
 
             footer
