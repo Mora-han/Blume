@@ -30,6 +30,12 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-log.git", from: "1.15.1"),
     ],
     targets: [
+        // 第三方：Hero 转场库（源码内置，原因与改动见 ThirdParty/Hero/README.md）。
+        // 每个源文件都被 `#if canImport(UIKit)` 包住，macOS 上编译成空模块。
+        .target(
+            name: "Hero",
+            path: "ThirdParty/Hero/Sources"
+        ),
         // 共享层：网络、模型、会话、UI 组件与全部功能页面。macOS 与 iOS 共用同一份
         // 源码，平台差异就地用 #if os(macOS) / #if os(iOS) 分支，不复制第二棵树。
         .target(
@@ -39,6 +45,7 @@ let package = Package(
                 .product(name: "NukeUI", package: "Nuke"),
                 .product(name: "Collections", package: "swift-collections"),
                 .product(name: "Logging", package: "swift-log"),
+                "Hero",
             ],
             path: "Sources/BilibiliClientCore"
         ),
