@@ -15,6 +15,7 @@ struct IOSSettingsView: View {
     @AppStorage("danmakuSpeed") private var danmakuSpeed = DanmakuSpeed.normal.rawValue
     @AppStorage("videoDisplayMode") private var displayMode = VideoDisplayMode.card.rawValue
     @AppStorage("cardStyle") private var cardStyle = CardStyle.solid.rawValue
+    @AppStorage(SettingsShared.cardTwoColumnKey) private var twoColumnCards = false
     @AppStorage("favoriteBehavior") private var favoriteBehavior = FavoriteBehavior.defaultFolder.rawValue
     // 空降助手（键名与 SponsorPreferences 共用，播放器侧直接读 UserDefaults）
     @AppStorage(SponsorPreferences.enabledKey) private var sponsorEnabled = true
@@ -84,6 +85,11 @@ struct IOSSettingsView: View {
                     Text(mode.label).tag(mode.rawValue)
                 }
             }
+            // 只在「卡片」下出现、且只在紧凑宽度（iPhone 竖屏）出现：
+            // 列表形态没有列数概念，iPad / Mac 的卡片网格本来就按窗口宽度自动排 2~4 列。
+            if isCompactWidth, displayMode == VideoDisplayMode.card.rawValue {
+                Toggle("卡片一行两个", isOn: $twoColumnCards)
+            }
             Picker("卡片样式", selection: $cardStyle) {
                 ForEach(CardStyle.allCases) { style in
                     Text(style.label).tag(style.rawValue)
@@ -92,8 +98,15 @@ struct IOSSettingsView: View {
         } header: {
             Text("视频显示")
         } footer: {
-            Text(SettingsShared.displayModeHint(compact: isCompactWidth))
+            Text(displayFooter)
         }
+    }
+
+    /// 「视频显示」的说明：卡片形态下多一段列数说明，列表形态下不提列数。
+    private var displayFooter: String {
+        let base = SettingsShared.displayModeHint(compact: isCompactWidth)
+        guard isCompactWidth, displayMode == VideoDisplayMode.card.rawValue else { return base }
+        return base + "\n\n" + SettingsShared.cardTwoColumnHint
     }
 
     // MARK: - 收藏

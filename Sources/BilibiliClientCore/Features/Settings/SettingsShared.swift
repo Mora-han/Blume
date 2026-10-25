@@ -7,6 +7,18 @@ import SwiftUI
 /// 否则两端会慢慢漂移。这里放的就是那份唯一实现。
 enum SettingsShared {
 
+    /// 「卡片一行两个」的存储键。
+    ///
+    /// 读取方是 `VideoFeedLayout`（卡片网格唯一出口），设置页只负责写；
+    /// 两处共用这一个常量，避免键名写岔导致「开了没反应」。
+    static let cardTwoColumnKey = "cardTwoColumns"
+
+    /// 「卡片一行两个」的说明文案。
+    ///
+    /// 只在紧凑宽度（iPhone 竖屏）生效：iPad 与 Mac 的卡片本来就按窗口宽度
+    /// 自动排 2~4 列，强行锁死两列会把宽屏的内容全挤到左半边。
+    static let cardTwoColumnHint = "开启后卡片每行两个，一屏能看到更多视频。仅 iPhone 竖屏等紧凑宽度生效，iPad 与 Mac 仍按窗口宽度自动排布。"
+
     /// 「视频显示」分组的说明文案。
     ///
     /// 紧凑宽度（iPhone 竖屏）下两列列表会被运行时降级成单列，文案不能承诺双列。

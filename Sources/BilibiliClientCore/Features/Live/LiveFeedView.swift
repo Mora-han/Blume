@@ -140,18 +140,29 @@ struct LiveFeedView: View {
 /// 左上角红色“直播”徽标，底部展示主播与观看人数。
 struct LiveCardView: View {
     let room: LiveRoomCard
+    /// 与 `VideoCardView` 同一档紧凑排版（见 `VideoFeedLayout` 注入点）：
+    /// 首页「直播」板块也在 `VideoFeedLayout` 里，一行两个时卡片只有 ~161pt 宽。
+    @Environment(\.videoCardCompact) private var compact
+
+    private var titleFont: Font {
+        compact ? .subheadline.weight(.medium) : .callout.weight(.medium)
+    }
+
+    private var metaFont: Font {
+        compact ? .caption2 : .caption
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: compact ? 6 : 8) {
             thumbnail
 
             ZStack(alignment: .topLeading) {
                 Text("\n")
-                    .font(.callout.weight(.medium))
+                    .font(titleFont)
                     .lineLimit(2)
                     .hidden()
                 Text(room.title ?? "未知直播")
-                    .font(.callout.weight(.medium))
+                    .font(titleFont)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                     .foregroundStyle(.primary)
@@ -167,10 +178,10 @@ struct LiveCardView: View {
                     Text(text)
                 }
             }
-            .font(.caption)
+            .font(metaFont)
             .foregroundStyle(.secondary)
         }
-        .padding(10)
+        .padding(compact ? 8 : 10)
         .contentCard()
         .hoverScale(cornerRadius: 18)
     }
@@ -205,6 +216,6 @@ struct LiveCardView: View {
             .foregroundStyle(.white)
             .padding(6)
         }
-        .cornerRadius(12, style: .circular)
+        .cornerRadius(compact ? 10 : 12, style: .circular)
     }
 }

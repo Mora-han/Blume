@@ -98,7 +98,7 @@ struct FavoritesView: View {
                     EmptyStateView(title: "这个收藏夹里还没有视频", systemImage: "bookmark")
                         .frame(maxWidth: .infinity, minHeight: 160)
                 } else {
-                    VideoFeedLayout(mode: displayMode) {
+                    VideoFeedLayout(mode: displayMode, forceSingleColumnCards: isEditing) {
                         ForEach(usableMedias) { media in
                             EditableFeedItem(isEditing: isEditing) {
                                 remove(media)

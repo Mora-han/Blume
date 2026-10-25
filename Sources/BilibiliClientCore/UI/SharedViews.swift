@@ -66,14 +66,21 @@ enum VideoDisplayMode: String, CaseIterable, Identifiable {
 /// 各页面只需提供卡片与行两种内容，容器与切换逻辑统一由这里处理。
 struct VideoFeedLayout<CardContent: View, RowContent: View>: View {
     var mode: VideoDisplayMode
+    /// 强制单列卡片（编辑态用）：收藏 / 历史 / 稍后再看的「编辑」会在每项左侧插一个
+    /// 44pt 删除按钮，双列下卡片只剩 ~117pt，标题会被压成竖条。编辑时先退回单列。
+    var forceSingleColumnCards: Bool
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    /// 卡片一行一个 / 一行两个（设置项，见 `IOSSettingsView`）。
+    @AppStorage(SettingsShared.cardTwoColumnKey) private var twoColumnCards = false
     @ViewBuilder var cardContent: CardContent
     @ViewBuilder var rowContent: RowContent
 
     init(mode: VideoDisplayMode,
+         forceSingleColumnCards: Bool = false,
          @ViewBuilder cardContent: () -> CardContent,
          @ViewBuilder rowContent: () -> RowContent) {
         self.mode = mode
+        self.forceSingleColumnCards = forceSingleColumnCards
         self.cardContent = cardContent()
         self.rowContent = rowContent()
     }
@@ -85,6 +92,24 @@ struct VideoFeedLayout<CardContent: View, RowContent: View>: View {
     private var effectiveMode: VideoDisplayMode {
         if mode == .list2, horizontalSizeClass == .compact { return .list }
         return mode
+    }
+
+    /// 是否按「一行两个」排卡片。
+    ///
+    /// 只在紧凑宽度生效：iPad / Mac 的 `adaptive` 网格本来就随窗口宽度给出 2~4 列，
+    /// 锁成两列会让 980pt 的内容区只铺一半。iPhone 竖屏单列每张卡 ~335pt 宽、
+    /// 一屏只放得下一张半，换成两列后每张 ~161pt，同样是 16:9 封面，一屏能看到 3~4 个。
+    private var usesTwoColumnCards: Bool {
+        !forceSingleColumnCards && twoColumnCards && horizontalSizeClass == .compact
+    }
+
+    /// 卡片网格列定义：两列时两张等宽卡，否则沿用按宽度自适应的原逻辑。
+    private var cardColumns: [GridItem] {
+        guard usesTwoColumnCards else {
+            return [GridItem(.adaptive(minimum: 230), spacing: 16)]
+        }
+        return [GridItem(.flexible(), spacing: 12),
+                GridItem(.flexible(), spacing: 12)]
     }
 
     var body: some View {
@@ -99,11 +124,13 @@ struct VideoFeedLayout<CardContent: View, RowContent: View>: View {
             // 一行放不下两列（2×230+16 > 362），单列又被 320 封顶，于是右边空 42pt、
             // 一行「没铺满」。去掉上限后单列直接铺满整行；多列时列数仍由
             // `minimum: 230` 决定，宽度不受影响。
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 16)],
-                      spacing: 16) {
+            LazyVGrid(columns: cardColumns, spacing: usesTwoColumnCards ? 12 : 16) {
                 cardContent
             }
             .frame(maxWidth: .infinity)
+            // 卡片据此收小字号与内边距（见 `VideoCardView`）：两列下只有 ~161pt 宽，
+            // 沿用单列的 16pt 标题会把每行压到 6~7 个字。
+            .environment(\.videoCardCompact, usesTwoColumnCards)
         case .list:
             LazyVStack(spacing: 12) {
                 rowContent

@@ -89,7 +89,7 @@ struct WatchLaterView: View {
                     EmptyStateView(title: "稍后再看是空的", systemImage: "clock.badge.checkmark")
                         .frame(maxWidth: .infinity, minHeight: 160)
                 } else {
-                    VideoFeedLayout(mode: displayMode) {
+                    VideoFeedLayout(mode: displayMode, forceSingleColumnCards: isEditing) {
                         ForEach(usableItems) { item in
                             EditableFeedItem(isEditing: isEditing) {
                                 remove(item)

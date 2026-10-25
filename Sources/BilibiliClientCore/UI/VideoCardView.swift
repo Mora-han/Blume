@@ -1,5 +1,22 @@
 import SwiftUI
 
+/// 卡片是否处于「一行两个」的紧凑排版。
+///
+/// 由 `VideoFeedLayout` 在 iPhone 竖屏双列时注入：此时每张卡只有 ~161pt 宽，
+/// 沿用单列的 16pt 标题与 10pt 内边距，标题每行只剩 6~7 个字、UP 主和播放量
+/// 也会被挤到一起。卡片自己不认识「设置」，只读这个环境值决定用哪一档排版，
+/// 这样骨架、真实卡片、以后新增的卡片变体都跟着同一处开关走。
+private struct VideoCardCompactKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var videoCardCompact: Bool {
+        get { self[VideoCardCompactKey.self] }
+        set { self[VideoCardCompactKey.self] = newValue }
+    }
+}
+
 /// 首页卡片（推荐/热门/分区排行通用），支持右上角排行序号。
 struct VideoCardView: View {
     let bvid: String
@@ -10,18 +27,30 @@ struct VideoCardView: View {
     let viewCount: Int
     var badgeText: String?
     var rank: Int?
+    @Environment(\.videoCardCompact) private var compact
+
+    /// 标题字号：单列 16pt（callout），双列 15pt（subheadline）。
+    private var titleFont: Font {
+        compact ? .subheadline.weight(.medium) : .callout.weight(.medium)
+    }
+
+    /// 底部「UP 主 · 播放量」字号：双列下再收一档，避免两段文字贴在一起。
+    private var metaFont: Font {
+        compact ? .caption2 : .caption
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: compact ? 6 : 8) {
             thumbnail
 
             ZStack(alignment: .topLeading) {
                 // 隐藏的两行占位：短标题的卡片高度也与两行标题的卡片一致
                 Text("\n")
-                    .font(.callout.weight(.medium))
+                    .font(titleFont)
                     .lineLimit(2)
                     .hidden()
                 Text(title)
-                    .font(.callout.weight(.medium))
+                    .font(titleFont)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                     .foregroundStyle(.primary)
@@ -37,10 +66,10 @@ struct VideoCardView: View {
                     Text(Formatters.count(viewCount))
                 }
             }
-            .font(.caption)
+            .font(metaFont)
             .foregroundStyle(.secondary)
         }
-        .padding(10)
+        .padding(compact ? 8 : 10)
         .contentCard()
         .hoverScale(cornerRadius: 18)
     }
@@ -58,7 +87,7 @@ struct VideoCardView: View {
                 .overlay {
                     RemoteImage(url: Formatters.https(pic), variant: .card)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: compact ? 10 : 12, style: .continuous))
 
             if duration > 0 {
                 Text(Formatters.duration(duration))

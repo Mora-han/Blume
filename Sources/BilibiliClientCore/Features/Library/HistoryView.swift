@@ -94,7 +94,7 @@ struct HistoryView: View {
                     EmptyStateView(title: "暂无观看历史", systemImage: "clock.arrow.circlepath")
                         .frame(maxWidth: .infinity, minHeight: 160)
                 } else {
-                    VideoFeedLayout(mode: displayMode) {
+                    VideoFeedLayout(mode: displayMode, forceSingleColumnCards: isEditing) {
                         ForEach(usableItems) { item in
                             EditableFeedItem(isEditing: isEditing) {
                                 remove(item)

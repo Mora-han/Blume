@@ -39,12 +39,20 @@ struct SkeletonBar: View {
 
 /// 与 `VideoCardView` 同构的空白卡片：16:9 封面 + 两行标题 + 底部信息条。
 private struct VideoCardSkeleton: View {
+    /// 与真实卡片读同一个环境值：双列下内边距、间距、标题行高一起收小，
+    /// 否则首屏按单列铺占位、真实内容按双列铺，填充时会整体跳一下。
+    @Environment(\.videoCardCompact) private var compact
+
+    private var titleFont: Font {
+        compact ? .subheadline.weight(.medium) : .callout.weight(.medium)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: compact ? 6 : 8) {
             Color.clear
                 .aspectRatio(16 / 9, contentMode: .fit)
                 .overlay {
-                    RoundedRectangle(cornerRadius: 12, style: .circular)
+                    RoundedRectangle(cornerRadius: compact ? 10 : 12, style: .circular)
                         .fill(.quaternary.opacity(0.55))
                 }
                 .overlay(alignment: .bottomTrailing) {
@@ -58,7 +66,7 @@ private struct VideoCardSkeleton: View {
             // 隐藏的换行撑出与真实卡片一致的两行标题高度，短标题也不会让卡片变矮
             ZStack(alignment: .topLeading) {
                 Text("\n")
-                    .font(.callout.weight(.medium))
+                    .font(titleFont)
                     .lineLimit(2)
                     .hidden()
                 VStack(alignment: .leading, spacing: 6) {
@@ -77,7 +85,7 @@ private struct VideoCardSkeleton: View {
                     .frame(width: 44)
             }
         }
-        .padding(10)
+        .padding(compact ? 8 : 10)
         .contentCard()
     }
 }
