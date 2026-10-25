@@ -75,9 +75,6 @@ extension RouteKey {
             SearchView(query: query)
         case .dynamic(let id):
             DynamicDetailView(id: id)
-                // 纯图文动态卡片 → 详情的 App Store 式 zoom（源端在卡片上，
-                // 见 `DynamicCardView`；视频动态不走这条，见 `dynamicHeroSource` 说明）
-                .dynamicHeroDestination(id, in: heroNS)
         case .live(let roomId):
             LiveDetailView(route: LiveRoute(roomId: roomId))
                 .environmentObject(vis)

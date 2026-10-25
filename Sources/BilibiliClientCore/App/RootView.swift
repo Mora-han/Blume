@@ -611,7 +611,7 @@ private struct TabNavStack: View {
                 .biliRootTopBar()
         }
         // 卡片源端（列表里的 NavigationLink）从这里拿命名空间；目的端按上文显式传参。
-        .environment(\.cardHeroNS, heroNS)
+        .environment(\.videoHeroNS, heroNS)
         // 详情页靠这个判断"我所在的标签还可见吗"，避免隐藏标签被全局 path 计数唤醒
         .environment(\.isTabVisible, isSelected)
         .onAppear {

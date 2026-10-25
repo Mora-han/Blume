@@ -168,9 +168,6 @@ struct DynamicCardView: View {
                     cardBody
                 }
                 .buttonStyle(.plain)
-                // 纯图文动态：进详情页是 App Store 式「原地放大铺满、退出缩回卡片」。
-                // 视频投稿动态在上面那一支直接起播，卡片本体不是链接，因此不参与。
-                .dynamicHeroSource(item.idStr)
             }
 
             footer
@@ -299,8 +296,6 @@ struct DynamicQuoteView: View {
                 box
             }
             .buttonStyle(.plain)
-            // 与动态卡片同一套 zoom：从这块引用框放大到原动态详情（见 `DynamicHeroID`）。
-            .dynamicHeroSource(oid)
             .help("查看原动态")
         } else {
             box
