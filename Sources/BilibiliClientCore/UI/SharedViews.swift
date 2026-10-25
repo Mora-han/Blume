@@ -631,7 +631,11 @@ private struct LegacyFlowRows: View {
 ///
 /// 职责：**在给定宽度下算出 16:9 的高度，并对可用高度设上限**。
 ///
-/// 为什么不用 `.aspectRatio(16/9, contentMode: .fit)`：那个修饰符只是「建议按比例」，
+/// 两端实现不同（原因见 `body` 里的注释）：
+/// - iOS 用固定高度（屏幕宽 / 比例，再按屏高封顶）；
+/// - macOS 直接用 `.aspectRatio(.fit)`，高度跟着窗口 / 两栏宽度走。
+///
+/// 为什么 iOS 不用 `.aspectRatio(16/9, contentMode: .fit)`：那个修饰符只是「建议按比例」，
 /// 对没有内在尺寸的子视图（`UIViewControllerRepresentable` 就是）不产生实际限制——
 /// 播放器会被撑到可用空间，于是视频一加载完画面就变高、两侧内容被顶出去。
 ///
@@ -645,17 +649,28 @@ struct PlayerAspectBox: ViewModifier {
     var maxScreenHeightRatio: CGFloat = 0.62
 
     func body(content: Content) -> some View {
+        #if os(iOS)
+        // iOS 用**固定高度**：`UIViewControllerRepresentable` 没有内在尺寸，
+        // `.aspectRatio(.fit)` 对它只是「建议」，画面会被撑满可用空间。
         content.frame(maxWidth: .infinity)
             .frame(height: resolvedHeight)
+        #else
+        // macOS 交给 `.aspectRatio(.fit)`：`NSViewRepresentable`（AVPlayerView）在它下面
+        // 能按 16:9 正常排版，高度天然跟着窗口 / 两栏宽度走，窗口变矮时自己缩。
+        //
+        // 这里**绝不能**再套一个固定高度：`resolvedHeight` 曾经在 macOS 分支直接返回 0，
+        // 结果 `AVPlayerView` 被压成 0 高——声音照常、画面整个消失（v1.12.2 的回归）。
+        content.aspectRatio(aspect, contentMode: .fit)
+        #endif
     }
 
+    #if os(iOS)
     /// 由屏幕尺寸算出的固定高度。
     ///
     /// - 宽度取整屏宽（画面通栏），高度 = 宽 / 比例；
     /// - 再用「屏高 × 比例」封顶，横屏/小屏上不至于占满；
-    /// - 拿不到屏幕尺寸时退回 16:9（不封顶），保证不会塌成 0。
+    /// - 拿不到屏幕尺寸时退回固定 220pt，保证不会塌成 0。
     private var resolvedHeight: CGFloat {
-        #if os(iOS)
         // 用 key window 的 bounds 而不是 UIScreen.main：多窗口/分屏下更准，
         // 且 iOS 15 上取不到时还能退到 UIScreen。
         let screen = Self.keyWindowSize ?? UIScreen.main.bounds.size
@@ -663,11 +678,8 @@ struct PlayerAspectBox: ViewModifier {
         let ideal = screen.width / max(aspect, 0.1)
         let cap = screen.height * maxScreenHeightRatio
         return max(min(ideal, cap), 1)
-        #else
-        // macOS：由父级宽度决定，这里给 16:9 的占位，外层 `contentWidth()` 会约束宽度
-        return 0
-        #endif
     }
+    #endif
 
     #if os(iOS)
     private static var keyWindowSize: CGSize? {
