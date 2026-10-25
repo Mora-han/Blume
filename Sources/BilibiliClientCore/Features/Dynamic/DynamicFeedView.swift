@@ -156,8 +156,6 @@ struct DynamicFeedView: View {
 /// 动态卡片：视频动态点击直接播放；图片/文字/图文/转发等其他动态点击进入详情页。
 struct DynamicCardView: View {
     let item: DynamicItem
-    /// 卡片正文在窗口里的矩形（iOS 上点开时作为 Hero 转场的起点）
-    @State private var cardFrame: CGRect = .zero
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -166,29 +164,10 @@ struct DynamicCardView: View {
             if isVideoPost {
                 cardBody
             } else {
-                #if os(iOS)
-                // 纯图文动态：Hero 驱动的 App Store Today 式放大（iOS 15 起可用，
-                // 不依赖 iOS 18 的 navigationTransition）。
-                Button {
-                    DynamicHeroPresenter.shared.present(id: item.idStr, cardFrame: cardFrame)
-                } label: {
-                    cardBody
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .background {
-                    GeometryReader { proxy in
-                        Color.clear.preference(key: DynamicCardFrameKey.self,
-                                               value: proxy.frame(in: .global))
-                    }
-                }
-                .onPreferenceChange(DynamicCardFrameKey.self) { cardFrame = $0 }
-                #else
                 BiliLink(value: DynamicRoute(id: item.idStr)) {
                     cardBody
                 }
                 .buttonStyle(.plain)
-                #endif
             }
 
             footer

@@ -1,9 +1,6 @@
 #if os(macOS)
 import AppKit
 #endif
-#if os(iOS)
-import UIKit
-#endif
 import SwiftUI
 
 private struct TabVisibilityKey: EnvironmentKey {
@@ -159,16 +156,6 @@ public struct RootView: View {
         // 不能挂在每个标签栈的根页上——4 个标签栈常驻，会各弹一份、叠出多张卡
         // （见 `AccountCardPresentation`）。卡内的「设置」「关于」是这张卡的二级页。
         .biliAccountCard()
-        // 截图/冒烟验证用：`-openDynamicHero <id>` 起来就按一张假卡片的位置展开
-        // 动态详情页，验证 Hero 呈现与关闭这条路径（动态流本身要登录才出卡片）。
-        .task {
-            guard let id = LaunchArgs.takeOpenDynamicHeroID() else { return }
-            let width = UIScreen.main.bounds.width
-            DynamicHeroPresenter.shared.present(
-                id: id,
-                cardFrame: CGRect(x: 20, y: 150, width: max(width - 40, 100), height: 180)
-            )
-        }
         .preferredColorScheme(colorScheme)
         #endif
     }
@@ -561,23 +548,11 @@ public enum LaunchArgs {
         return roomId
     }
 
-    /// `-openDynamicHero <id>`：启动即按一张假卡片的位置展开动态详情页（截图验证用）。
-    ///
-    /// 动态流接口要登录才返回卡片，模拟器上没有账号点不出来；这条参数直接拉起
-    /// Hero 转场，用来验证「呈现 → 关闭」不崩、页面铺满。
-    private static var dynamicHeroConsumed = false
-    public static func takeOpenDynamicHeroID() -> String? {
-        guard !dynamicHeroConsumed else { return nil }
-        dynamicHeroConsumed = true
-        let args = ProcessInfo.processInfo.arguments
-        guard let idx = args.firstIndex(of: "-openDynamicHero"), idx + 1 < args.count else { return nil }
-        return args[idx + 1]
-    }
-
     /// `-account`：启动即展开右上角账户卡片（截图验证用）。
     public static var accountPreview: Bool {
         ProcessInfo.processInfo.arguments.contains("-account")
-            || accountSettingsPreview    }
+            || accountSettingsPreview
+    }
 
     /// `-accountSettings`：启动即展开账户卡并停在其中的「设置」页（截图验证用）。
     public static var accountSettingsPreview: Bool {
