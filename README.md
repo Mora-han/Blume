@@ -54,7 +54,7 @@
 | 能力 | iOS 26（新档） | iOS 15 ~ 17（旧档） |
 | --- | --- | --- |
 | 液态玻璃材质 | 系统 `glassEffect` | `.ultraThinMaterial` + 细描边 |
-| 卡片 → 详情页转场（视频卡片 / 纯图文动态卡片） | App Store 式 zoom 放大 | 系统默认横向 push |
+| 卡片 → 详情页转场 | App Store 式 zoom 放大 | 系统默认横向 push |
 | 顶栏分段胶囊 / 头像玻璃 | 真液态玻璃 + 系统按压缩放 | 半透明底 + 灰色按下态 |
 | 标签栏 | 新 `Tab` 语法，iPad 可切侧边栏 | 经典底部分页栏 |
 | 空/错误占位 | `ContentUnavailableView` | 同版式自绘 |
