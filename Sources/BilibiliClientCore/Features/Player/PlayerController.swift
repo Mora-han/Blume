@@ -280,21 +280,34 @@ final class PlayerController: ObservableObject {
         if updateQualities {
             qualities = Self.qualityOptions(from: data)
         }
-        let granted = data.quality ?? qualities.last?.id ?? qn
+        // 兜底用「本次请求的那一档」，不要拿 `qualities` 里的某一端：
+        // 列表是按 qn 降序的，取 `.last` 会静默掉到 360P，取 `.first` 又等于替用户
+        // 升级到 4K。服务端没给 `quality` 时就按请求值走。
+        let granted = data.quality ?? qn
         currentQualityId = granted
         await play(bvid: bvid, cid: cid, qn: granted, dashFallback: data)
     }
 
     /// 播放：优先 MP4 直链（已验证稳定），拿不到再走 DASH 本地代理。
-    /// 注意：html5 平台 MP4 最高只有 1080P，4K/HDR/1080P60 必须走 DASH。
+    ///
+    /// **MP4 直链只在「平台真的按所选清晰度给流」时才用**。
+    /// `platform=html5` 的渐进式 MP4 有硬性天花板：实测前端只出 720P，
+    /// 请求 `qn=80`（1080P）时接口返回 `quality=64` + 一份 720P 的 mp4720 文件
+    /// （213 秒 / 51.9 MB ≈ 1.95 Mbps，同一视频的 DASH 1080P 是 69.8 MB ≈ 2.62 Mbps）。
+    /// 旧实现只要 `qn <= 80` 就无脑走 MP4 并把清晰度标签留在 1080P 上——于是
+    /// 「选的是 1080P、放的却是 720P」，界面上还看不出来。480P/720P60 同理（各自被降到
+    /// 360P/720P30）。现在用接口回给的实际 `quality` 做闸门：对不上就走 DASH。
     private func play(bvid: String, cid: Int, qn: Int, dashFallback: PlayURLData) async {
         fetchOnlineCount()
-        // 1. MP4（仅 1080P 及以下）
+        // 1. MP4 直链：仅当平台授予的清晰度与请求的一致
         if qn <= 80,
            let mp4 = try? await service.playURLMP4(bvid: bvid, cid: cid, qn: qn),
+           let grantedMP4 = mp4.quality,
+           grantedMP4 == qn,
            let first = mp4.durl?.first,
            let url = URL(string: first.url.replacingOccurrences(of: "http://", with: "https://")) {
             let asset = AVURLAsset(url: url, options: httpAssetOptions())
+            currentQualityId = grantedMP4
             player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
             player?.automaticallyWaitsToMinimizeStalling = true
             player?.biliDefaultRate = speed
@@ -302,10 +315,11 @@ final class PlayerController: ObservableObject {
             startPlaybackMonitoring()
             state = .ready
             startReportLoop()
+            AppLog.player.info("播放源：MP4 直链 qn=\(grantedMP4) bvid=\(bvid) cid=\(cid)")
             return
         }
 
-        // 2. DASH 降级
+        // 2. DASH（唯一能给出 1080P / 1080P60 / 4K 的源）
         if let dashError = await startDASH(dashFallback, preferredQuality: qn) {
             // 3. 在线流式兜底：本地代理直接转发 CDN 字节流（无需 sidx）
             if await tryProgressiveStreaming(dashFallback, preferredQuality: qn) {
@@ -338,6 +352,7 @@ final class PlayerController: ObservableObject {
             player?.play()
             startPlaybackMonitoring()
             startReportLoop()
+            AppLog.player.info("播放源：DASH qn=\(video.id) \(video.width ?? 0)x\(video.height ?? 0) codecs=\(video.codecs ?? "-") bvid=\(bvid) cid=\(cid)")
             return nil
         } catch {
             return error.localizedDescription
