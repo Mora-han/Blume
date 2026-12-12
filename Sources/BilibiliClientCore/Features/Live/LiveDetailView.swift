@@ -29,6 +29,7 @@ struct LiveDetailView: View {
     let route: LiveRoute
 
     @EnvironmentObject private var router: AppRouter
+    @EnvironmentObject private var session: SessionStore
     /// 宽/高类：紧凑宽度收窄左右留白、iPhone 横屏（高度紧凑）改随内容滚动 ——
     /// 与 `VideoDetailView.stackedContent` 同一套判据（v1.9.7 修视频页时漏了直播页）。
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -55,6 +56,10 @@ struct LiveDetailView: View {
     /// 详情请求在途标志（`isLoading` 初值是 true，不能拿来当单飞守卫），见 `VideoDetailView` 同名处。
     @State private var isDetailLoadInFlight = false
     @State private var errorMessage: String?
+    @State private var danmakuDraft = ""
+    @State private var isSendingDanmaku = false
+    @State private var showLogin = false
+    @State private var sendError: String?
 
     init(route: LiveRoute) {
         self.route = route
@@ -86,6 +91,15 @@ struct LiveDetailView: View {
         // iOS 15 默认会按大标题排版，标题区吃掉近百 pt；压成 inline
         .modifier(InlineNavTitle())
         .task { await load() }
+        .sheet(isPresented: $showLogin) { LoginView() }
+        .alert("发送弹幕失败", isPresented: Binding(
+            get: { sendError != nil },
+            set: { if !$0 { sendError = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(sendError ?? "")
+        }
         .onAppear {
             navBaseCount = router.path.count
         }
@@ -384,6 +398,60 @@ struct LiveDetailView: View {
                 }
             }
             LiveChatPanel(engine: danmaku)
+            liveDanmakuComposer
+        }
+    }
+
+    private var liveDanmakuComposer: some View {
+        HStack(spacing: 8) {
+            TextField("发送直播弹幕…", text: $danmakuDraft)
+                .textFieldStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+                )
+                .onSubmit {
+                    Task { await sendLiveDanmaku() }
+                }
+
+            Button {
+                Task { await sendLiveDanmaku() }
+            } label: {
+                if isSendingDanmaku {
+                    ProgressView().controlSize(.small)
+                        .frame(width: 44, height: 36)
+                } else {
+                    Text("发送")
+                        .font(.callout.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 36)
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(isSendingDanmaku || danmakuDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+
+    private func sendLiveDanmaku() async {
+        guard session.loggedIn else {
+            showLogin = true
+            return
+        }
+        let trimmed = danmakuDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSendingDanmaku else { return }
+        isSendingDanmaku = true
+        defer { isSendingDanmaku = false }
+        let roomId = detail?.roomId ?? route.roomId
+        do {
+            try await LiveService().sendDanmaku(roomId: roomId, message: trimmed)
+            danmakuDraft = ""
+            #if os(iOS)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            #endif
+        } catch {
+            sendError = error.localizedDescription
         }
     }
 }

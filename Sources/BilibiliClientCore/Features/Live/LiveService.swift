@@ -58,4 +58,25 @@ struct LiveService {
                                            "player": "web",
                                        ])
     }
+
+    /// 发送直播间弹幕（需已登录）。
+    func sendDanmaku(roomId: Int, message: String) async throws {
+        await APIClient.shared.ensureBuvid()
+        let csrf = APIClient.shared.cookies.biliJct ?? ""
+        try await APIClient.shared.postForm(
+            path: "/msg/send",
+            base: Self.base,
+            form: [
+                "bubble": "0",
+                "msg": message,
+                "color": "16777215",
+                "mode": "1",
+                "fontsize": "25",
+                "rnd": "\(Int(Date().timeIntervalSince1970))",
+                "roomid": "\(roomId)",
+                "csrf": csrf,
+                "csrf_token": csrf,
+            ]
+        )
+    }
 }

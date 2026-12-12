@@ -30,6 +30,8 @@ struct UpProfileView: View {
     @State private var videoError: String?
     @State private var isFollowing = false
     @State private var isTogglingFollow = false
+    @State private var showUnfollowConfirm = false
+    @State private var followError: String?
     @State private var showLogin = false
 
     enum UpOrder: String, CaseIterable, Identifiable {
@@ -64,7 +66,12 @@ struct UpProfileView: View {
                 videoSection
             }
             .contentWidth()
+            #if os(iOS)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            #else
             .padding(24)
+            #endif
         }
         #if os(macOS)
         // 独立刷新按钮只留 macOS；iOS 用下拉刷新（见 RecommendView 同处说明）
@@ -88,6 +95,14 @@ struct UpProfileView: View {
         .feedRefreshable { await load() }
         .sheet(isPresented: $showLogin) {
             LoginView()
+        }
+        .alert("操作失败", isPresented: Binding(
+            get: { followError != nil },
+            set: { if !$0 { followError = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(followError ?? "")
         }
         .task {
             // 「已尝试过」即不再自动重拉：切走再回来不重新请求（下拉刷新仍可用）
@@ -168,6 +183,11 @@ struct UpProfileView: View {
                         }
                         .buttonStyle(.plain)
                         .videoHeroSource(video.bvid ?? "")
+                        .videoContextMenu(bvid: video.bvid ?? "",
+                                          aid: video.aid,
+                                          title: video.title,
+                                          upMid: mid,
+                                          upName: upName)
                     }
                 } rowContent: {
                     ForEach(usableVideos) { video in
@@ -182,6 +202,11 @@ struct UpProfileView: View {
                         }
                         .buttonStyle(.plain)
                         .videoHeroSource(video.bvid ?? "")
+                        .videoContextMenu(bvid: video.bvid ?? "",
+                                          aid: video.aid,
+                                          title: video.title,
+                                          upMid: mid,
+                                          upName: upName)
                     }
                 }
 
@@ -293,13 +318,21 @@ struct UpProfileView: View {
         Group {
             if isFollowing {
                 Button {
-                    toggleFollow()
+                    showUnfollowConfirm = true
                 } label: {
                     Label("已关注", systemImage: "checkmark")
                         .font(.callout.weight(.medium))
                         .frame(minWidth: 64)
                 }
                 .buttonStyle(.bordered)
+                .confirmationDialog("取消关注 \(upName.isEmpty ? "该 UP 主" : upName)？",
+                                    isPresented: $showUnfollowConfirm,
+                                    titleVisibility: .visible) {
+                    Button("取消关注", role: .destructive) {
+                        toggleFollow()
+                    }
+                    Button("保留关注", role: .cancel) {}
+                }
             } else {
                 Button {
                     toggleFollow()
@@ -390,9 +423,12 @@ struct UpProfileView: View {
             do {
                 try await RelationService().modify(fid: mid, follow: target)
                 isFollowing = target
-                followerCount += target ? 1 : -1
+                followerCount = max(0, followerCount + (target ? 1 : -1))
+                #if os(iOS)
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                #endif
             } catch {
-                // 失败保持原状，静默
+                followError = error.localizedDescription
             }
             isTogglingFollow = false
         }

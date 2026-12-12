@@ -365,6 +365,10 @@ struct SearchView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .videoHeroSource(bvid)
+                                .videoContextMenu(bvid: bvid,
+                                                  aid: video.aid,
+                                                  title: video.cleanTitle,
+                                                  upName: video.author)
                             }
                         }
                     } rowContent: {
@@ -375,6 +379,10 @@ struct SearchView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .videoHeroSource(bvid)
+                                .videoContextMenu(bvid: bvid,
+                                                  aid: video.aid,
+                                                  title: video.cleanTitle,
+                                                  upName: video.author)
                             }
                         }
                     }
@@ -386,7 +394,12 @@ struct SearchView: View {
                     }
                 }
                 .contentWidth()
+                #if os(iOS)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                #else
                 .padding(20)
+                #endif
             }
             // 与首页信息流完全一致（默认 threshold 2000）：滚动到离底部还有约两屏时
             // 就预取下一页，内容始终领着滚动走，基本看不到底部「加载中」。

@@ -48,6 +48,11 @@ struct PartitionVideosView: View {
                             }
                             .buttonStyle(.plain)
                             .videoHeroSource(video.bvid ?? "")
+                            .videoContextMenu(bvid: video.bvid ?? "",
+                                              aid: video.aid,
+                                              title: video.title,
+                                              upMid: video.owner?.mid,
+                                              upName: video.owner?.name)
                         }
                     } rowContent: {
                         ForEach(usableVideos.indices, id: \.self) { index in
@@ -63,11 +68,21 @@ struct PartitionVideosView: View {
                             }
                             .buttonStyle(.plain)
                             .videoHeroSource(video.bvid ?? "")
+                            .videoContextMenu(bvid: video.bvid ?? "",
+                                              aid: video.aid,
+                                              title: video.title,
+                                              upMid: video.owner?.mid,
+                                              upName: video.owner?.name)
                         }
                     }
                 }
             }
+            #if os(iOS)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            #else
             .padding(20)
+            #endif
         }
         #if os(macOS)
         // 独立刷新按钮只留 macOS；iOS 用下拉刷新（见 RecommendView 同处说明）
