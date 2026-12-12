@@ -26,6 +26,10 @@ struct BilibiliClientiOSApp: App {
                 .environmentObject(session)
                 .environmentObject(router)
                 .onAppear { session.bootstrap() }
+                .onOpenURL { router.handleIncomingURL($0) }
+                .onContinueUserActivity(AppRouter.viewVideoActivityType) { activity in
+                    router.handleUserActivity(activity)
+                }
                 .biliOnChange(of: scenePhase) { _, phase in
                     if phase == .active { session.retryRestoreIfNeeded() }
                 }

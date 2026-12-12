@@ -33,6 +33,10 @@ struct BilibiliClientApp: App {
             RootView()
                 .environmentObject(session)
                 .environmentObject(router)
+                .onOpenURL { router.handleIncomingURL($0) }
+                .onContinueUserActivity(AppRouter.viewVideoActivityType) { activity in
+                    router.handleUserActivity(activity)
+                }
                 .frame(minWidth: 960, minHeight: 620)
         }
         .windowStyle(.hiddenTitleBar)

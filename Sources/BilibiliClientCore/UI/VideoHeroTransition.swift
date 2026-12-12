@@ -40,14 +40,8 @@ extension View {
     }
 
     /// 目的端：挂在 `navigationDestination` 里的详情页上，声明「zoom 落到这里」。
-    @ViewBuilder
     func videoHeroDestination(_ bvid: String, in ns: Namespace.ID) -> some View {
-        if #available(iOS 18.0, *) {
-            navigationTransition(.zoom(sourceID: VideoHeroID(bvid: bvid), in: ns))
-        } else {
-            // iOS 15~17：没有 zoom 转场，保留系统默认 push（功能不变）
-            self
-        }
+        navigationTransition(.zoom(sourceID: VideoHeroID(bvid: bvid), in: ns))
     }
 }
 
@@ -57,8 +51,7 @@ private struct VideoHeroSource: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        // 空 bvid（部分列表项 bvid 可能缺）、无 namespace、或系统不支持 zoom 都退回原样 push。
-        if #available(iOS 18.0, *), let ns, !bvid.isEmpty {
+        if let ns, !bvid.isEmpty {
             content.matchedTransitionSource(id: VideoHeroID(bvid: bvid), in: ns)
         } else {
             content

@@ -60,6 +60,9 @@ struct LiveDetailView: View {
     @State private var isSendingDanmaku = false
     @State private var showLogin = false
     @State private var sendError: String?
+    @State private var isFollowingAnchor = false
+    @State private var relationLoaded = false
+    @State private var showUnfollowConfirm = false
 
     init(route: LiveRoute) {
         self.route = route
@@ -329,12 +332,63 @@ struct LiveDetailView: View {
             }
             .buttonStyle(.plain)
 
+            if session.loggedIn && relationLoaded {
+                if isFollowingAnchor {
+                    Button("已关注") {
+                        showUnfollowConfirm = true
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .confirmationDialog("取消关注 \(anchorName ?? "该主播")？",
+                                        isPresented: $showUnfollowConfirm,
+                                        titleVisibility: .visible) {
+                        Button("取消关注", role: .destructive) {
+                            Task { await setAnchorFollow(uid: detail.uid, follow: false) }
+                        }
+                        Button("保留关注", role: .cancel) {}
+                    }
+                } else {
+                    Button("+关注") {
+                        Task { await setAnchorFollow(uid: detail.uid, follow: true) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.pink)
+                    .controlSize(.small)
+                }
+            }
+
             Spacer()
 
             Text("房间号 \(detail.roomId)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
+        }
+        .task(id: "\(detail.uid)-\(session.loggedIn)") {
+            guard session.loggedIn, detail.uid > 0 else {
+                relationLoaded = false
+                return
+            }
+            if let relation = try? await RelationService().relation(fid: detail.uid) {
+                isFollowingAnchor = relation.isFollowing
+                relationLoaded = true
+            }
+        }
+    }
+
+    private func setAnchorFollow(uid: Int, follow: Bool) async {
+        guard session.loggedIn else {
+            showLogin = true
+            return
+        }
+        do {
+            try await RelationService().modify(fid: uid, follow: follow)
+            isFollowingAnchor = follow
+            #if os(iOS)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            #endif
+        } catch {
+            sendError = error.localizedDescription
         }
     }
     private func statusRow(_ detail: LiveRoomDetail) -> some View {

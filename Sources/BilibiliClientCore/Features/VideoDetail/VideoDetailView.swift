@@ -56,6 +56,7 @@ struct VideoDetailView: View {
     @AppStorage("danmakuShowsTop") private var danmakuShowsTop = DanmakuSettings.default.showsTop
     @AppStorage("danmakuShowsBottom") private var danmakuShowsBottom = DanmakuSettings.default.showsBottom
     @AppStorage("danmakuAllowsOverlap") private var danmakuAllowsOverlap = DanmakuSettings.default.allowsOverlap
+    @AppStorage("autoPlayNextPart") private var autoPlayNextPart = true
     @State private var liked = false
     /// 自己给这个视频投过的硬币数（0…2）。与 `coinCount`（全站总数）分开记：
     /// 投过 1 枚之后仍要允许补第 2 枚，用单一 `coined` 布尔会把按钮直接锁死。
@@ -219,13 +220,20 @@ struct VideoDetailView: View {
             if state == .ready { bindSystemPlayer() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { note in
-            guard let finished = note.object as? AVPlayerItem,
+            guard autoPlayNextPart,
+                  let finished = note.object as? AVPlayerItem,
                   finished === player.player?.currentItem,
                   let pages = detail?.view.pages, pages.count > 1,
                   let idx = pages.firstIndex(where: { $0.cid == activePageCid }),
                   idx + 1 < pages.count else { return }
             let nextPage = pages[idx + 1]
             Task { await selectPart(nextPage) }
+        }
+        .userActivity(AppRouter.viewVideoActivityType, isActive: detail != nil) { activity in
+            activity.title = detail?.view.title ?? bvid
+            activity.isEligibleForHandoff = true
+            activity.userInfo = ["bvid": bvid]
+            activity.webpageURL = URL(string: "https://www.bilibili.com/video/\(bvid)")
         }
         .sheet(isPresented: $showLogin) { LoginView() }
         .sheet(isPresented: $showFavoritePicker) {

@@ -137,7 +137,11 @@ public enum BiliImages {
         prefetch(urls)
     }
 
-    // MARK: - 缓存清理
+    // MARK: - 缓存清理与占用统计
+
+    static func diskCacheUsageBytes() -> Int64 {
+        Int64(diskCache.currentDiskUsage)
+    }
 
     static func clearCaches() {
         memoryCache.removeAllObjects()

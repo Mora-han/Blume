@@ -13,8 +13,8 @@ struct IOSSettingsView: View {
     @AppStorage("appearance") private var appearance = AppearanceMode.system.rawValue
     @AppStorage("danmakuEnabled") private var danmakuEnabled = true
     @AppStorage("danmakuSpeed") private var danmakuSpeed = DanmakuSpeed.normal.rawValue
+    @AppStorage("autoPlayNextPart") private var autoPlayNextPart = true
     @AppStorage("videoDisplayMode") private var displayMode = VideoDisplayMode.card.rawValue
-    @AppStorage("cardStyle") private var cardStyle = CardStyle.solid.rawValue
     @AppStorage(SettingsShared.cardTwoColumnKey) private var twoColumnCards = false
     @AppStorage("favoriteBehavior") private var favoriteBehavior = FavoriteBehavior.defaultFolder.rawValue
     // 空降助手（键名与 SponsorPreferences 共用，播放器侧直接读 UserDefaults）
@@ -24,6 +24,13 @@ struct IOSSettingsView: View {
     @AppStorage(SponsorPreferences.muteSegmentsKey) private var sponsorMutesSegments = true
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var cacheCleared = false
+    @State private var cacheSizeText = ""
+
+    private static let byteFormatter: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter
+    }()
 
     private var isCompactWidth: Bool { horizontalSizeClass == .compact }
 
@@ -35,11 +42,30 @@ struct IOSSettingsView: View {
     var body: some View {
         Form {
             appearanceSection
+            playbackSection
             danmakuSection
             sponsorSection
             displaySection
             favoriteSection
             storageSection
+        }
+        .onAppear { refreshCacheSize() }
+    }
+
+    private func refreshCacheSize() {
+        let bytes = BiliImages.diskCacheUsageBytes()
+        cacheSizeText = Self.byteFormatter.string(fromByteCount: bytes)
+    }
+
+    // MARK: - 播放
+
+    private var playbackSection: some View {
+        Section {
+            Toggle("自动连播下一分 P", isOn: $autoPlayNextPart)
+        } header: {
+            Text("播放")
+        } footer: {
+            Text("多 P 视频播完当前分 P 后自动切入下一分 P。")
         }
     }
 
@@ -89,11 +115,6 @@ struct IOSSettingsView: View {
             // 列表形态没有列数概念，iPad / Mac 的卡片网格本来就按窗口宽度自动排 2~4 列。
             if isCompactWidth, displayMode == VideoDisplayMode.card.rawValue {
                 Toggle("卡片一行两个", isOn: $twoColumnCards)
-            }
-            Picker("卡片样式", selection: $cardStyle) {
-                ForEach(CardStyle.allCases) { style in
-                    Text(style.label).tag(style.rawValue)
-                }
             }
         } header: {
             Text("视频显示")
@@ -158,7 +179,9 @@ struct IOSSettingsView: View {
             Button {
                 URLCache.shared.removeAllCachedResponses()
                 BiliImages.clearCaches()
+                refreshCacheSize()
                 cacheCleared = true
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
                 Task {
                     await Task.biliSleep(seconds: 1.4)
                     cacheCleared = false
@@ -169,6 +192,10 @@ struct IOSSettingsView: View {
                     Spacer()
                     if cacheCleared {
                         Text("已清除").foregroundStyle(.secondary)
+                    } else if !cacheSizeText.isEmpty {
+                        Text(cacheSizeText)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
                     }
                 }
             }

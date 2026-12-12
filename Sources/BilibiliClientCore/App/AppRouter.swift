@@ -15,6 +15,8 @@ public final class AppRouter: ObservableObject {
     /// 它做程序化导航）。`[AppRoute]` 在两端都能用，`NavigationStack` 也直接接受它。
     @Published public internal(set) var path: [AppRoute] = []
 
+    public static let viewVideoActivityType = "com.mora.bilibiliclient.viewVideo"
+
     /// 跳转到指定视频详情：激活主窗口（若被隐藏则一并唤回）并推入对应页面。
     public func openVideo(_ bvid: String) {
         path.append(AppRoute(video: bvid))
@@ -25,6 +27,58 @@ public final class AppRouter: ObservableObject {
     public func openUp(_ mid: Int) {
         path.append(AppRoute(up: mid))
         openMain()
+    }
+
+    /// 跳转到指定直播间。
+    public func openLive(_ roomId: Int) {
+        path.append(AppRoute(live: roomId))
+        openMain()
+    }
+
+    /// 解析外部传入的 B 站链接（`https://www.bilibili.com/video/BV...`、`bilibili://video/...`、
+    /// `https://live.bilibili.com/<roomId>`、`https://space.bilibili.com/<mid>`）并路由到对应页面。
+    @discardableResult
+    public func handleIncomingURL(_ url: URL) -> Bool {
+        let raw = url.absoluteString
+        // 1. 直接匹配 BV 号（覆盖 www.bilibili.com/video/BV...、m.bilibili.com/video/BV...、bilibili://video/BV...）
+        if let range = raw.range(of: #"BV[0-9A-Za-z]{10}"#, options: .regularExpression) {
+            openVideo(String(raw[range]))
+            return true
+        }
+        // 2. bilibili://video/<aid> 或 /video/av<aid>
+        if let range = raw.range(of: #"(?:bilibili://video/|/video/av)(\d+)"#, options: .regularExpression) {
+            let digits = raw[range].filter(\.isNumber)
+            if let aid = Int(digits), let bvid = BVid.from(aid: aid) {
+                openVideo(bvid)
+                return true
+            }
+        }
+        // 3. 直播间 live.bilibili.com/<roomId> 或 bilibili://live/<roomId>
+        if let host = url.host?.lowercased(), host.contains("live.bilibili.com") || (url.scheme?.lowercased() == "bilibili" && host == "live") {
+            let comps = url.pathComponents.filter { $0 != "/" }
+            if let first = comps.first, let roomId = Int(first), roomId > 0 {
+                openLive(roomId)
+                return true
+            }
+        }
+        // 4. UP 主主页 space.bilibili.com/<mid> 或 bilibili://space/<mid>
+        if let host = url.host?.lowercased(), host.contains("space.bilibili.com") || (url.scheme?.lowercased() == "bilibili" && host == "space") {
+            let comps = url.pathComponents.filter { $0 != "/" }
+            if let first = comps.first, let mid = Int(first), mid > 0 {
+                openUp(mid)
+                return true
+            }
+        }
+        return false
+    }
+
+    /// 处理 Apple Handoff 续接活动。
+    public func handleUserActivity(_ activity: NSUserActivity) {
+        if let bvid = activity.userInfo?["bvid"] as? String, !bvid.isEmpty {
+            openVideo(bvid)
+        } else if let url = activity.webpageURL {
+            _ = handleIncomingURL(url)
+        }
     }
 
     /// 回到主界面：激活并前置主窗口。
