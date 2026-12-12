@@ -41,11 +41,11 @@ struct RecommendView: View {
                             }
                             .buttonStyle(.plain)
                             .videoHeroSource(item.bvid)
-                            .contextMenu {
-                                Button("加入稍后再看") {
-                                    Task { try? await LibraryService().addToWatchLater(aid: item.id, bvid: item.bvid) }
-                                }
-                            }
+                            .videoContextMenu(bvid: item.bvid,
+                                              aid: item.id,
+                                              title: item.title,
+                                              upMid: item.owner?.mid,
+                                              upName: item.owner?.name)
                         }
                     } rowContent: {
                         ForEach(items) { item in
@@ -60,11 +60,11 @@ struct RecommendView: View {
                             }
                             .buttonStyle(.plain)
                             .videoHeroSource(item.bvid)
-                            .contextMenu {
-                                Button("加入稍后再看") {
-                                    Task { try? await LibraryService().addToWatchLater(aid: item.id, bvid: item.bvid) }
-                                }
-                            }
+                            .videoContextMenu(bvid: item.bvid,
+                                              aid: item.id,
+                                              title: item.title,
+                                              upMid: item.owner?.mid,
+                                              upName: item.owner?.name)
                         }
                     }
 

@@ -34,7 +34,10 @@ struct LiveDetailView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     /// iPhone 横屏：可用高度只剩 ~330pt，画面钉顶会占掉一大半，下方弹幕区被压出可视区。
-    private var isCompactHeight: Bool { verticalSizeClass == .compact }
+    /// 全屏期间刻意不算紧凑，避免切换视图树导致全屏控制器被拆毁（与 VideoDetailView 一致）。
+    private var isCompactHeight: Bool {
+        verticalSizeClass == .compact && !PlayerPresentationState.shared.isFullscreen
+    }
     /// 本页所在的标签页是否可见：隐藏标签不响应全局 path 变化、切走停播、切回恢复。
     /// 用每栈一份的 `TabVisibility`（EnvironmentObject）而不是自定义环境值——
     /// 实测环境值变化不会触发 push 页的 onChange，这个通道则一直可靠。

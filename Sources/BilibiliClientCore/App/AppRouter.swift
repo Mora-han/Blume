@@ -21,6 +21,12 @@ public final class AppRouter: ObservableObject {
         openMain()
     }
 
+    /// 跳转到指定 UP 主主页。
+    public func openUp(_ mid: Int) {
+        path.append(AppRoute(up: mid))
+        openMain()
+    }
+
     /// 回到主界面：激活并前置主窗口。
     public func openMain() {
         // 始终唤回同一个主窗口（排除菜单栏 popover 面板）

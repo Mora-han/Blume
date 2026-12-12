@@ -94,6 +94,7 @@ struct VideoDetailView: View {
     @State private var tags: [VideoTagData] = []
     @State private var isDescExpanded = false
     @State private var showUnfollowConfirm = false
+    @State private var showDanmakuComposer = false
 
     #if os(iOS)
     private enum PortraitTab: Int, CaseIterable, Identifiable {
@@ -230,6 +231,15 @@ struct VideoDetailView: View {
         .sheet(isPresented: $showFavoritePicker) {
             FavoritePickerView(folders: favoriteFolders) { addIds, delIds, stillFaved in
                 Task { await commitFavorites(addIds: addIds, delIds: delIds, stillFaved: stillFaved) }
+            }
+        }
+        .sheet(isPresented: $showDanmakuComposer) {
+            if let view = detail?.view {
+                DanmakuComposerSheet(aid: view.aid,
+                                     cid: activePageCid,
+                                     progressSeconds: player.player?.currentTime().seconds ?? 0) { sentItem in
+                    danmaku.inject(sentItem)
+                }
             }
         }
         .environment(\.biliSeekTimestamp) { seconds in
@@ -605,6 +615,35 @@ struct VideoDetailView: View {
 
         actionBar(view)
 
+        // 发弹幕快捷入口（点按弹出原生弹幕发送面板，发送后立即注入当前画面）
+        Button {
+            if requireLogin() {
+                showDanmakuComposer = true
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "text.bubble.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Text("发一条友善的弹幕见证当下…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("发弹幕")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.primary.opacity(0.06))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("发送弹幕")
+
         if let pages = view.pages, pages.count > 1 {
             partSelector(pages)
         }
@@ -727,6 +766,11 @@ struct VideoDetailView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .videoContextMenu(bvid: item.bvid,
+                                      aid: item.aid,
+                                      title: item.title,
+                                      upMid: item.owner?.mid,
+                                      upName: item.owner?.name)
                 }
             }
         }
@@ -1959,5 +2003,133 @@ private struct LikeChargeButton: View {
             .opacity(progress > 0 ? 1 : 0)
             .animation(.spring(response: 0.28, dampingFraction: 0.6), value: lit)
             .animation(.easeOut(duration: 0.15), value: progress > 0)
+    }
+}
+
+
+/// 原生弹幕发送面板：支持自定义文本、位置（滚动/顶部/底部）与 6 种经典弹幕色，
+/// 发送成功后自动回调注入当前弹幕轨道立即飞出。
+private struct DanmakuComposerSheet: View {
+    let aid: Int
+    let cid: Int
+    let progressSeconds: Double
+    let onSent: (DanmakuItem) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var mode = 1 // 1=滚动, 5=顶部, 4=底部
+    @State private var colorHex: UInt32 = 0xFFFFFF
+    @State private var isSending = false
+    @State private var errorMessage: String?
+
+    private static let palette: [(name: String, hex: UInt32, color: Color)] = [
+        ("纯白", 0xFFFFFF, .white),
+        ("哔哩粉", 0xFB7299, Color(red: 0.98, green: 0.45, blue: 0.60)),
+        ("天蓝", 0x23ADE5, Color(red: 0.14, green: 0.68, blue: 0.90)),
+        ("明黄", 0xFFD700, .yellow),
+        ("翠绿", 0x4CD964, .green),
+        ("烈红", 0xFF3B30, .red),
+    ]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("弹幕内容") {
+                    TextField("发一条友善的弹幕…", text: $text)
+                        .onSubmit { Task { await send() } }
+                }
+
+                Section("位置") {
+                    Picker("弹幕位置", selection: $mode) {
+                        Text("滚动").tag(1)
+                        Text("顶部").tag(5)
+                        Text("底部").tag(4)
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                Section("颜色") {
+                    HStack(spacing: 14) {
+                        ForEach(Self.palette, id: \.hex) { swatch in
+                            Button {
+                                colorHex = swatch.hex
+                            } label: {
+                                Circle()
+                                    .fill(swatch.color)
+                                    .frame(width: 28, height: 28)
+                                    .overlay {
+                                        Circle()
+                                            .strokeBorder(colorHex == swatch.hex ? Color.accentColor : Color.primary.opacity(0.22),
+                                                          lineWidth: colorHex == swatch.hex ? 2.5 : 1)
+                                    }
+                                    .frame(minWidth: 36, minHeight: 36)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(swatch.name)
+                        }
+                    }
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("发弹幕 · \(Formatters.duration(Int(max(progressSeconds, 0))))")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            .sensoryFeedback(.selection, trigger: colorHex)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("发送") {
+                        Task { await send() }
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(isSending || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        #if os(iOS)
+        .presentationDetents([.medium])
+        #else
+        .frame(minWidth: 380, minHeight: 280)
+        #endif
+    }
+
+    private func send() async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSending else { return }
+        isSending = true
+        errorMessage = nil
+        let seconds = max(progressSeconds.isFinite ? progressSeconds : 0, 0)
+        do {
+            try await DanmakuService.send(aid: aid,
+                                          cid: cid,
+                                          progressMs: Int(seconds * 1000),
+                                          message: trimmed,
+                                          color: colorHex,
+                                          mode: mode)
+            let local = DanmakuItem(id: Int.random(in: 1_000_000...9_999_999),
+                                    time: seconds,
+                                    mode: mode,
+                                    fontSize: 25,
+                                    color: colorHex,
+                                    text: trimmed)
+            #if os(iOS)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            #endif
+            onSent(local)
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isSending = false
     }
 }

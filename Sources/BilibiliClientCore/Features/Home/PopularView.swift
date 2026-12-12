@@ -42,6 +42,11 @@ struct PopularView: View {
                             }
                             .buttonStyle(.plain)
                             .videoHeroSource(video.bvid ?? "")
+                            .videoContextMenu(bvid: video.bvid ?? "",
+                                              aid: video.aid,
+                                              title: video.title,
+                                              upMid: video.owner?.mid,
+                                              upName: video.owner?.name)
                         }
                     } rowContent: {
                         ForEach(usableVideos.indices, id: \.self) { index in
@@ -57,6 +62,11 @@ struct PopularView: View {
                             }
                             .buttonStyle(.plain)
                             .videoHeroSource(video.bvid ?? "")
+                            .videoContextMenu(bvid: video.bvid ?? "",
+                                              aid: video.aid,
+                                              title: video.title,
+                                              upMid: video.owner?.mid,
+                                              upName: video.owner?.name)
                         }
                     }
 
@@ -67,7 +77,12 @@ struct PopularView: View {
                     }
                 }
             }
+            #if os(iOS)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            #else
             .padding(20)
+            #endif
         }
         #if os(macOS)
         // iOS 上嵌在「首页」分段容器里，标题由容器统一给（见 RecommendView 说明）

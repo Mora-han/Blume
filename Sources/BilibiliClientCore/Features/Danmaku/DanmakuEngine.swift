@@ -313,6 +313,19 @@ final class DanmakuEngine {
         }
     }
 
+    /// 本地立即发射一条刚发送成功的弹幕，并写入时间轴（回拖进度时仍可见）。
+    func inject(_ item: DanmakuItem) {
+        let insertIndex = firstIndex(atOrAfter: item.time)
+        items.insert(item, at: insertIndex)
+        if insertIndex <= nextIndex {
+            nextIndex += 1
+        }
+        let model = makeModel(item, duration: cachedScrollDuration)
+        let target = view(for: model.type)
+        if target.status == .stop { target.play() }
+        target.shoot(danmaku: model)
+    }
+
     private func reseed(at time: Double, isPlaying: Bool) {
         for view in views {
             view.clean()

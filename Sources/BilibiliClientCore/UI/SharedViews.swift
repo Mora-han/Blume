@@ -1,3 +1,8 @@
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 import SwiftUI
 
 enum FavoriteBehavior: String, CaseIterable, Identifiable {
@@ -597,4 +602,85 @@ struct PlayerAspectBox: ViewModifier {
         return height * maxScreenHeightRatio
     }
     #endif
+}
+
+
+// MARK: - 原生视频长按/右键快捷菜单
+
+extension View {
+    /// 为视频卡片/列表行附加原生快捷菜单（加入稍后再看、查看 UP 主、复制链接/BV 号、系统分享）。
+    func videoContextMenu(bvid: String,
+                          aid: Int? = nil,
+                          title: String? = nil,
+                          upMid: Int? = nil,
+                          upName: String? = nil) -> some View {
+        modifier(VideoContextMenuModifier(bvid: bvid, aid: aid, title: title, upMid: upMid, upName: upName))
+    }
+}
+
+private struct VideoContextMenuModifier: ViewModifier {
+    let bvid: String
+    let aid: Int?
+    let title: String?
+    let upMid: Int?
+    let upName: String?
+
+    @EnvironmentObject private var session: SessionStore
+    @EnvironmentObject private var router: AppRouter
+
+    private var videoURL: URL? {
+        URL(string: "https://www.bilibili.com/video/\(bvid)")
+    }
+
+    func body(content: Content) -> some View {
+        content.contextMenu {
+            if session.loggedIn, let aid {
+                Button {
+                    Task {
+                        try? await LibraryService().addToWatchLater(aid: aid, bvid: bvid)
+                    }
+                } label: {
+                    Label("加入稍后再看", systemImage: "clock")
+                }
+            }
+
+            if let upMid, upMid > 0 {
+                Button {
+                    router.openUp(upMid)
+                } label: {
+                    Label(upName.map { "查看 UP 主 · \($0)" } ?? "查看 UP 主主页",
+                          systemImage: "person.crop.circle")
+                }
+            }
+
+            if let videoURL {
+                ShareLink(item: videoURL, subject: title.map { Text($0) }) {
+                    Label("分享视频", systemImage: "square.and.arrow.up")
+                }
+            }
+
+            Divider()
+
+            Button {
+                copyToPasteboard("https://www.bilibili.com/video/\(bvid)")
+            } label: {
+                Label("复制视频链接", systemImage: "link")
+            }
+
+            Button {
+                copyToPasteboard(bvid)
+            } label: {
+                Label("复制 BV 号", systemImage: "doc.on.doc")
+            }
+        }
+    }
+
+    private func copyToPasteboard(_ text: String) {
+        #if os(iOS)
+        UIPasteboard.general.string = text
+        #elseif os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #endif
+    }
 }

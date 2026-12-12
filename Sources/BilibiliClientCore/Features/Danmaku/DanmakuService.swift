@@ -37,6 +37,35 @@ enum DanmakuService {
             return delegate.items.sorted { $0.time < $1.time }
         }.value
     }
+
+    /// 发送一条视频弹幕（需要已登录，`csrf` = `bili_jct`）。
+    static func send(aid: Int,
+                     cid: Int,
+                     progressMs: Int,
+                     message: String,
+                     color: UInt32 = 0xFFFFFF,
+                     mode: Int = 1,
+                     fontSize: Int = 25) async throws {
+        await APIClient.shared.ensureBuvid()
+        let rnd = Int(Date().timeIntervalSince1970 * 1_000_000)
+        try await APIClient.shared.postForm(
+            path: "/x/v2/dm/post",
+            form: [
+                "type": "1",
+                "oid": "\(cid)",
+                "msg": message,
+                "aid": "\(aid)",
+                "progress": "\(max(progressMs, 0))",
+                "color": "\(color)",
+                "fontsize": "\(fontSize)",
+                "pool": "0",
+                "mode": "\(mode)",
+                "rnd": "\(rnd)",
+                "plat": "1",
+                "csrf": APIClient.shared.cookies.biliJct ?? "",
+            ]
+        )
+    }
 }
 
 /// XMLParser 委托：收集 <d p="...">文本</d>
