@@ -219,6 +219,7 @@ struct HistoryView: View {
                 viewAt: cursor.viewAt ?? 0
             )
             let fresh = items.appendUnique(data.list)
+            BiliImages.prefetch(fresh.map(\.cover), variant: .card)
             self.cursor = data.cursor
             hasMore = !fresh.isEmpty
         } catch {

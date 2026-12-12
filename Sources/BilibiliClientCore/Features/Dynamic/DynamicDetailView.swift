@@ -5,6 +5,7 @@ import SwiftUI
 struct DynamicDetailView: View {
     let id: String
 
+    @EnvironmentObject private var session: SessionStore
     @State private var item: DynamicItem?
     @State private var isLoading = true
     /// 详情请求在途标志（`isLoading` 初值是 true，不能拿来当单飞守卫），见 `VideoDetailView` 同名处。
@@ -13,10 +14,16 @@ struct DynamicDetailView: View {
 
     @State private var comments: [CommentItem] = []
     @State private var commentPage = 1
+    @State private var commentSort: CommentService.Sort = .hot
     @State private var isLoadingComments = false
     @State private var hasMoreComments = true
     /// 上一次评论请求是否失败（失败时给一行可点重试，不再静默吞掉）。
     @State private var commentError: String?
+    @State private var commentDraft = ""
+    @State private var replyTarget: CommentItem?
+    @State private var isPostingComment = false
+    @State private var showLogin = false
+    @State private var postError: String?
 
     @State private var preview: PreviewTarget?
 
@@ -50,37 +57,58 @@ struct DynamicDetailView: View {
         .sheet(item: $preview) { target in
             DynamicImagePreview(url: target.url)
         }
+        .sheet(isPresented: $showLogin) { LoginView() }
+        .alert("发送失败", isPresented: Binding(
+            get: { postError != nil },
+            set: { if !$0 { postError = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(postError ?? "")
+        }
     }
 
     private func content(_ item: DynamicItem) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                authorHeader(item)
-                if let text = mainText(item), !text.isEmpty {
-                    RichText(text: text, font: .body, lineSpacing: 3)
-                        .fixedSize(horizontal: false, vertical: true)
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    authorHeader(item)
+                    if let text = mainText(item), !text.isEmpty {
+                        RichText(text: text, font: .body, lineSpacing: 3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    imageArea(item)
+
+                    if let archive = item.modules.moduleDynamic?.major?.archive {
+                        DynamicArchiveRow(archive: archive)
+                    }
+
+                    if let orig = item.orig {
+                        DynamicQuoteView(origin: orig, opensOrigin: true)
+                    }
+
+                    statBar(item)
+                    Divider()
+                    commentSection(item)
                 }
-
-                imageArea(item)
-
-                if let archive = item.modules.moduleDynamic?.major?.archive {
-                    DynamicArchiveRow(archive: archive)
-                }
-
-                if let orig = item.orig {
-                    DynamicQuoteView(origin: orig, opensOrigin: true)
-                }
-
-                statBar(item)
-                Divider()
-                commentSection(item)
+                .frame(maxWidth: 860)
+                .frame(maxWidth: .infinity)
+                #if os(iOS)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                #else
+                .padding(24)
+                #endif
             }
-            .frame(maxWidth: 860)
-            .frame(maxWidth: .infinity)
-            .padding(24)
+            // 评论同样走自动翻页：滚到接近底部即补下一页，与其余列表页一致
+            .autoLoadMore { await loadMoreComments() }
+
+            if commentTarget != nil {
+                Divider()
+                commentComposerBar
+            }
         }
-        // 评论同样走自动翻页：滚到接近底部即补下一页，与其余列表页一致
-        .autoLoadMore { await loadMoreComments() }
     }
 
     // MARK: - 内容
@@ -179,8 +207,22 @@ struct DynamicDetailView: View {
     @ViewBuilder
     private func commentSection(_ item: DynamicItem) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("评论 \(commentCountText(item))")
-                .font(.title3.weight(.semibold))
+            HStack {
+                Text("评论 \(commentCountText(item))")
+                    .font(.title3.weight(.semibold))
+                Spacer()
+                Picker("排序", selection: $commentSort) {
+                    ForEach(CommentService.Sort.allCases) { sort in
+                        Text(sort.title).tag(sort)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 144)
+                .onChange(of: commentSort) { _, _ in
+                    Task { await loadFirstComments() }
+                }
+            }
 
             if isLoadingComments && comments.isEmpty {
                 ProgressView()
@@ -208,7 +250,9 @@ struct DynamicDetailView: View {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(comments) { comment in
                         if let target = commentTarget {
-                            CommentCardView(comment: comment, oid: target.oid, commentType: target.type)
+                            CommentCardView(comment: comment, oid: target.oid, commentType: target.type) { targetComment in
+                                replyTarget = targetComment
+                            }
                         } else {
                             DynamicCommentRowView(comment: comment)
                         }
@@ -284,6 +328,95 @@ struct DynamicDetailView: View {
         isDetailLoadInFlight = false
     }
 
+    private var commentComposerBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let target = replyTarget {
+                HStack(spacing: 6) {
+                    Text("回复 @\(target.member?.uname ?? "用户")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        replyTarget = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("取消回复")
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 6)
+            }
+            HStack(spacing: 8) {
+                TextField(replyTarget == nil ? "发一条友善的评论…" : "输入回复内容…",
+                          text: $commentDraft,
+                          axis: .vertical)
+                    .lineLimit(1...4)
+                    .textFieldStyle(.plain)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(Color.primary.opacity(0.06))
+                    )
+                    .onSubmit {
+                        Task { await submitComment() }
+                    }
+
+                Button {
+                    Task { await submitComment() }
+                } label: {
+                    if isPostingComment {
+                        ProgressView().controlSize(.small)
+                            .frame(width: 44, height: 36)
+                    } else {
+                        Text("发送")
+                            .font(.callout.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isPostingComment || commentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .frame(maxWidth: 860)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func submitComment() async {
+        guard session.loggedIn else {
+            showLogin = true
+            return
+        }
+        guard let target = commentTarget else { return }
+        let trimmed = commentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isPostingComment else { return }
+        isPostingComment = true
+        defer { isPostingComment = false }
+        let rootId = replyTarget?.rpid
+        do {
+            let created = try await commentService.post(type: target.type,
+                                                        oid: target.oid,
+                                                        message: trimmed,
+                                                        root: rootId,
+                                                        parent: rootId)
+            commentDraft = ""
+            replyTarget = nil
+            if rootId == nil, let created {
+                comments.insert(created, at: 0)
+            } else {
+                await loadFirstComments()
+            }
+        } catch {
+            postError = error.localizedDescription
+        }
+    }
+
     private func loadFirstComments() async {
         guard commentTarget != nil else {
             hasMoreComments = false
@@ -294,7 +427,10 @@ struct DynamicDetailView: View {
         commentError = nil
         do {
             if let target = commentTarget {
-                let data = try await commentService.comments(type: target.type, oid: target.oid, page: 1)
+                let data = try await commentService.comments(type: target.type,
+                                                             oid: target.oid,
+                                                             page: 1,
+                                                             sort: commentSort)
                 comments = []
                 let fresh = comments.appendUnique(data.replies)
                 hasMoreComments = !fresh.isEmpty
@@ -313,7 +449,8 @@ struct DynamicDetailView: View {
             let data = try await commentService.comments(type: target.type,
                                                          oid: target.oid,
                                                          page: commentPage,
-                                                         pageSize: 20)
+                                                         pageSize: 20,
+                                                         sort: commentSort)
             let fresh = comments.appendUnique(data.replies)
             commentPage += 1
             // 空页或全重复即到底（/x/v2/reply 配合 nohot=1 单页可能少于 20 条，不能用 >= 20 过早截断）

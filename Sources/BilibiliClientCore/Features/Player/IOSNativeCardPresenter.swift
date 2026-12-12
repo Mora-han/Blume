@@ -129,7 +129,6 @@ final class IOSNativeCardPresenter: NSObject, UIPopoverPresentationControllerDel
     /// 这样页内矮画面里卡片不会高过播放器，全屏横屏下又能用满高度。
     private static func availableSize(above sourceView: UIView, cap: CGSize) -> CGSize {
         guard let window = sourceView.window else { return cap }
-        let anchorTop = sourceView.convert(sourceView.bounds, to: window).minY
         let insets = window.safeAreaInsets
         let screen = window.bounds.size
 

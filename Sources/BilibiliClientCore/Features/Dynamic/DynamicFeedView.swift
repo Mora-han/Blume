@@ -151,6 +151,7 @@ struct DynamicFeedView: View {
                 return
             }
             let fresh = items.appendUnique(data.items)
+            BiliImages.prefetchDynamic(fresh)
             self.offset = data.offset
             hasMore = (data.hasMore ?? false) && !fresh.isEmpty
         } catch {

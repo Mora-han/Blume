@@ -295,6 +295,7 @@ struct FavoritesView: View {
         do {
             let data = try await LibraryService().favoriteResources(mediaId: folderId, page: page + 1)
             let fresh = medias.appendUnique(data.medias)
+            BiliImages.prefetch(fresh.map { $0.cover }, variant: .card)
             page += 1
             hasMore = (data.hasMore ?? false) && !fresh.isEmpty
         } catch {

@@ -214,41 +214,41 @@ struct SearchView: View {
         .biliScrollDismissesKeyboard()
     }
 
-    /// 一条最近搜索的胶囊：常态纯文字；删除态尾部加 x。
+    /// 一条最近搜索的胶囊：常态点按搜索；删除态点按整颗胶囊即可删除（扩大热区 ≥44pt）。
     private func recentChip(_ term: String) -> some View {
-        HStack(spacing: 6) {
-            Button {
-                // 删除态下不触发搜索（与「我的」编辑态禁用行内容一致）
-                guard !isDeleting else { return }
+        Button {
+            if isDeleting {
+                removeRecent(term)
+            } else {
                 searchRecent(term)
-            } label: {
+            }
+        } label: {
+            HStack(spacing: 6) {
                 Text(term)
                     .font(.subheadline)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-            }
-            .buttonStyle(.plain)
-            .disabled(isDeleting)
 
-            if isDeleting {
-                Button {
-                    removeRecent(term)
-                } label: {
+                if isDeleting {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(Color.gray)
+                        .foregroundStyle(.secondary)
                         .frame(width: 18, height: 18)
-                        .background(Circle().fill(Color.gray.opacity(0.3)))
+                        .background(Circle().fill(Color.gray.opacity(0.28)))
+                        .transition(.opacity)
                 }
-                .buttonStyle(.plain)
-                .transition(.opacity)
-                .accessibilityLabel("删除 \(term)")
             }
+            .padding(.horizontal, isDeleting ? 10 : 12)
+            .padding(.vertical, 8)
+            .frame(minWidth: 44, minHeight: 36)
+            .background(Capsule().fill(Color.gray.opacity(0.12)))
+            .contentShape(Capsule())
         }
-        .padding(.horizontal, isDeleting ? 8 : 12)
-        .padding(.vertical, 7)
-        .background(Capsule().fill(Color.gray.opacity(0.12)))
-        .contentShape(Capsule())
+        .buttonStyle(.plain)
+        .accessibilityLabel(isDeleting ? "删除搜索记录 \(term)" : "搜索 \(term)")
+        #if os(iOS)
+        .sensoryFeedback(.impact(weight: .light), trigger: recent)
+        #endif
     }
 
     /// 点一条最近搜索：填进输入框并直接搜（`submitted` 变化触发 `.task(id:)`）。
@@ -449,6 +449,7 @@ struct SearchView: View {
                 addedCount = results.count
             } else {
                 let fresh = results.appendUnique(data.result)
+                BiliImages.prefetch(fresh.map(\.pic), variant: .card)
                 page = targetPage
                 addedCount = fresh.count
             }

@@ -68,12 +68,8 @@ enum PlayerDebugHooks {
     static func armOrientationIfNeeded() {
         guard PlayerDebugArgs.forceLandscape else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            UIDevice.current.setValue(UIInterfaceOrientation.landscapeRight.rawValue, forKey: "orientation")
-            UIViewController.attemptRotationToDeviceOrientation()
-            if #available(iOS 16.0, *) {
-                for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
-                    scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
-                }
+            for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
             }
             log("requested landscape")
         }
@@ -286,7 +282,7 @@ enum PlayerDebugHooks {
                     playerController.debugStopPictureInPicture()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak playerController] in
                         guard let playerController else { return }
-                        playerController.debugDumpLayerOrder()
+                        log(playerController.debugDumpLayerOrder())
                     }
                 }
             }
@@ -312,7 +308,7 @@ enum PlayerDebugHooks {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak controller] in
                 guard let controller else { return }
                 dumpHierarchy(controller, tag: "during fullscreen")
-                controller.debugDumpLayerOrder()
+                log(controller.debugDumpLayerOrder())
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
                 guard let controller = latest else { return }
@@ -382,7 +378,7 @@ enum PlayerDebugHooks {
         if let data = line.data(using: .utf8) {
             if let handle = try? FileHandle(forWritingTo: url) {
                 defer { try? handle.close() }
-                try? handle.seekToEnd()
+                _ = try? handle.seekToEnd()
                 try? handle.write(contentsOf: data)
             } else {
                 try? data.write(to: url)

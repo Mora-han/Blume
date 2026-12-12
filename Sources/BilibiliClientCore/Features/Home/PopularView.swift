@@ -128,6 +128,7 @@ struct PopularView: View {
         do {
             let data = try await HomeService().popular(page: page + 1, pageSize: 20)
             let fresh = videos.appendUnique(data.list)
+            BiliImages.prefetch(fresh.map(\.pic), variant: .card)
             page += 1
             hasMore = !(data.noMore ?? false) && !fresh.isEmpty
         } catch {

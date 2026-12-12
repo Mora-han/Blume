@@ -369,6 +369,7 @@ struct UpProfileView: View {
         do {
             let data = try await UpService().videos(mid: mid, page: page + 1, order: order.apiValue)
             let fresh = videos.appendUnique(data.archives)
+            BiliImages.prefetch(fresh.compactMap(\.pic), variant: .card)
             page += 1
             hasMore = !fresh.isEmpty
         } catch {

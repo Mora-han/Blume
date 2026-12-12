@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 #endif
+import AVFoundation
 import SwiftUI
 
 struct VideoDetailView: View {
@@ -215,6 +216,15 @@ struct VideoDetailView: View {
         }
         .biliOnChange(of: player.state) { _, state in
             if state == .ready { bindSystemPlayer() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { note in
+            guard let finished = note.object as? AVPlayerItem,
+                  finished === player.player?.currentItem,
+                  let pages = detail?.view.pages, pages.count > 1,
+                  let idx = pages.firstIndex(where: { $0.cid == activePageCid }),
+                  idx + 1 < pages.count else { return }
+            let nextPage = pages[idx + 1]
+            Task { await selectPart(nextPage) }
         }
         .sheet(isPresented: $showLogin) { LoginView() }
         .sheet(isPresented: $showFavoritePicker) {
