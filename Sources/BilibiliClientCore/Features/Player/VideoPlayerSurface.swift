@@ -37,7 +37,6 @@ struct VideoPlayerSurface: View {
                                  danmakuEnabled: danmakuEnabled,
                                  danmakuSettings: danmakuSettings,
                                  config: controls)
-                    .id(player)
                 #endif
             }
             // 空降提示卡片不在这里画：它必须活在播放器自己的视图树里，

@@ -9,7 +9,7 @@ let package = Package(
     // iOS 部署目标下探到 15.0：新系统上继续走原生新 UI（液态玻璃、zoom 转场、
     // 顶栏共享背景…），旧系统由 `Support/Compat*.swift` 的兼容层逐项降级。
     // 分档说明见 `Sources/BilibiliClientCore/Support/Compatibility.swift` 顶部。
-    platforms: [.macOS(.v26), .iOS(.v15)],
+    platforms: [.macOS(.v26), .iOS(.v26)],
     // 显式声明产品。虽然 SwiftPM 会为每个 target 隐式生成同名产物，但 Xcode 的
     // 工程引用（`Xcode/BilibiliClient.xcodeproj` 里对 `BilibiliClientCore` 的依赖）
     // 必须能找到显式声明的 library product，否则报 "Missing package product"。
@@ -20,26 +20,14 @@ let package = Package(
         .executable(name: "BilibiliClientiOS", targets: ["BilibiliClientiOS"]),
     ],
     dependencies: [
-        // 图片加载：后台解码 + 按尺寸降采样、预取、可见性优先级与取消、两级缓存
-        .package(url: "https://github.com/kean/Nuke.git", from: "12.8.0"),
-        // 自动更新：EdDSA 签名校验的 appcast + 增量更新（macOS 12+）
+        // 自动更新：EdDSA 签名校验的 appcast + 增量更新（仅 macOS target 使用，iOS 0 第三方依赖）
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.0"),
-        // 数据结构：Deque 是真正的双端队列，直播弹幕缓冲的出队从 O(n) 降到 O(1)
-        .package(url: "https://github.com/apple/swift-collections.git", from: "1.6.0"),
-        // 日志门面：统一入口接到系统 os_log（后端见 Core/Support/Logging.swift）
-        .package(url: "https://github.com/apple/swift-log.git", from: "1.15.1"),
     ],
     targets: [
-        // 共享层：网络、模型、会话、UI 组件与全部功能页面。macOS 与 iOS 共用同一份
-        // 源码，平台差异就地用 #if os(macOS) / #if os(iOS) 分支，不复制第二棵树。
+        // 共享层：100% 纯 Apple 原生系统框架，零第三方依赖。
         .target(
             name: "BilibiliClientCore",
-            dependencies: [
-                .product(name: "Nuke", package: "Nuke"),
-                .product(name: "NukeUI", package: "Nuke"),
-                .product(name: "Collections", package: "swift-collections"),
-                .product(name: "Logging", package: "swift-log"),
-            ],
+            dependencies: [],
             path: "Sources/BilibiliClientCore"
         ),
         // macOS App（原有目标，产品名仍是 BilibiliClient，构建脚本无需改产物路径）：

@@ -2,7 +2,9 @@ import SwiftUI
 
 struct CommentCardView: View {
     let comment: CommentItem
-    let aid: Int
+    let oid: String
+    let commentType: Int
+    var onReply: ((CommentItem) -> Void)?
 
     @State private var isExpanded = false
     @State private var replies: [CommentItem] = []
@@ -10,9 +12,26 @@ struct CommentCardView: View {
     @State private var isLoadingReplies = false
     @State private var hasMoreReplies = true
     @State private var replyError: String?
+    @State private var previewPictureURL: URL?
+
+    init(comment: CommentItem,
+         oid: String,
+         commentType: Int = 1,
+         onReply: ((CommentItem) -> Void)? = nil) {
+        self.comment = comment
+        self.oid = oid
+        self.commentType = commentType
+        self.onReply = onReply
+    }
+
+    init(comment: CommentItem,
+         aid: Int,
+         onReply: ((CommentItem) -> Void)? = nil) {
+        self.init(comment: comment, oid: "\(aid)", commentType: 1, onReply: onReply)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 10) {
                 Group {
                     if let mid = Int(comment.member?.mid ?? "") {
@@ -29,7 +48,7 @@ struct CommentCardView: View {
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         Text(comment.member?.uname ?? "匿名用户")
                             .font(.callout.weight(.medium))
@@ -49,12 +68,35 @@ struct CommentCardView: View {
 
                     RichText(text: comment.content?.message ?? "", font: .callout)
 
-                    HStack(spacing: 14) {
+                    // 评论表情贴纸预览（若评论含自定义 B 站表情）
+                    if let emotes = comment.content?.emote, !emotes.isEmpty {
+                        CommentEmoteStrip(emotes: Array(emotes.values))
+                    }
+
+                    // 评论配图缩略图网格
+                    if let pictures = comment.content?.pictures, !pictures.isEmpty {
+                        CommentPictureGrid(pictures: pictures) { url in
+                            previewPictureURL = url
+                        }
+                    }
+
+                    HStack(spacing: 16) {
                         Text(Formatters.timeAgo(comment.ctime ?? 0))
-                        CommentLikeButton(aid: aid,
+                        CommentLikeButton(commentType: commentType,
+                                          oid: oid,
                                           rpid: comment.rpid,
                                           liked: (comment.action ?? 0) == 1,
                                           likeCount: comment.like ?? 0)
+                        if let onReply {
+                            Button {
+                                onReply(comment)
+                            } label: {
+                                Label("回复", systemImage: "bubble.right")
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("回复评论")
+                        }
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -69,6 +111,8 @@ struct CommentCardView: View {
                           systemImage: isExpanded ? "chevron.up" : "chevron.down")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .padding(.leading, 42)
@@ -79,13 +123,21 @@ struct CommentCardView: View {
             }
         }
         .padding(.vertical, 10)
+        .sheet(isPresented: Binding(
+            get: { previewPictureURL != nil },
+            set: { if !$0 { previewPictureURL = nil } }
+        )) {
+            if let url = previewPictureURL {
+                CommentPicturePreviewSheet(url: url)
+            }
+        }
     }
 
     @ViewBuilder
     private var replyList: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(replies) { reply in
-                ReplyRowView(reply: reply, aid: aid)
+                ReplyRowView(reply: reply, oid: oid, commentType: commentType, onReply: onReply)
             }
 
             if isLoadingReplies && replies.isEmpty {
@@ -139,9 +191,10 @@ struct CommentCardView: View {
         isLoadingReplies = true
         replyError = nil
         do {
-            let data = try await CommentService().videoCommentReplies(aid: aid,
-                                                                      root: comment.rpid,
-                                                                      page: replyPage + 1)
+            let data = try await CommentService().replies(type: commentType,
+                                                          oid: oid,
+                                                          root: comment.rpid,
+                                                          page: replyPage + 1)
             replies.appendUnique(data.replies)
             replyPage += 1
             hasMoreReplies = !data.replies.isEmpty
@@ -152,9 +205,85 @@ struct CommentCardView: View {
     }
 }
 
+/// 评论表情条：把 `[doge]` 这类自定义表情以小图直观展示在正文下方。
+private struct CommentEmoteStrip: View {
+    let emotes: [CommentItem.Content.Emote]
+
+    var body: some View {
+        let valid = emotes.compactMap { emote -> (String, URL)? in
+            guard let raw = emote.url, !raw.isEmpty, let url = Formatters.https(raw) else { return nil }
+            return (emote.text ?? "", url)
+        }
+        if !valid.isEmpty {
+            HStack(spacing: 6) {
+                ForEach(Array(valid.prefix(6).enumerated()), id: \.offset) { _, item in
+                    RemoteImage(url: item.1, variant: .avatar)
+                        .frame(width: 24, height: 24)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .accessibilityLabel(item.0)
+                }
+            }
+        }
+    }
+}
+
+/// 评论配图缩略图网格：点按看大图。
+private struct CommentPictureGrid: View {
+    let pictures: [CommentItem.Content.Picture]
+    let onTap: (URL) -> Void
+
+    private var columns: [GridItem] {
+        let count = min(pictures.count, 3)
+        return Array(repeating: GridItem(.fixed(84), spacing: 6), count: max(count, 1))
+    }
+
+    var body: some View {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 6) {
+            ForEach(pictures.prefix(9)) { pic in
+                if let httpsURL = Formatters.https(pic.imgSrc) {
+                    Button {
+                        onTap(httpsURL)
+                    } label: {
+                        RemoteImage(url: httpsURL, variant: .keepAspect)
+                            .frame(width: 84, height: 84)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("查看评论配图")
+                }
+            }
+        }
+    }
+}
+
+private struct CommentPicturePreviewSheet: View {
+    let url: URL
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                RemoteImage(url: url, variant: .keepAspect, contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 520, minHeight: 420)
+        #endif
+    }
+}
+
 struct ReplyRowView: View {
     let reply: CommentItem
-    let aid: Int
+    let oid: String
+    let commentType: Int
+    var onReply: ((CommentItem) -> Void)?
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -177,12 +306,17 @@ struct ReplyRowView: View {
 
                 RichText(text: reply.content?.message ?? "", font: .caption)
 
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     Text(Formatters.timeAgo(reply.ctime ?? 0))
-                    CommentLikeButton(aid: aid,
+                    CommentLikeButton(commentType: commentType,
+                                      oid: oid,
                                       rpid: reply.rpid,
                                       liked: (reply.action ?? 0) == 1,
                                       likeCount: reply.like ?? 0)
+                    if let onReply {
+                        Button("回复") { onReply(reply) }
+                            .buttonStyle(.plain)
+                    }
                 }
                 .font(.caption2)
                 .foregroundStyle(.secondary)
@@ -191,9 +325,10 @@ struct ReplyRowView: View {
     }
 }
 
-/// 评论/回复的点赞按钮：未登录点击唤起扫码登录，登录后乐观更新计数。
+/// 评论/回复的点赞按钮：未登录点击唤起登录，登录后乐观更新计数。
 struct CommentLikeButton: View {
-    let aid: Int
+    let commentType: Int
+    let oid: String
     let rpid: Int
     let liked: Bool
     let likeCount: Int
@@ -204,13 +339,18 @@ struct CommentLikeButton: View {
     @State private var isBusy = false
     @State private var showLogin = false
 
-    init(aid: Int, rpid: Int, liked: Bool, likeCount: Int) {
-        self.aid = aid
+    init(commentType: Int = 1, oid: String, rpid: Int, liked: Bool, likeCount: Int) {
+        self.commentType = commentType
+        self.oid = oid
         self.rpid = rpid
         self.liked = liked
         self.likeCount = likeCount
         _isLiked = State(initialValue: liked)
         _count = State(initialValue: likeCount)
+    }
+
+    init(aid: Int, rpid: Int, liked: Bool, likeCount: Int) {
+        self.init(commentType: 1, oid: "\(aid)", rpid: rpid, liked: liked, likeCount: likeCount)
     }
 
     var body: some View {
@@ -223,11 +363,22 @@ struct CommentLikeButton: View {
                     .monospacedDigit()
             }
             .foregroundStyle(isLiked ? Color.pink : Color.secondary)
+            .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(isLiked ? "取消点赞" : "点赞")
+        .accessibilityLabel(isLiked ? "取消点赞评论" : "点赞评论")
+        #if os(iOS)
+        .sensoryFeedback(.impact(weight: .light), trigger: isLiked)
+        #endif
         .opacity(isBusy ? 0.5 : 1)
+        .onChange(of: liked) { _, newValue in
+            if !isBusy { isLiked = newValue }
+        }
+        .onChange(of: likeCount) { _, newValue in
+            if !isBusy { count = newValue }
+        }
         .sheet(isPresented: $showLogin) { LoginView() }
     }
 
@@ -242,7 +393,7 @@ struct CommentLikeButton: View {
         isLiked.toggle()
         count = max(0, count + (isLiked ? 1 : -1))
         do {
-            try await CommentService().like(aid: aid, rpid: rpid, liked: isLiked)
+            try await CommentService().like(type: commentType, oid: oid, rpid: rpid, liked: isLiked)
         } catch {
             isLiked = wasLiked
             count = max(0, count + (isLiked ? 1 : -1))

@@ -128,17 +128,17 @@ public final class SystemMediaCenter {
     }
 
     private func loadArtwork(_ url: URL) {
-        Task { @MainActor in
+        let expectedTitle = title
+        let expectedArtist = artist
+        Task { @MainActor [weak self] in
             // 系统"正在播放"的封面只有几百像素，走图床尺寸后缀，别下整张原图
             let sized = Formatters.sized(url, .card) ?? url
-            let image: PlatformImage? = await withCheckedContinuation { continuation in
-                BiliImages.pipeline.loadImage(with: sized) { result in
-                    continuation.resume(returning: try? result.get().image)
-                }
-            }
-            guard let image else { return }
-            artwork = MPMediaItemArtwork(boundsSize: CGSize(width: 512, height: 512)) { _ in image }
-            syncNowPlaying(force: true)
+            guard let image = await BiliImages.loadImage(url: sized),
+                  let self,
+                  self.title == expectedTitle,
+                  self.artist == expectedArtist else { return }
+            self.artwork = MPMediaItemArtwork(boundsSize: CGSize(width: 512, height: 512)) { _ in image }
+            self.syncNowPlaying(force: true)
         }
     }
 

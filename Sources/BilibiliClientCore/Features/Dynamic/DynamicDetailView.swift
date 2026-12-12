@@ -205,10 +205,16 @@ struct DynamicDetailView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 60)
             } else {
-                ForEach(comments) { comment in
-                    DynamicCommentRowView(comment: comment)
-                    if comment.id != comments.last?.id {
-                        Divider()
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(comments) { comment in
+                        if let target = commentTarget {
+                            CommentCardView(comment: comment, oid: target.oid, commentType: target.type)
+                        } else {
+                            DynamicCommentRowView(comment: comment)
+                        }
+                        if comment.id != comments.last?.id {
+                            Divider()
+                        }
                     }
                 }
 
@@ -289,8 +295,9 @@ struct DynamicDetailView: View {
         do {
             if let target = commentTarget {
                 let data = try await commentService.comments(type: target.type, oid: target.oid, page: 1)
-                comments = data.replies
-                hasMoreComments = data.replies.count >= 20
+                comments = []
+                let fresh = comments.appendUnique(data.replies)
+                hasMoreComments = !fresh.isEmpty
                 commentPage = 2
             }
         } catch {
@@ -299,7 +306,7 @@ struct DynamicDetailView: View {
     }
 
     private func loadMoreComments() async {
-        guard let target = commentTarget, !isLoadingComments else { return }
+        guard let target = commentTarget, hasMoreComments, !isLoadingComments else { return }
         isLoadingComments = true
         defer { isLoadingComments = false }
         do {
@@ -309,8 +316,8 @@ struct DynamicDetailView: View {
                                                          pageSize: 20)
             let fresh = comments.appendUnique(data.replies)
             commentPage += 1
-            // 空页/重复页即到底：自动翻页不会对着同一页反复请求
-            hasMoreComments = fresh.count >= 20
+            // 空页或全重复即到底（/x/v2/reply 配合 nohot=1 单页可能少于 20 条，不能用 >= 20 过早截断）
+            hasMoreComments = !fresh.isEmpty
         } catch {
             // 首屏失败给重试入口；翻页失败保留 hasMoreComments，用户还能再点一次
             if comments.isEmpty {

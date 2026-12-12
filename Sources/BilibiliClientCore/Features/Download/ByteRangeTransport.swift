@@ -51,6 +51,10 @@ final class ByteRangeTransport: @unchecked Sendable {
         self.session = URLSession(configuration: configuration)
     }
 
+    deinit {
+        session.finishTasksAndInvalidate()
+    }
+
     // MARK: - 探测
 
     /// 探测资源体积。先试 HEAD（不产生响应体），失败再退回带 Range 的 GET。
@@ -151,7 +155,12 @@ final class ByteRangeTransport: @unchecked Sendable {
                 let chunk = chunks[next]
                 next += 1
                 group.addTask { [self] in
-                    try await fetch(chunk, urls: urls, descriptor: descriptor, counter: counter, limiter: limiter)
+                    try await fetch(chunk,
+                                    urls: urls,
+                                    descriptor: descriptor,
+                                    counter: counter,
+                                    limiter: limiter,
+                                    allowFullResponse: chunks.count == 1)
                 }
             }
             // 每完成一块就补一块，保持固定并发度
@@ -160,10 +169,16 @@ final class ByteRangeTransport: @unchecked Sendable {
                 let chunk = chunks[next]
                 next += 1
                 group.addTask { [self] in
-                    try await fetch(chunk, urls: urls, descriptor: descriptor, counter: counter, limiter: limiter)
+                    try await fetch(chunk,
+                                    urls: urls,
+                                    descriptor: descriptor,
+                                    counter: counter,
+                                    limiter: limiter,
+                                    allowFullResponse: chunks.count == 1)
                 }
             }
         }
+        counter.flush()
     }
 
     /// 顺序下载（服务器不支持 Range 时的兜底）。交给 URLSession 直接落盘，不进内存。
@@ -192,7 +207,8 @@ final class ByteRangeTransport: @unchecked Sendable {
                        urls: [URL],
                        descriptor: Int32,
                        counter: ByteCounter,
-                       limiter: SpeedLimiter?) async throws {
+                       limiter: SpeedLimiter?,
+                       allowFullResponse: Bool) async throws {
         guard !urls.isEmpty else { throw DownloadError.unknownResourceSize }
 
         var attempt = 0
@@ -205,8 +221,9 @@ final class ByteRangeTransport: @unchecked Sendable {
             do {
                 let (data, response) = try await requestBytes(from: url, range: "\(cursor)-\(chunk.end)")
 
-                // 只有首个字节就在 0 位置时，200 才是合法的（服务器忽略了 Range）
-                guard response.statusCode == 206 || (response.statusCode == 200 && cursor == 0) else {
+                // 多分块并发时遇到 200 说明 CDN 忽略了 Range，必须立即报错退回顺序落盘下载，
+                // 避免在内存中塞进整部视频造成 OOM 并写穿后续分块。
+                guard response.statusCode == 206 || (response.statusCode == 200 && cursor == 0 && allowFullResponse) else {
                     throw DownloadError.rangeUnsupported
                 }
                 guard !data.isEmpty else {
@@ -214,11 +231,13 @@ final class ByteRangeTransport: @unchecked Sendable {
                     if cursor > chunk.end { return }
                     throw DownloadError.http(response.statusCode)
                 }
+                let maxWritable = Int(chunk.end - cursor + 1)
+                let slice = data.count > maxWritable ? data.prefix(maxWritable) : data[...]
 
-                try Self.write(descriptor: descriptor, data: data, offset: cursor)
-                cursor += Int64(data.count)
-                counter.add(Int64(data.count))
-                if let limiter { await limiter.consume(Int64(data.count)) }
+                try Self.write(descriptor: descriptor, data: Data(slice), offset: cursor)
+                cursor += Int64(slice.count)
+                counter.add(Int64(slice.count))
+                if let limiter { await limiter.consume(Int64(slice.count)) }
                 attempt = 0
             } catch is CancellationError {
                 throw CancellationError()
@@ -341,6 +360,11 @@ private final class ByteCounter: @unchecked Sendable {
         let value = received
         lock.unlock()
         if shouldEmit { onUpdate(value) }
+    }
+
+    func flush() {
+        let value = lock.withLock { received }
+        onUpdate(value)
     }
 }
 

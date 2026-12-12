@@ -77,7 +77,12 @@ struct RecommendView: View {
                     }
                 }
             }
+            #if os(iOS)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            #else
             .padding(20)
+            #endif
         }
         #if os(macOS)
         // iOS 上本页嵌在「首页」分段容器里（SegmentedPages），标题由容器统一给——
@@ -93,7 +98,7 @@ struct RecommendView: View {
             if isTabVisible {
                 ToolbarItem {
                     Button {
-                        Task { await load() }
+                        Task { await refresh() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -111,6 +116,15 @@ struct RecommendView: View {
         }
         .task {
             guard !hasLoaded else { return }
+            if items.isEmpty {
+                let snapshot = await Task.detached(priority: .userInitiated) {
+                    RecommendSnapshot.load()
+                }.value
+                if let snapshot, items.isEmpty {
+                    items = snapshot.items
+                    brush = snapshot.brush
+                }
+            }
             await load()
         }
     }
@@ -138,14 +152,12 @@ struct RecommendView: View {
             BiliImages.prefetch(newItems.map(\.pic), variant: .card)
             page = 1
             hasMore = !newItems.isEmpty
+            // 成功才刷新快照：失败时保留上一次的，下次冷启动仍有内容可铺。
+            RecommendSnapshot.save(newItems, brush: brush)
         } catch {
             errorMessage = error.localizedDescription
         }
         isLoading = false
-        // 第一页有结果了（拿到内容，或者明确失败到能显示错误视图）→ 收起 iOS 的开屏遮罩。
-        // 判据放在这里而不是 `isLoading` 上：`hasLoaded` 是「已尝试过」语义，且失败也必须收
-        // 遮罩，否则接口一挂就永远停在开屏上。
-        LaunchReadiness.shared.markFirstScreenSettled()
         // 首屏就绪后立即预载下一页，让内容缓冲领先于滚动位置
         if hasMore && !items.isEmpty {
             Task { await loadMore() }
@@ -157,8 +169,9 @@ struct RecommendView: View {
         isLoadingMore = true
         loadMoreFailed = false
         do {
-            let newItems = try await FeedService().recommend(page: page + 1)
+            let newItems = try await FeedService().recommend(page: page + 1, brush: brush)
             let fresh = items.appendUnique(newItems)
+            BiliImages.prefetch(fresh.map(\.pic), variant: .card)
             page += 1
             // 本页没有新增内容（接口翻页返回重复或空）时停止自动加载，避免无限转圈
             hasMore = !fresh.isEmpty

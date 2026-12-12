@@ -11,7 +11,7 @@ struct FeedService {
     /// 真的给一批新推荐。
     func recommend(page: Int = 1, pageSize: Int = 24, brush: Int = 1) async throws -> [RecommendItem] {
         struct Payload: Decodable {
-            let item: [RecommendItem]
+            let item: [Lossy<RecommendItem>]
         }
 
         let payload: Payload = try await APIClient.shared.get(
@@ -29,6 +29,6 @@ struct FeedService {
             ],
             wbi: true
         )
-        return payload.item.filter { !$0.bvid.isEmpty }
+        return payload.item.compactMap(\.value).filter { !$0.bvid.isEmpty }
     }
 }

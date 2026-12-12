@@ -407,9 +407,7 @@ private struct LiveChatPanel: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                // 用普通 VStack 而非 LazyVStack：历史行始终存在，
-                // 从任意滚动位置 scrollTo(最新 id) 都能可靠回到底部。
-                VStack(alignment: .leading, spacing: 5) {
+                LazyVStack(alignment: .leading, spacing: 5) {
                     ForEach(engine.messages) { message in
                         LiveChatRow(message: message)
                             .id(message.id)
@@ -420,10 +418,10 @@ private struct LiveChatPanel: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .background {
-                RoundedRectangle(cornerRadius: 14)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(Color.cardSolidBackground.opacity(isDark ? 0.6 : 0.8))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 14)
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .strokeBorder(.primary.opacity(0.1), lineWidth: 1)
                     }
             }

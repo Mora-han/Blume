@@ -24,6 +24,7 @@ struct SearchService {
         case app
     }
 
+    private static let stateLock = NSLock()
     /// 上次成功的端点：下次先试它。
     private static var lastGood: Endpoint?
     /// 各端点最近失败的时间，冷却期内不再先试。
@@ -37,21 +38,50 @@ struct SearchService {
 
     /// 界面用：退避窗口未到点时返回到期时间（nil = 没有限流，可正常搜）。
     static var rateLimitRetryAt: Date? {
-        guard let until = rateLimitedUntil, Date() < until else { return nil }
-        return until
+        stateLock.withLock {
+            guard let until = rateLimitedUntil, Date() < until else { return nil }
+            return until
+        }
     }
 
     private static func enterRateLimit() {
-        rateLimitStreak = min(rateLimitStreak + 1, 4)
-        let seconds: TimeInterval = [60, 120, 240, 480, 600][rateLimitStreak]
-        let until = Date().addingTimeInterval(seconds)
-        if let existing = rateLimitedUntil, existing > until { return }
-        rateLimitedUntil = until
+        stateLock.withLock {
+            let steps: [TimeInterval] = [60, 120, 240, 480, 600]
+            let index = min(rateLimitStreak, steps.count - 1)
+            rateLimitStreak += 1
+            let until = Date().addingTimeInterval(steps[index])
+            if let existing = rateLimitedUntil, existing > until { return }
+            rateLimitedUntil = until
+        }
     }
 
     private static func clearRateLimit() {
-        rateLimitStreak = 0
-        rateLimitedUntil = nil
+        stateLock.withLock {
+            rateLimitStreak = 0
+            rateLimitedUntil = nil
+        }
+    }
+
+    private static func isCoolingDown(_ endpoint: Endpoint) -> Bool {
+        stateLock.withLock {
+            guard let failed = failedAt[endpoint] else { return false }
+            return Date().timeIntervalSince(failed) < cooldown
+        }
+    }
+
+    private static func markFailed(_ endpoint: Endpoint) {
+        stateLock.withLock { failedAt[endpoint] = Date() }
+    }
+
+    private static func markSucceeded(_ endpoint: Endpoint) {
+        stateLock.withLock {
+            lastGood = endpoint
+            failedAt[endpoint] = nil
+        }
+    }
+
+    private static func currentLastGood() -> Endpoint? {
+        stateLock.withLock { lastGood }
     }
 
     func videos(keyword: String, page: Int = 1, order: String = "totalrank") async throws -> SearchData {
@@ -66,7 +96,7 @@ struct SearchService {
         var lastError: Error?
         var attempted = false
         for endpoint in chain() {
-            if let failed = Self.failedAt[endpoint], Date().timeIntervalSince(failed) < Self.cooldown {
+            if Self.isCoolingDown(endpoint) {
                 continue
             }
             attempted = true
@@ -76,12 +106,9 @@ struct SearchService {
                     Self.clearRateLimit()
                     return data
                 }
-                // **空结果不等于没有结果**：B 站连乱码关键词都会回一堆「相关」结果，
-                // 真正的空几乎只出现在被风控的时候。所以这里先记下来、继续试下一条
-                // 端点——「第一次能搜、第二次就没有找到相关视频」就是这么来的。
                 if (data.numResults ?? 0) > 0 { sawPositiveTotal = true }
                 if empty == nil { empty = data }
-                Self.failedAt[endpoint] = Date()
+                Self.markFailed(endpoint)
             } catch {
                 if case APIError.http(412) = error { saw412 = true }
                 lastError = error
@@ -91,7 +118,7 @@ struct SearchService {
         if let empty, !sawPositiveTotal {
             return empty
         }
-        if !attempted, let endpoint = Self.lastGood ?? Endpoint.allCases.first {
+        if !attempted, let endpoint = Self.currentLastGood() ?? Endpoint.allCases.first {
             // 全都在冷却期：硬试一条最可能通的，绝不出现「怎么点都是失败」
             do {
                 return try await run(endpoint, keyword: keyword, page: page, sort: order)
@@ -108,7 +135,7 @@ struct SearchService {
     /// 尝试顺序：上次成功的排最前，其余按「字段最全 → 最兜底」。
     private func chain() -> [Endpoint] {
         var order = Endpoint.allCases
-        if let lastGood = Self.lastGood, let index = order.firstIndex(of: lastGood) {
+        if let lastGood = Self.currentLastGood(), let index = order.firstIndex(of: lastGood) {
             order.remove(at: index)
             order.insert(lastGood, at: 0)
         }
@@ -136,12 +163,11 @@ struct SearchService {
                 throw APIError.biz(code: -412, message: "搜索请求被风控拦截")
             }
             if !data.result.isEmpty {
-                Self.lastGood = endpoint
-                Self.failedAt[endpoint] = nil
+                Self.markSucceeded(endpoint)
             }
             return data
         } catch {
-            Self.failedAt[endpoint] = Date()
+            Self.markFailed(endpoint)
             throw error
         }
     }

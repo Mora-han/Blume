@@ -89,7 +89,9 @@ struct DanmakuSettingsCard: View {
             }
         }
         .padding(16)
-        .frame(width: 348)
+        // 窄屏（320pt 宽的老 SE）上 348pt 会顶出 popover 边界：给一个下限 + 上限，
+        // 有空间时仍是原来的 348，空间不够就跟着屏幕收。
+        .frame(minWidth: 280, maxWidth: 348)
     }
 
     // MARK: - 行样式

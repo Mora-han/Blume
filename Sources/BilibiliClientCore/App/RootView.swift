@@ -143,20 +143,11 @@ public struct RootView: View {
         // iOS 18+ 用新 Tab 语法（iPad 上 `sidebarAdaptable` 可一键切成侧边栏）；
         // iOS 15~17 用经典 `TabView { ... .tabItem }`。两档的选中值、页面栈、
         // 搜索标签位置完全一致，只是控件形态不同。
-        Group {
-            if #available(iOS 18.0, *), BiliCompat.hasModern(.navigationStack) {
-                RootTabView(selection: $selection, submittedQuery: submittedQuery,
-                            tabStack: { tabStack($0) })
-            } else {
-                ClassicTabView(selection: $selection, submittedQuery: submittedQuery,
-                               tabStack: { tabStack($0) })
-            }
-        }
-        // 账户卡（点右上角头像弹出）：**全局唯一一份**，挂在 TabView 这一层。
-        // 不能挂在每个标签栈的根页上——4 个标签栈常驻，会各弹一份、叠出多张卡
-        // （见 `AccountCardPresentation`）。卡内的「设置」「关于」是这张卡的二级页。
-        .biliAccountCard()
-        .preferredColorScheme(colorScheme)
+        RootTabView(selection: $selection, submittedQuery: submittedQuery,
+                    tabStack: { tabStack($0) })
+            // 账户卡（点右上角头像弹出）：全局唯一一份，挂在 TabView 这一层。
+            .biliAccountCard()
+            .preferredColorScheme(colorScheme)
         #endif
     }
 
@@ -480,6 +471,8 @@ private struct MineView: View {
         SegmentedPages(titles: ["收藏", "历史", "稍后再看"],
                        selection: $selection,
                        pages: [AnyView(FavoritesView()), AnyView(HistoryView()), AnyView(WatchLaterView())])
+            .navigationTitle("我的")
+            .navigationBarTitleDisplayMode(.inline)
     }
 }
 #else
@@ -569,21 +562,6 @@ public enum LaunchArgs {
         guard let idx = args.firstIndex(of: "-openDeep"), idx + 1 < args.count else { return nil }
         return args[idx + 1]
     }
-
-    /// `-actionProbe`：起来就把点赞/投币/三连各打一遍，把**真实错误**写进
-    /// Documents/action_probe.log（排查用户报的 -403/-401 用）。
-    public static var actionProbe: Bool {
-        ProcessInfo.processInfo.arguments.contains("-actionProbe")
-    }
-
-    /// `-actionProbe <bvid>`：指定探测用的视频。
-    public static var actionProbeBvid: String {
-        let args = ProcessInfo.processInfo.arguments
-        if let idx = args.firstIndex(of: "-actionProbeBvid"), idx + 1 < args.count {
-            return args[idx + 1]
-        }
-        return "BV1Vtpg65EnA"
-    }
 }
 
 /// 单个标签页自己的导航栈。动机见 `RootView.tabStack(_:)` 的说明。
@@ -602,7 +580,6 @@ private struct TabNavStack: View {
 
     var body: some View {
         return BiliNavigationStack(path: $path,
-                                   programmatic: $programmatic,
                                    vis: tabVisibility,
                                    heroNS: heroNS) {
             RootView.rootPage(for: item, query: query)
@@ -634,13 +611,7 @@ private struct TabNavStack: View {
             }
             // `-openDeep <bvid>`：压两层（视频详情 → 搜索页），验证多级 push/返回
             if isSelected, let bvid = LaunchArgs.takeOpenDeepBvid(), path.isEmpty {
-                // 新档一次压两层；旧档（iOS 15 的 NavigationView）无法程序化展开多层，
-                // 只落第一层，第二层由用户继续点按产生。
-                if BiliCompat.hasModern(.navigationStack) {
-                    path = [AppRoute(video: bvid), AppRoute(search: "原神")]
-                } else {
-                    path = [AppRoute(video: bvid)]
-                }
+                path = [AppRoute(video: bvid), AppRoute(search: "原神")]
             }
             // `-openLive <房间号>`：直达直播间（截图验证用）
             if isSelected, let roomId = LaunchArgs.takeOpenLiveRoomId(), path.isEmpty {
@@ -660,25 +631,10 @@ private struct TabNavStack: View {
             AppLog.app.debug("[TAB] \(item.rawValue) selected=\(nowSelected) path=\(path.count)")
             tabVisibility.isVisible = nowSelected
             // 分区页：从其他页面切走时清掉栈，下次回来落在分区首页
-            //（产品要求：不保留之前看过的具体分区页）。
             if !nowSelected, item == .zones, !path.isEmpty {
                 path = []
             }
-            // 切回本标签时把全局路径镜像成本栈自己的路径：`router.path` 在切走期间
-            // 可能已被别的标签改写，不镜像的话下一次程序化导航（搜索、评论里点视频、
-            // 菜单栏卡片…）会把上一个标签的旧栈垫在这一页底下。
-            if nowSelected, path.count > 0 {
-                // 实测：切走时 push 出来的详情页会被移出层级（onDisappear 触发），
-                // 但栈的 path 状态仍是 1；切回后 NavigationStack 却不再按 path 重建
-                // 详情页——渲染停在根页，恢复逻辑（.task / path 计数）全部哑掉。
-                // 这里「清空 → 下一帧回填」强制它按 path 重建详情页：根页视图状态
-                // 不受影响，重建的详情页会跑 .task → load() 恢复播放。
-                let saved = path
-                path = []
-                DispatchQueue.main.async {
-                    path = saved
-                }
-            }
+            // 切回本标签时仅镜像路径，不再清空重建 path（保留详情页播放与滚动状态）
             guard nowSelected, path != router.path else { return }
             router.path = path
         }
@@ -699,8 +655,7 @@ private struct TabNavStack: View {
 
 
 #if os(iOS)
-/// iOS 18+ 的标签栏：新 `Tab` 语法 + `sidebarAdaptable`（iPad 可一键切成侧边栏）。
-@available(iOS 18.0, *)
+/// iOS 26 原生标签栏：新 `Tab` 语法 + `sidebarAdaptable`（iPad 可一键切换侧边栏）。
 private struct RootTabView: View {
     @Binding var selection: RootView.SidebarItem?
     let submittedQuery: String
@@ -720,54 +675,12 @@ private struct RootTabView: View {
             Tab("我的", systemImage: RootView.SidebarItem.mine.icon, value: RootView.SidebarItem.mine) {
                 tabStack(.mine)
             }
-            // 搜索做成标签栏里的一颗放大镜（App Store / Apple Music 同款：图标长在
-            // 「首页…我的」这排标签里，而不是和右上角头像挤在一起）。点它直接切到
-            // 自带输入框的搜索页（rootPage(.search) → SearchView），页内提交原地出结果。
-            // 刻意不用 `.searchable`：它会给顶栏再挂一颗系统放大镜（实测）。
-            Tab(value: RootView.SidebarItem.search) {
+            Tab("搜索", systemImage: RootView.SidebarItem.search.icon, value: RootView.SidebarItem.search, role: .search) {
                 tabStack(.search)
-            } label: {
-                Image(systemName: RootView.SidebarItem.search.icon)
-                    .accessibilityLabel(RootView.SidebarItem.search.rawValue)
             }
         }
         .tabViewStyle(.sidebarAdaptable)
-    }
-}
-
-/// iOS 15~17 的标签栏：经典 `TabView { ... .tabItem }`。
-///
-/// 形态差异（都是旧系统的能力边界，不是功能缺失）：
-/// - iPad 上是系统顶部分页栏（不是新版的 sidebarAdaptable 侧边栏）；
-/// - 搜索标签同样保留，标签顺序一致。
-private struct ClassicTabView: View {
-    @Binding var selection: RootView.SidebarItem?
-    let submittedQuery: String
-    let tabStack: (RootView.SidebarItem) -> AnyView
-
-    var body: some View {
-        TabView(selection: $selection) {
-            tabStack(.home)
-                .tabItem { Label(RootView.SidebarItem.home.rawValue,
-                                 systemImage: RootView.SidebarItem.home.icon) }
-                .tag(RootView.SidebarItem.home)
-            tabStack(.zones)
-                .tabItem { Label(RootView.SidebarItem.zones.rawValue,
-                                 systemImage: RootView.SidebarItem.zones.icon) }
-                .tag(RootView.SidebarItem.zones)
-            tabStack(.dynamics)
-                .tabItem { Label(RootView.SidebarItem.dynamics.rawValue,
-                                 systemImage: RootView.SidebarItem.dynamics.icon) }
-                .tag(RootView.SidebarItem.dynamics)
-            tabStack(.mine)
-                .tabItem { Label(RootView.SidebarItem.mine.rawValue,
-                                 systemImage: RootView.SidebarItem.mine.icon) }
-                .tag(RootView.SidebarItem.mine)
-            tabStack(.search)
-                .tabItem { Label(RootView.SidebarItem.search.rawValue,
-                                 systemImage: RootView.SidebarItem.search.icon) }
-                .tag(RootView.SidebarItem.search)
-        }
+        .sensoryFeedback(.selection, trigger: selection)
     }
 }
 #endif

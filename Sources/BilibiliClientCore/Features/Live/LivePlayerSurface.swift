@@ -32,7 +32,6 @@ struct LivePlayerSurface: View {
                                  danmakuEnabled: false,
                                  danmakuSettings: .current,
                                  config: controls)
-                    .id(player)
                 #endif
             }
         }

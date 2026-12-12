@@ -66,9 +66,12 @@ struct HistoryView: View {
         // 扫码登录走 sheet、不让本页 disappear，裸 `.task` 不会重跑：
         // 用登录状态作 id，登录成功后自动补一次拉取（与稍后再看/动态页一致）。
         .task(id: session.loggedIn) {
-            // 登出时清掉「已尝试过」标记：换号再登录要重新拉一次，
-            // 否则 `loadIfNeeded` 的 `!hasLoaded` 守卫会把请求挡死、列表停在上一个账号的数据上。
-            guard session.loggedIn else { hasLoaded = false; return }
+            guard session.loggedIn else {
+                hasLoaded = false
+                items = []
+                cursor = nil
+                return
+            }
             await loadIfNeeded()
         }
     }
@@ -153,14 +156,16 @@ struct HistoryView: View {
 
     private func row(_ item: HistoryItem) -> some View {
         let duration = Double(item.duration ?? 0)
-        let progress = duration > 0 ? Double(item.progress ?? 0) / duration : 0
-        let done = (item.progress ?? 0) >= Int(duration) && duration > 0
+        let rawProgress = item.progress ?? 0
+        // B 站历史接口用 progress = -1 表示已看完
+        let done = rawProgress < 0 || (rawProgress >= Int(duration) && duration > 0)
+        let progress = done ? 1.0 : (duration > 0 ? Double(max(rawProgress, 0)) / duration : 0)
 
         return MediaListRow(
             coverURL: item.cover ?? "",
             title: item.title ?? "未知标题",
             line2: item.authorName ?? "未知UP主",
-            line3: "\(item.badge ?? (done ? "已看完" : "看到 \(Formatters.duration(item.progress ?? 0))")) · \(Formatters.timeAgo(item.viewAt ?? 0))",
+            line3: "\(item.badge ?? (done ? "已看完" : "看到 \(Formatters.duration(rawProgress))")) · \(Formatters.timeAgo(item.viewAt ?? 0))",
             durationText: Formatters.duration(item.duration ?? 0),
             progress: progress
         )
@@ -179,7 +184,8 @@ struct HistoryView: View {
         errorMessage = nil
         do {
             let data = try await LibraryService().history()
-            items = data.list
+            items = []
+            items.appendUnique(data.list)
             BiliImages.prefetch(data.list.map(\.cover), variant: .card)
             cursor = data.cursor
             hasMore = !data.list.isEmpty
@@ -189,12 +195,16 @@ struct HistoryView: View {
         isLoading = false
     }
 
-    /// 删除一条历史：接口成功后本地同步删除（编辑模式与长按菜单共用）。
+    /// 删除一条历史：仅当服务端成功删除后才同步移除本地条目，失败不静默丢数据。
     private func remove(_ item: HistoryItem) {
         Task {
             guard let aid = item.history?.oid else { return }
-            try? await LibraryService().removeHistory(aid: aid)
-            items.removeAll { $0.id == item.id }
+            do {
+                try await LibraryService().removeHistory(aid: aid)
+                items.removeAll { $0.id == item.id }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 

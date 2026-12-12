@@ -61,9 +61,11 @@ struct WatchLaterView: View {
         // 扫码登录走 sheet、不让本页 disappear，裸 `.task` 不会重跑：
         // 用登录状态作 id，登录成功后自动补一次拉取（收藏/历史/动态页同款）。
         .task(id: session.loggedIn) {
-            // 登出时清掉「已尝试过」标记：换号再登录要重新拉一次，
-            // 否则 `loadIfNeeded` 的 `!hasLoaded` 守卫会把请求挡死、列表停在上一个账号的数据上。
-            guard session.loggedIn else { hasLoaded = false; return }
+            guard session.loggedIn else {
+                hasLoaded = false
+                items = []
+                return
+            }
             await loadIfNeeded()
         }
     }
@@ -155,11 +157,15 @@ struct WatchLaterView: View {
         )
     }
 
-    /// 移出稍后再看：接口成功后本地同步删除（编辑模式与长按菜单共用）。
+    /// 移出稍后再看：仅当服务端成功移除后才更新本地列表，避免请求失败静默丢失条目。
     private func remove(_ item: ToViewItem) {
         Task {
-            try? await LibraryService().removeFromWatchLater(aid: item.aid)
-            items.removeAll { $0.id == item.id }
+            do {
+                try await LibraryService().removeFromWatchLater(aid: item.aid)
+                items.removeAll { $0.id == item.id }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 

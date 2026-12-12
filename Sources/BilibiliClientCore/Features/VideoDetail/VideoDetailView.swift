@@ -56,7 +56,12 @@ struct VideoDetailView: View {
     @AppStorage("danmakuShowsBottom") private var danmakuShowsBottom = DanmakuSettings.default.showsBottom
     @AppStorage("danmakuAllowsOverlap") private var danmakuAllowsOverlap = DanmakuSettings.default.allowsOverlap
     @State private var liked = false
-    @State private var coined = false
+    /// 自己给这个视频投过的硬币数（0…2）。与 `coinCount`（全站总数）分开记：
+    /// 投过 1 枚之后仍要允许补第 2 枚，用单一 `coined` 布尔会把按钮直接锁死。
+    @State private var myCoins = 0
+    @State private var showCoinPicker = false
+    /// 投币请求在途：挡住连点造成的重复投币（服务端会回 34005，但不该发第二次）。
+    @State private var coinBusy = false
     @State private var faved = false
     @State private var watchLaterAdded = false
     @State private var favoriteFolders: [FavFolder] = []
@@ -81,12 +86,23 @@ struct VideoDetailView: View {
     @State private var hasMoreComments = true
     @State private var commentError: String?
     @State private var commentTotal: Int?
+    @State private var commentSort: CommentService.Sort = .hot
+    @State private var commentDraft = ""
+    @State private var replyTarget: CommentItem?
+    @State private var isPostingComment = false
     @State private var tags: [VideoTagData] = []
-    /// 长按点赞蓄力反馈：是否按住中 / 蓄力进度 0...1 / 蓄满后的脉冲
-    @State private var likePressActive = false
-    @State private var likePressProgress: Double = 0
-    @State private var likeChargeTask: Task<Void, Never>?
-    @State private var likeChargedPulse = false
+    @State private var isDescExpanded = false
+    @State private var showUnfollowConfirm = false
+
+    #if os(iOS)
+    private enum PortraitTab: Int, CaseIterable, Identifiable {
+        case info = 0
+        case comments = 1
+        var id: Int { rawValue }
+    }
+    @State private var portraitTab: PortraitTab = .info
+    #endif
+
     /// 本页首次出现时导航栈的深度（记录后，栈变深=被新页面覆盖，变回=回到本页）
     @State private var navBaseCount = 0
     /// `tabVisibility.$isVisible` 的基线：订阅瞬间会回放当前值，第一次只立基线。
@@ -202,10 +218,12 @@ struct VideoDetailView: View {
         }
         .sheet(isPresented: $showLogin) { LoginView() }
         .sheet(isPresented: $showFavoritePicker) {
-            FavoritePickerView(folders: favoriteFolders) { folder in
-                Task { await saveFavorite(folderId: folder.id) }
-                showFavoritePicker = false
+            FavoritePickerView(folders: favoriteFolders) { addIds, delIds, stillFaved in
+                Task { await commitFavorites(addIds: addIds, delIds: delIds, stillFaved: stillFaved) }
             }
+        }
+        .environment(\.biliSeekTimestamp) { seconds in
+            player.seek(to: seconds)
         }
         .alert("操作失败", isPresented: Binding(
             get: { actionError != nil },
@@ -247,7 +265,7 @@ struct VideoDetailView: View {
                 async let relationTask = try? RelationService().relation(fid: data.view.owner.mid)
                 let (likedResult, coinedResult, favedResult, watchLaterResult, relationResult) = await (likedTask, coinedTask, favedTask, watchLaterTask, relationTask)
                 liked = likedResult ?? false
-                coined = (coinedResult ?? 0) > 0
+                myCoins = min(max(coinedResult ?? 0, 0), 2)
                 faved = favedResult ?? false
                 watchLaterAdded = watchLaterResult?.list.contains { $0.aid == data.view.aid || $0.bvid == data.view.bvid } ?? false
                 if let relationResult {
@@ -377,7 +395,7 @@ struct VideoDetailView: View {
 
                 Divider()
 
-                commentHeader
+                commentHeader(aid: view.aid)
                 commentSection(view)
 
                 Spacer(minLength: 40)
@@ -457,6 +475,62 @@ struct VideoDetailView: View {
             VStack(spacing: 0) {
                 playerBlock
 
+                #if os(iOS)
+                if !wide {
+                    // iPhone 竖屏经典双分段：吸顶「简介 / 评论（总数）」
+                    Picker("详情分区", selection: $portraitTab) {
+                        Text("简介").tag(PortraitTab.info)
+                        Text(commentTabTitle).tag(PortraitTab.comments)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .sensoryFeedback(.selection, trigger: portraitTab)
+
+                    Divider()
+
+                    if portraitTab == .info {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 16) {
+                                videoInfoSection(view)
+                                Spacer(minLength: 32)
+                            }
+                            .padding(.horizontal, infoPadding)
+                            .padding(.top, 12)
+                            .padding(.bottom, 24)
+                        }
+                    } else {
+                        VStack(spacing: 0) {
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    commentHeader(aid: view.aid)
+                                    commentSection(view)
+                                    Spacer(minLength: 24)
+                                }
+                                .padding(.horizontal, infoPadding)
+                                .padding(.top, 10)
+                            }
+                            .autoLoadMore { await loadMoreComments(aid: view.aid) }
+
+                            Divider()
+                            commentComposerBar(view)
+                        }
+                    }
+                } else {
+                    Color.clear
+                        .frame(height: 18)
+
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 18) {
+                            videoInfoSection(view)
+                            Spacer(minLength: 40)
+                        }
+                        .contentWidth(alignment: .leading)
+                        .padding(.horizontal, infoPadding)
+                        .padding(.bottom, 24)
+                    }
+                }
+                #else
                 // 固定空隙：不属于滚动内容，滚动时始终保留在视频与内容之间
                 Color.clear
                     .frame(height: 18)
@@ -468,7 +542,8 @@ struct VideoDetailView: View {
                         if !wide {
                             Divider()
 
-                            commentHeader
+                            commentHeader(aid: view.aid)
+                            commentComposerBar(view)
                             commentSection(view)
                         }
 
@@ -478,9 +553,8 @@ struct VideoDetailView: View {
                     .padding(.horizontal, infoPadding)
                     .padding(.bottom, 24)
                 }
-                // 单栏时评论在本列末尾：滚到底自动补页。两栏时评论在右栏，
-                // 左列没有评论就不挂（否则左右两栏会对同一个评论区分头翻页）。
                 .autoLoadMore(enabled: !wide) { await loadMoreComments(aid: view.aid) }
+                #endif
             }
             .frame(maxWidth: .infinity)
 
@@ -501,14 +575,20 @@ struct VideoDetailView: View {
         }
     }
 
-    /// 视频信息：工具行、标题、UP 主与数据、操作栏、分P、简介、TAG。
-    /// 单栏与 iPad 两栏共用同一份，保证两种布局里信息一致。
+    private var commentTabTitle: String {
+        if let commentTotal, commentTotal > 0 {
+            return "评论 \(Formatters.count(commentTotal))"
+        }
+        return "评论"
+    }
+
+    /// 视频信息：工具行、标题、UP 主与数据、操作栏、分P、合集、简介、TAG、相关推荐。
     @ViewBuilder
     private func videoInfoSection(_ view: VideoDetailData.VideoView) -> some View {
         playbackToolbar
 
         Text(view.title)
-            .font(.title2.bold())
+            .font(.title3.bold())
             .textSelection(.enabled)
 
         infoRow(view)
@@ -519,12 +599,32 @@ struct VideoDetailView: View {
             partSelector(pages)
         }
 
+        if let season = view.ugcSeason {
+            ugcSeasonSection(season, currentBvid: view.bvid)
+        }
+
         Divider()
 
-        Text("简介").font(.headline)
-        RichText(text: view.desc.isEmpty ? "该视频没有简介" : view.desc,
-                 font: .callout, lineSpacing: 4)
-            .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("简介").font(.headline)
+                Spacer()
+                if view.desc.count > 70 || view.desc.contains("\n") {
+                    Button(isDescExpanded ? "收起" : "展开") {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            isDescExpanded.toggle()
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                }
+            }
+            RichText(text: view.desc.isEmpty ? "该视频没有简介" : view.desc,
+                     font: .callout, lineSpacing: 4)
+                .foregroundStyle(.secondary)
+                .lineLimit(isDescExpanded ? nil : 3)
+        }
 
         if !tags.isEmpty {
             FlowLayout(spacing: 8) {
@@ -532,19 +632,100 @@ struct VideoDetailView: View {
                     tagButton(tag)
                 }
             }
-            .padding(.top, 14)
+            .padding(.top, 8)
+        }
+
+        if let related = detail?.related, !related.isEmpty {
+            Divider()
+            relatedVideosSection(related)
+        }
+    }
+
+    /// 合集选集（`ugc_season`）
+    @ViewBuilder
+    private func ugcSeasonSection(_ season: VideoDetailData.UGCSeason, currentBvid: String) -> some View {
+        let episodes = season.sections?.flatMap { $0.episodes ?? [] } ?? []
+        if !episodes.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Label("合集 · \(season.title)", systemImage: "rectangle.stack")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Text("共 \(season.epCount ?? episodes.count) 集")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 8) {
+                        ForEach(episodes) { ep in
+                            if let epBvid = ep.bvid ?? BVid.from(aid: ep.aid) {
+                                let isCurrent = epBvid == currentBvid
+                                BiliLink(value: epBvid) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(ep.title)
+                                            .font(.caption.weight(isCurrent ? .semibold : .regular))
+                                            .foregroundStyle(isCurrent ? Color.accentColor : Color.primary)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+                                        if let dur = ep.arc?.duration, dur > 0 {
+                                            Text(Formatters.duration(dur))
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .monospacedDigit()
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                                    .frame(width: 156, alignment: .leading)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(isCurrent ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06))
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isCurrent)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 相关视频推荐列表
+    private func relatedVideosSection(_ items: [VideoDetailData.RelatedVideo]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("相关推荐")
+                .font(.headline)
+
+            LazyVStack(spacing: 10) {
+                ForEach(items.prefix(15)) { item in
+                    let statsText: String = {
+                        guard let stat = item.stat else { return "" }
+                        return "\(Formatters.count(stat.view)) 播放 · \(Formatters.count(stat.danmaku)) 弹幕"
+                    }()
+                    BiliLink(value: item.bvid) {
+                        MediaListRow(
+                            coverURL: item.pic,
+                            title: item.title,
+                            line2: item.owner?.name ?? "",
+                            line3: statsText,
+                            durationText: Formatters.duration(item.duration)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         }
     }
 
     /// 右栏：评论区独立一列。标题固定，评论自己滚动，与左栏互不影响。
-    ///
-    /// 背景与整页一致（不再铺 `cardSolidBackground`）：原先那块底色从屏幕最顶端一直铺到
-    /// 「评论」标题下面，左栏是页面底色、右栏是另一块颜色，拼在一起既有一大片空白色块，
-    /// 又和黑色画面区形成突兀的分界。统一后两栏只剩一条分隔线。
-    /// 顶部内缩与左栏画面的 16pt 对齐，标题与画面顶边齐平。
     private func commentColumn(_ view: VideoDetailData.VideoView) -> some View {
         VStack(spacing: 0) {
-            commentHeader
+            commentHeader(aid: view.aid)
                 .padding(.horizontal, 20)
                 .padding(.top, 16)
                 .padding(.bottom, 12)
@@ -559,6 +740,9 @@ struct VideoDetailView: View {
             }
             // 两栏（iPad / 宽窗）时评论在右栏：同样滚到底自动补页
             .autoLoadMore { await loadMoreComments(aid: view.aid) }
+
+            Divider()
+            commentComposerBar(view)
         }
     }
 
@@ -900,7 +1084,19 @@ struct VideoDetailView: View {
         if !session.loggedIn || !relationLoaded {
             EmptyView()
         } else if isFollowing {
-            Text("已关注").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Button("已关注") {
+                showUnfollowConfirm = true
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .confirmationDialog("取消关注 \(view.owner.name)？",
+                                isPresented: $showUnfollowConfirm,
+                                titleVisibility: .visible) {
+                Button("取消关注", role: .destructive) {
+                    Task { await unfollow(mid: view.owner.mid) }
+                }
+                Button("保留关注", role: .cancel) {}
+            }
         } else {
             Button("+关注") { Task { await follow(mid: view.owner.mid) } }
                 .buttonStyle(.borderedProminent).tint(.pink).controlSize(.small)
@@ -948,84 +1144,49 @@ struct VideoDetailView: View {
 
     private func actionBar(_ view: VideoDetailData.VideoView) -> some View {
         // 动作栏又加了一项（下载），iPhone 的宽度放不下原来的 28pt 间距，
-        // 紧凑宽度下收窄；macOS 的 horizontalSizeClass 是 nil，间距维持原样。
-        HStack(spacing: horizontalSizeClass == .compact ? 14 : 28) {
-            VStack(spacing: 3) {
-                Image(systemName: liked ? "hand.thumbsup.fill" : "hand.thumbsup")
-                Text(Formatters.count(likeCount))
-                    .font(.caption2)
-            }
-            .foregroundStyle(liked ? Color.pink : Color.primary)
-            .contentShape(Rectangle())
-            // 单击点赞/取消赞；长按 0.6s 一键三连（长按识别后松手不会再触发单击）
-            .onTapGesture {
-                Task { await toggleLike() }
-            }
-            .onLongPressGesture(
-                minimumDuration: 0.6,
-                perform: {
-                    Task { await triple() }
-                    pulseCharged()
-                },
-                onPressingChanged: { pressing in
-                    if pressing {
-                        beginLikeCharge()
-                    } else {
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            endLikeCharge()
-                        }
-                    }
-                }
+        // 紧凑宽度下收窄到 12（每一项都保证 44pt 热区后，14 在 iPhone SE 上会溢出）；
+        // macOS 的 horizontalSizeClass 是 nil，间距维持原样。
+        HStack(spacing: horizontalSizeClass == .compact ? 12 : 28) {
+            LikeChargeButton(
+                liked: liked,
+                likeCount: likeCount,
+                onTap: { Task { await toggleLike() } },
+                onTriple: { Task { await triple() } }
             )
-            .onHover { hovering in
-                AppPlatform.setPointingHandCursor(hovering)
-            }
-            .hoverScale(scale: 1.06)
-            .help("点赞 · 长按一键三连")
-            .overlay(alignment: .top) {
-                if likePressActive {
-                    likeChargeHUD
-                        .offset(y: -46)
-                        .allowsHitTesting(false)
-                }
-            }
 
             // 投币：图标在上、数字在下，与点赞/收藏完全同款。
             //
-            // 不能直接把 VStack 写进 `Menu { } label: { }`——macOS 的 Menu 走
-            // NSButton 机制，会**丢弃 label 内部的排版**，改用「图片在前、标题在后」
-            // 的横向布局，于是变成图标和数字并排（箭头也是它自己加的）。
+            // 为什么不用 Menu：macOS 的 Menu 走 NSButton 机制，会丢弃 label 内部的排版
+            // （图标和数字变并排）；上一版用「透明 Menu 覆盖」保住排版，代价是命中区
+            // 只剩 6×14pt（实测），鼠标几乎点不到、点到的也常常是窗口标题栏。
             //
-            // 所以这里让 Menu 只当一层透明的点击区域：视觉完全由下面的 VStack 决定，
-            // 菜单内容与点击行为都交给原生 Menu，菜单仍在按钮旁弹出。
-            VStack(spacing: 3) {
-                Image(systemName: coined ? "dollarsign.circle.fill" : "dollarsign.circle")
-                Text(Formatters.count(coinCount))
-                    .font(.caption2)
-            }
-            .foregroundStyle(coined ? Color.orange : Color.primary)
-            // 手机上把整块 44pt 的行高都纳入点击范围，避免点空白处没反应
-            .contentShape(Rectangle())
-            .overlay {
-                Menu {
-                    Button {
-                        Task { await coin(multiply: 1) }
-                    } label: {
-                        Label("投 1 枚硬币", systemImage: "dollarsign.circle")
-                    }
-                    Button {
-                        Task { await coin(multiply: 2) }
-                    } label: {
-                        Label("投 2 枚硬币", systemImage: "dollarsign.circle.fill")
-                    }
-                } label: {
-                    Color.clear
+            // 现在用原生 Button + 原生 popover：排版由 VStack 决定，命中区由 Button
+            // 撑满 44pt，选择面板是系统 popover，两端手感一致，也有完整的无障碍标签。
+            Button {
+                showCoinPicker = true
+            } label: {
+                VStack(spacing: 3) {
+                    Image(systemName: myCoins > 0 ? "dollarsign.circle.fill" : "dollarsign.circle")
+                    Text(Formatters.count(coinCount))
+                        .font(.caption2)
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
+                .foregroundStyle(myCoins > 0 ? Color.orange : Color.primary)
+                // 44×44 命中区：整块热区都可点，不再依赖 6pt 宽的透明 Menu
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
-            .disabled(coined)
+            .buttonStyle(.plain)
             .hoverScale(scale: 1.06)
+            .help(myCoins >= 2 ? "已投满 2 枚硬币" : "投币")
+            .accessibilityLabel(myCoins > 0 ? "已投 \(myCoins) 枚硬币" : "投币")
+            .popover(isPresented: $showCoinPicker, arrowEdge: .bottom) {
+                CoinPickerCard(given: myCoins) { count in
+                    showCoinPicker = false
+                    Task { await coin(multiply: count) }
+                }
+                // iPhone 上 popover 默认会被拉成整屏 sheet（与播放页各弹层同一处理）
+                .biliPresentationCompactPopover()
+            }
 
             Button {
                 Task { await toggleFavorite() }
@@ -1036,10 +1197,12 @@ struct VideoDetailView: View {
                         .font(.caption2)
                 }
                 .foregroundStyle(faved ? Color.blue : Color.primary)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .hoverScale(scale: 1.06)
+            .accessibilityLabel(faved ? "取消收藏" : "收藏")
 
             // 按钮本体就是 ShareLink：点一下直接在按钮旁弹出系统分享面板。
             //
@@ -1053,6 +1216,7 @@ struct VideoDetailView: View {
                             .font(.caption2)
                     }
                     .foregroundStyle(.primary)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 // 新系统是 ShareLink（自带按钮样式，这里改成 .plain 与点赞/投币/收藏/
@@ -1060,6 +1224,7 @@ struct VideoDetailView: View {
                 .buttonStyle(.plain)
                 .hoverScale(scale: 1.06)
                 .help("分享这个视频")
+                .accessibilityLabel("分享")
             }
 
             Button { Task { await addToWatchLater() } } label: {
@@ -1068,8 +1233,12 @@ struct VideoDetailView: View {
                     Text("稍后再看").font(.caption2)
                 }
                 .foregroundStyle(watchLaterAdded ? .pink : .primary)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
-            }.buttonStyle(.plain).hoverScale(scale: 1.06)
+            }
+            .buttonStyle(.plain)
+            .hoverScale(scale: 1.06)
+            .accessibilityLabel(watchLaterAdded ? "从稍后再看移除" : "加入稍后再看")
 
             // 下载入口：跟随当前选中的分P
             DownloadActionItem(request: downloadRequest(for: view))
@@ -1102,144 +1271,80 @@ struct VideoDetailView: View {
         do {
             try await UserActionService().triple(aid: view.aid, bvid: view.bvid)
             if !liked { liked = true; likeCount += 1 }
-            if !coined { coined = true; coinCount += 1 }
             if !faved { faved = true; favCount += 1 }
+            // 三连里那一枚硬币是否真的投进去了，只有服务端知道（已投满时三连仍会成功）：
+            // 以服务端返回的投币数为准补齐，避免图标亮着但实际没投。
+            await syncCoinState(aid: view.aid)
         } catch {
             actionError = error.localizedDescription
         }
     }
 
-    // MARK: - 长按蓄力反馈
-
-    /// 按下点赞按钮：**先确认是长按**，确认后才开始蓄力动画。
-    ///
-    /// 不能一按下就亮动画：`onPressingChanged` 在「按下的瞬间」就回调 true，
-    /// 普通点一下点赞会立刻把蓄力 HUD 弹出来、松手又收掉，看起来就是
-    /// 「点一下闪一下」。所以这里先等一个确认窗口（`chargeConfirmDelay`），
-    /// 窗口内松手就什么都不显示（那只是一次点按，由点按手势处理点赞）；
-    /// 真的按住才亮起，并按剩余时间走完进度。
-    private func beginLikeCharge() {
-        likeChargeTask?.cancel()
-        // 还没确认是长按：先保持隐藏，别闪
-        likePressActive = false
-        likePressProgress = 0
-        likeChargedPulse = false
-        likeChargeTask = Task { @MainActor in
-            // 确认窗口：短于此值的按压按点按处理
-            await Task.biliSleep(seconds: Self.chargeConfirmDelay)
-            guard !Task.isCancelled else { return }
-            // 确认是长按了，才亮出蓄力 HUD
-            likePressActive = true
-            let chargeDuration = max(0.6 - Self.chargeConfirmDelay, 0.1)
-            let start = Date()
-            while !Task.isCancelled {
-                let progress = min(Date().timeIntervalSince(start) / chargeDuration, 1)
-                likePressProgress = progress
-                if progress >= 1 { break }
-                await Task.biliSleep(seconds: 0.016)
-            }
-        }
-    }
-
-    /// 松开（或长按被打断）：停止蓄力并隐藏提示。
-    private func endLikeCharge() {
-        likeChargeTask?.cancel()
-        likeChargeTask = nil
-        likePressActive = false
-        likePressProgress = 0
-        likeChargedPulse = false
-    }
-
-    /// 长按蓄力的「确认窗口」：按压短于它按点按处理（不显示蓄力 HUD）。
-    /// 取值要让点按明显不闪，又不至于让真正的长按觉得迟钝。
-    private static let chargeConfirmDelay: TimeInterval = 0.22
-
-    /// 蓄满触发三连时的脉冲：胶囊放大一下再回落。
-    private func pulseCharged() {
-        guard likePressActive else { return }
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) {
-            likeChargedPulse = true
-        }
-        Task { @MainActor in
-            await Task.biliSleep(seconds: 0.38)
-            guard !Task.isCancelled else { return }
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                likeChargedPulse = false
-            }
-        }
-    }
-
-    /// 长按中的蓄力提示：赞/币/收藏随进度逐一亮起，蓄满后整颗胶囊脉冲。
-    private var likeChargeHUD: some View {
-        HStack(spacing: 6) {
-            chargeIcon("hand.thumbsup.fill", .pink, order: 0)
-            chargeIcon("dollarsign.circle.fill", .orange, order: 1)
-            chargeIcon("bookmark.fill", .blue, order: 2)
-            Text("长按三连")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-        }
-        .font(.system(size: 13, weight: .semibold))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(Capsule().fill(.regularMaterial))
-        .overlay(Capsule().stroke(.primary.opacity(0.12), lineWidth: 1))
-        .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
-        .scaleEffect(likeChargedPulse ? 1.15 : 1)
-        .animation(.spring(response: 0.3, dampingFraction: 0.6), value: likeChargedPulse)
-        .transition(.scale(scale: 0.7).combined(with: .opacity))
-    }
-
-    /// 单个蓄力图标：进度超过 (order+1)/3 时点亮并弹入。
-    private func chargeIcon(_ name: String, _ color: Color, order: Int) -> some View {
-        let threshold = Double(order + 1) / 3
-        let lit = likePressProgress >= threshold
-        return Image(systemName: name)
-            .foregroundStyle(color.opacity(lit ? 1 : 0.35))
-            .scaleEffect(lit ? 1 : 0.6)
-            .opacity(likePressProgress > 0 ? 1 : 0)
-            .animation(.spring(response: 0.28, dampingFraction: 0.6), value: lit)
-            .animation(.easeOut(duration: 0.15), value: likePressProgress > 0)
-    }
-
+    /// 投币。`multiply` 是**本次**投几枚，不是总数；服务端上限是每个视频 2 枚。
     private func coin(multiply: Int) async {
         guard requireLogin() else { return }
         guard let view = detail?.view else { return }
+        // 本地先挡住越界与连点：越界时服务端会回 34005，连点会重复投币。
+        guard !coinBusy, multiply > 0, myCoins + multiply <= 2 else { return }
+        coinBusy = true
+        defer { coinBusy = false }
         do {
             try await UserActionService().coin(aid: view.aid, bvid: view.bvid, multiply: multiply)
-            coined = true
+            myCoins += multiply
             coinCount += multiply
+            // 视频总投币数以服务端为准（可能被风控降级或已有并发投币）
+            await syncCoinState(aid: view.aid, keepLocalFloor: true)
         } catch {
             actionError = error.localizedDescription
+        }
+    }
+
+    /// 用服务端返回的「我投了几枚」校准本地状态。
+    ///
+    /// 三连与投币成功后都走这里：接口成功不等于硬币真的投进去了（已投满时三连
+    /// 依旧是成功响应），只有 `/archive/coins` 的 `multiply` 是权威值。
+    private func syncCoinState(aid: Int, keepLocalFloor: Bool = false) async {
+        guard let mine = try? await UserActionService().coinCount(aid: aid) else { return }
+        let resolved = min(max(mine, 0), 2)
+        if keepLocalFloor {
+            // 刚投成功、接口偶发延迟时不要把刚亮起的图标又灭掉
+            myCoins = max(myCoins, resolved)
+        } else {
+            let delta = resolved - myCoins
+            myCoins = resolved
+            if delta > 0 { coinCount += delta }
         }
     }
 
     private func toggleFavorite() async {
         guard requireLogin() else { return }
         guard let view = detail?.view else { return }
-        if faved {
-            do {
-                let folders = favoriteFolders.isEmpty ? try await UserActionService().favoriteFolders() : favoriteFolders
-                guard let folder = folders.first else { throw APIError.biz(code: -1, message: "没有可用收藏夹") }
-                try await LibraryService().removeFavorite(aid: view.aid, folderId: folder.id)
-                faved = false
-                favCount = max(0, favCount - 1)
-            } catch { actionError = error.localizedDescription }
-            return
-        }
         do {
-            favoriteFolders = try await UserActionService().favoriteFolders()
+            let folders = try await UserActionService().favoriteFolders(aid: view.aid)
+            favoriteFolders = folders
             let behavior = FavoriteBehavior(rawValue: UserDefaults.standard.string(forKey: "favoriteBehavior") ?? "") ?? .defaultFolder
-            if behavior == .ask { showFavoritePicker = true }
-            else if let first = favoriteFolders.first { await saveFavorite(folderId: first.id) }
-        } catch { actionError = error.localizedDescription }
+            if !faved && behavior == .defaultFolder, let first = folders.first {
+                await commitFavorites(addIds: [first.id], delIds: [], stillFaved: true)
+            } else {
+                showFavoritePicker = true
+            }
+        } catch {
+            actionError = error.localizedDescription
+        }
     }
 
-    private func saveFavorite(folderId: Int) async {
+    private func commitFavorites(addIds: [Int], delIds: [Int], stillFaved: Bool) async {
         guard let view = detail?.view else { return }
+        guard !addIds.isEmpty || !delIds.isEmpty else { return }
         do {
-            try await UserActionService().favorite(aid: view.aid, folderId: folderId)
-            faved = true; favCount += 1
+            try await UserActionService().updateFavorites(aid: view.aid, addIds: addIds, delIds: delIds)
+            let wasFaved = faved
+            faved = stillFaved
+            if !wasFaved && stillFaved {
+                favCount += 1
+            } else if wasFaved && !stillFaved {
+                favCount = max(0, favCount - 1)
+            }
         } catch {
             actionError = error.localizedDescription
         }
@@ -1269,8 +1374,22 @@ struct VideoDetailView: View {
 
     private func follow(mid: Int) async {
         guard requireLogin() else { return }
-        do { try await RelationService().modify(fid: mid, follow: true); isFollowing = true }
-        catch { actionError = error.localizedDescription }
+        do {
+            try await RelationService().modify(fid: mid, follow: true)
+            isFollowing = true
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    private func unfollow(mid: Int) async {
+        guard requireLogin() else { return }
+        do {
+            try await RelationService().modify(fid: mid, follow: false)
+            isFollowing = false
+        } catch {
+            actionError = error.localizedDescription
+        }
     }
 
     /// 本视频的网页地址（分享用）。
@@ -1288,7 +1407,7 @@ struct VideoDetailView: View {
         .foregroundStyle(.secondary)
     }
 
-    private var commentHeader: some View {
+    private func commentHeader(aid: Int) -> some View {
         HStack {
             Text("评论").font(.headline)
             if let commentTotal, commentTotal > 0 {
@@ -1297,13 +1416,84 @@ struct VideoDetailView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            Picker("排序", selection: $commentSort) {
+                ForEach(CommentService.Sort.allCases) { sort in
+                    Text(sort.title).tag(sort)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: 144)
+            .onChange(of: commentSort) { _, _ in
+                Task { await loadComments(aid: aid, force: true) }
+            }
+        }
+    }
+
+    private func commentComposerBar(_ view: VideoDetailData.VideoView) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let target = replyTarget {
+                HStack(spacing: 6) {
+                    Text("回复 @\(target.member?.uname ?? "用户")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        replyTarget = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("取消回复")
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+            }
+            HStack(spacing: 8) {
+                TextField(replyTarget == nil ? "发一条友善的评论…" : "输入回复内容…",
+                          text: $commentDraft,
+                          axis: .vertical)
+                    .lineLimit(1...4)
+                    .textFieldStyle(.plain)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(Color.primary.opacity(0.06))
+                    )
+                    .onSubmit {
+                        Task { await submitComment(aid: view.aid) }
+                    }
+
+                Button {
+                    Task { await submitComment(aid: view.aid) }
+                } label: {
+                    if isPostingComment {
+                        ProgressView().controlSize(.small)
+                            .frame(width: 44, height: 36)
+                    } else {
+                        Text("发送")
+                            .font(.callout.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 36)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isPostingComment || commentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
         }
     }
 
     private func commentSection(_ view: VideoDetailData.VideoView) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        LazyVStack(alignment: .leading, spacing: 2) {
             ForEach(comments) { comment in
-                CommentCardView(comment: comment, aid: view.aid)
+                CommentCardView(comment: comment, aid: view.aid) { target in
+                    replyTarget = target
+                }
                 Divider().opacity(0.4)
             }
 
@@ -1313,7 +1503,6 @@ struct VideoDetailView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
             } else if let commentError, comments.isEmpty {
-                // 与动态页/回复列表一致：错误文案 + 可点重试（原先只有一行字，没有任何补救入口）
                 VStack(spacing: 6) {
                     Text(commentError)
                         .font(.callout)
@@ -1347,17 +1536,40 @@ struct VideoDetailView: View {
         }
     }
 
-    private func loadComments(aid: Int) async {
-        guard !isLoadingComments else { return }
+    private func submitComment(aid: Int) async {
+        guard requireLogin() else { return }
+        let trimmed = commentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isPostingComment else { return }
+        isPostingComment = true
+        defer { isPostingComment = false }
+        let rootId = replyTarget?.rpid
+        do {
+            let created = try await CommentService().post(type: 1,
+                                                          oid: "\(aid)",
+                                                          message: trimmed,
+                                                          root: rootId,
+                                                          parent: rootId)
+            commentDraft = ""
+            replyTarget = nil
+            if rootId == nil, let created {
+                comments.insert(created, at: 0)
+                if let total = commentTotal { commentTotal = total + 1 }
+            } else {
+                await loadComments(aid: aid, force: true)
+            }
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    private func loadComments(aid: Int, force: Bool = false) async {
+        if !force && isLoadingComments { return }
         isLoadingComments = true
         commentError = nil
         do {
-            let data = try await CommentService().videoComments(aid: aid, page: 1)
+            let data = try await CommentService().videoComments(aid: aid, page: 1, sort: commentSort)
             comments = data.replies
             commentPage = 1
-            // 判据必须是「有没有内容」而不是「够不够一整页」：这个接口即使 ps=20
-            // 也常常只回 3 条（`nohot=1` 下的热门/置顶过滤），按整页判断会把
-            // 「还有下一页」误判成到底，评论区就再也不翻了。
             hasMoreComments = !data.replies.isEmpty
             commentTotal = data.page?.acount ?? data.page?.count
         } catch {
@@ -1370,11 +1582,9 @@ struct VideoDetailView: View {
         guard !isLoadingComments, hasMoreComments else { return }
         isLoadingComments = true
         do {
-            let data = try await CommentService().videoComments(aid: aid, page: commentPage + 1)
+            let data = try await CommentService().videoComments(aid: aid, page: commentPage + 1, sort: commentSort)
             let fresh = comments.appendUnique(data.replies)
             commentPage += 1
-            // 「没有新增」就到底：接口翻过末尾后会反复回同一批或空页，
-            // 用这条判据挡住自动翻页对着同一页反复请求。
             hasMoreComments = !fresh.isEmpty
         } catch {
             commentError = error.localizedDescription
@@ -1531,11 +1741,46 @@ struct VideoDetailView: View {
     }
 }
 
+/// 投币选择卡：点投币按钮后在按钮旁弹出的小面板。
+///
+/// 两个入口（1 枚 / 2 枚）的可用状态由**已投数**决定：
+/// 0 → 两个都能点；1 → 只能再补 1 枚；2 → 两个都置灰，面板顶部直接写「已投满」。
+/// 用 popover 而不是 Menu，是因为 Menu 在 macOS 上会把自定义 label 拍平（见调用处说明）。
+struct CoinPickerCard: View {
+    /// 自己已经投过的枚数（0…2）。
+    let given: Int
+    let onPick: (Int) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("投币")
+                    .font(.headline)
+                Spacer(minLength: 8)
+                Text(given >= 2 ? "已投满 2 枚" : "已投 \(given) 枚 · 最多 2 枚")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 4)
+            .padding(.bottom, 2)
+
+            MenuActionRow(icon: "dollarsign.circle", title: "投 1 枚硬币",
+                          isEnabled: given < 2) { onPick(1) }
+            MenuActionRow(icon: "dollarsign.circle.fill", title: "投 2 枚硬币",
+                          isEnabled: given == 0) { onPick(2) }
+        }
+        .padding(8)
+        .frame(width: 230)
+    }
+}
+
 /// 悬浮小卡片中的一行操作，带系统菜单同款悬停高亮。
 /// 下载卡片复用同一种行样式，所以这里是 internal 而不是 private。
 struct MenuActionRow: View {
     let icon: String
     let title: String
+    var isEnabled: Bool = true
     let action: () -> Void
     @State private var hovering = false
 
@@ -1553,11 +1798,156 @@ struct MenuActionRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 7)
-                    .fill(hovering ? Color.primary.opacity(0.08) : Color.clear)
+                    .fill(hovering && isEnabled ? Color.primary.opacity(0.08) : Color.clear)
             )
             .contentShape(Rectangle())
+            // 置灰行仍保留 44pt 高度与完整文案，只是不可点：比整行消失更容易理解
+            .opacity(isEnabled ? 1 : 0.4)
         }
         .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .accessibilityLabel(title)
         .onHover { hovering = $0 }
+    }
+}
+
+
+/// 独立的 60fps 长按三连蓄力按钮：蓄力进度状态完全隔离在本叶视图内，
+/// 彻底消除长按期间每 16ms 刷新整棵 `VideoDetailView` 视图树的性能损耗。
+private struct LikeChargeButton: View {
+    let liked: Bool
+    let likeCount: Int
+    let onTap: () -> Void
+    let onTriple: () -> Void
+
+    @State private var pressActive = false
+    @State private var progress: Double = 0
+    @State private var chargeTask: Task<Void, Never>?
+    @State private var chargedPulse = false
+
+    private static let chargeConfirmDelay: TimeInterval = 0.22
+
+    var body: some View {
+        VStack(spacing: 3) {
+            Image(systemName: liked ? "hand.thumbsup.fill" : "hand.thumbsup")
+            Text(Formatters.count(likeCount))
+                .font(.caption2)
+        }
+        .foregroundStyle(liked ? Color.pink : Color.primary)
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            onTap()
+        }
+        .onLongPressGesture(
+            minimumDuration: 0.6,
+            perform: {
+                onTriple()
+                pulseCharged()
+            },
+            onPressingChanged: { pressing in
+                if pressing {
+                    beginCharge()
+                } else {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        endCharge()
+                    }
+                }
+            }
+        )
+        #if os(iOS)
+        .sensoryFeedback(.impact(weight: .light), trigger: liked)
+        .sensoryFeedback(.success, trigger: chargedPulse)
+        #endif
+        .onHover { hovering in
+            AppPlatform.setPointingHandCursor(hovering)
+        }
+        .hoverScale(scale: 1.06)
+        .help("点赞 · 长按一键三连")
+        .accessibilityLabel(liked ? "取消点赞" : "点赞")
+        .overlay(alignment: .top) {
+            if pressActive {
+                chargeHUD
+                    .offset(y: -46)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onDisappear {
+            chargeTask?.cancel()
+            chargeTask = nil
+        }
+    }
+
+    private func beginCharge() {
+        chargeTask?.cancel()
+        pressActive = false
+        progress = 0
+        chargedPulse = false
+        chargeTask = Task { @MainActor in
+            await Task.biliSleep(seconds: Self.chargeConfirmDelay)
+            guard !Task.isCancelled else { return }
+            pressActive = true
+            let chargeDuration = max(0.6 - Self.chargeConfirmDelay, 0.1)
+            let start = Date()
+            while !Task.isCancelled {
+                let p = min(Date().timeIntervalSince(start) / chargeDuration, 1)
+                progress = p
+                if p >= 1 { break }
+                await Task.biliSleep(seconds: 0.016)
+            }
+        }
+    }
+
+    private func endCharge() {
+        chargeTask?.cancel()
+        chargeTask = nil
+        pressActive = false
+        progress = 0
+        chargedPulse = false
+    }
+
+    private func pulseCharged() {
+        guard pressActive else { return }
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) {
+            chargedPulse = true
+        }
+        Task { @MainActor in
+            await Task.biliSleep(seconds: 0.38)
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+                chargedPulse = false
+            }
+        }
+    }
+
+    private var chargeHUD: some View {
+        HStack(spacing: 6) {
+            chargeIcon("hand.thumbsup.fill", .pink, order: 0)
+            chargeIcon("dollarsign.circle.fill", .orange, order: 1)
+            chargeIcon("bookmark.fill", .blue, order: 2)
+            Text("长按三连")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
+        .font(.system(size: 13, weight: .semibold))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Capsule().fill(.regularMaterial))
+        .overlay(Capsule().stroke(.primary.opacity(0.12), lineWidth: 1))
+        .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+        .scaleEffect(chargedPulse ? 1.15 : 1)
+        .animation(.spring(response: 0.3, dampingFraction: 0.6), value: chargedPulse)
+        .transition(.scale(scale: 0.7).combined(with: .opacity))
+    }
+
+    private func chargeIcon(_ name: String, _ color: Color, order: Int) -> some View {
+        let threshold = Double(order + 1) / 3
+        let lit = progress >= threshold
+        return Image(systemName: name)
+            .foregroundStyle(color.opacity(lit ? 1 : 0.35))
+            .scaleEffect(lit ? 1 : 0.6)
+            .opacity(progress > 0 ? 1 : 0)
+            .animation(.spring(response: 0.28, dampingFraction: 0.6), value: lit)
+            .animation(.easeOut(duration: 0.15), value: progress > 0)
     }
 }

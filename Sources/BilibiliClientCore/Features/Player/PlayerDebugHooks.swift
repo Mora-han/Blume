@@ -12,26 +12,50 @@ import UIKit
 ///   让调试流程不被风控卡住。正常启动不带此参数，行为完全不变。
 enum PlayerDebugArgs {
     static var mode: String? {
+        #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         guard let i = args.firstIndex(of: "-playerDebug"), i + 1 < args.count else { return nil }
         return args[i + 1]
+        #else
+        return nil
+        #endif
     }
 
     static var legacyAPI: Bool {
+        #if DEBUG
         ProcessInfo.processInfo.arguments.contains("-legacyApi")
+        #else
+        return false
+        #endif
     }
 
-    /// `-landscape`：强制横屏（模拟器没有旋转 UI，复现 iPad 横屏排版靠它）。
+    /// `-landscape`：强制横屏（仅 DEBUG 模拟器调试用）。
     static var forceLandscape: Bool {
+        #if DEBUG
         ProcessInfo.processInfo.arguments.contains("-landscape")
+        #else
+        return false
+        #endif
     }
 }
 
-#if os(iOS)
+#if os(iOS) && !DEBUG
+/// Release 构建零开销空桩：绝不编译私有 KVC、selector 探测或 Documents 日志写入代码。
+@MainActor
+enum PlayerDebugHooks {
+    static var mode: String? { nil }
+    static func armOrientationIfNeeded() {}
+    static func arm(playerController: IOSPlayerViewController) {}
+    static func lifecycle(_ message: String) {}
+}
+#endif
+
+#if os(iOS) && DEBUG
 /// 播放器调试钩子（视觉回归 / 闪退复现用），由启动参数驱动，正常启动零影响。
 ///
 /// 自建播放器之后全屏是我们自己的方法，不再需要「在系统控件里找那颗全屏按钮再点它」
 /// 这套按无障碍标签猜按钮的做法——直接调 `toggleFullscreen()`，测的就是产品路径本身。
+@MainActor
 enum PlayerDebugHooks {
     private static let logName = "player_debug.log"
 

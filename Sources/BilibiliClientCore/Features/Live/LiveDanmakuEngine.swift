@@ -1,6 +1,5 @@
-import Collections
+import Compression
 import Foundation
-import zlib
 
 /// 直播弹幕消息（聊天区的一行）。
 struct LiveDanmakuMessage: Identifiable, Equatable {
@@ -22,7 +21,7 @@ struct LiveDanmakuMessage: Identifiable, Equatable {
 @MainActor
 final class LiveDanmakuEngine: ObservableObject {
     /// 实时消息（新消息追加在末尾，超出上限裁掉最旧的）
-    @Published private(set) var messages: Deque<LiveDanmakuMessage> = []
+    @Published private(set) var messages: [LiveDanmakuMessage] = []
     /// 弹幕服务器连接状态（认证成功后为 true）
     @Published private(set) var connected = false
     /// 连接失败 / 被服务端断开的原因（nil = 正常）
@@ -45,7 +44,7 @@ final class LiveDanmakuEngine: ObservableObject {
     private var nextID = 1
     private var lastFlushSecond = Date().timeIntervalSince1970
     private var flushCount = 0
-    private var pending: Deque<LiveDanmakuMessage> = []
+    private var pending: [LiveDanmakuMessage] = []
     private let maxMessages = 400
     /// 高热度直播间每秒最多渲染 80 条，超出丢弃，保证界面流畅
     private let maxPerSecond = 80
@@ -53,6 +52,10 @@ final class LiveDanmakuEngine: ObservableObject {
     init(roomId: Int) {
         self.roomId = roomId
         session = URLSession(configuration: .ephemeral)
+    }
+
+    deinit {
+        session.invalidateAndCancel()
     }
 
     var isConnected: Bool { connected }
@@ -240,11 +243,17 @@ final class LiveDanmakuEngine: ObservableObject {
             switch proto {
             case 0, 1:
                 parseMessages(body)
-            case 2, 3:
-                if let inflated = Self.inflate(body) {
+            case 2:
+                if let inflated = Self.decompress(body, algorithm: COMPRESSION_ZLIB) {
                     parsePackets(inflated)
                 } else {
-                    AppLog.live.error("弹幕数据解压失败", metadata: ["proto": "\(proto)", "bytes": "\(body.count)"])
+                    AppLog.live.error("弹幕 zlib 解压失败", metadata: ["bytes": "\(body.count)"])
+                }
+            case 3:
+                if let inflated = Self.decompress(body, algorithm: COMPRESSION_BROTLI) {
+                    parsePackets(inflated)
+                } else {
+                    AppLog.live.error("弹幕 Brotli 解压失败", metadata: ["bytes": "\(body.count)"])
                 }
             default:
                 AppLog.live.debug("忽略未知协议版本", metadata: ["proto": "\(proto)", "op": "\(op)"])
@@ -254,7 +263,19 @@ final class LiveDanmakuEngine: ObservableObject {
         }
     }
 
+    /// B 站直播心跳回复（op == 3）的 body 是 4 字节大端无符号整数（人气值）。
     private func parsePopularity(_ body: Data) {
+        if body.count == 4 {
+            let value = body.withUnsafeBytes { raw -> UInt32 in
+                var big: UInt32 = 0
+                withUnsafeMutableBytes(of: &big) { dst in
+                    dst.copyMemory(from: UnsafeRawBufferPointer(start: raw.baseAddress, count: 4))
+                }
+                return UInt32(bigEndian: big)
+            }
+            popularity = Int(value)
+            return
+        }
         if let text = String(data: body, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) {
             if let value = Int(text) {
                 popularity = value
@@ -379,56 +400,47 @@ final class LiveDanmakuEngine: ObservableObject {
         return withUnsafeBytes(of: &big) { Data($0) }
     }
 
-    /// zlib 解压（B 站 protover=2 使用 zlib 压缩）。
-    /// 高热度房间的压缩批次较大，自动按块持续解压直到流结束。
-    private static func inflate(_ data: Data) -> Data? {
-        guard !data.isEmpty else { return nil }
-        var stream = z_stream()
-        let initStatus = inflateInit2_(&stream,
-                                       15 + 32,
-                                       ZLIB_VERSION,
-                                       Int32(MemoryLayout<z_stream>.size))
-        guard initStatus == Z_OK else { return nil }
-        defer { inflateEnd(&stream) }
+    /// 使用 Apple 原生 Compression 框架解压直播弹幕批量包（protover=2 zlib / protover=3 Brotli）。
+    private static func decompress(_ data: Data, algorithm: compression_algorithm) -> Data? {
+        var payload = data
+        // Apple COMPRESSION_ZLIB 接收原始 RFC 1951 deflate 流；
+        // 若为标准 RFC 1950 zlib 封装（首字节低 4 位为 CM=8），剥离 2 字节头（带 FDICT 则 6 字节）。
+        if algorithm == COMPRESSION_ZLIB, payload.count > 2,
+           (payload[payload.startIndex] & 0x0F) == 8 {
+            let flg = payload[payload.index(payload.startIndex, offsetBy: 1)]
+            let headerLen = (flg & 0x20) != 0 ? 6 : 2
+            guard payload.count > headerLen else { return nil }
+            payload = payload.dropFirst(headerLen)
+        }
+        guard !payload.isEmpty else { return nil }
+
+        let stream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+        defer { stream.deallocate() }
+        guard compression_stream_init(stream, COMPRESSION_STREAM_DECODE, algorithm) == COMPRESSION_STATUS_OK else {
+            return nil
+        }
+        defer { compression_stream_destroy(stream) }
+
+        let chunkSize = 32_768
+        let dstBuf = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
+        defer { dstBuf.deallocate() }
 
         var output = Data()
-        let chunkSize = 32768
-        let outBuf = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
-        defer { outBuf.deallocate() }
-
-        let result = data.withUnsafeBytes { (src: UnsafeRawBufferPointer) -> Int32 in
-            guard let base = src.baseAddress else { return Z_STREAM_ERROR }
-            var srcPtr = base.assumingMemoryBound(to: UInt8.self)
-            var remaining = data.count
-            var status = Z_OK
-            while remaining > 0 {
-                stream.next_in = UnsafeMutablePointer<UInt8>(mutating: srcPtr)
-                stream.avail_in = uInt(remaining)
-                repeat {
-                    stream.next_out = outBuf
-                    stream.avail_out = uInt(chunkSize)
-                    status = zlib.inflate(&stream, Z_NO_FLUSH)
-                    if status == Z_STREAM_ERROR { return Z_STREAM_ERROR }
-                    let produced = chunkSize - Int(stream.avail_out)
-                    if produced > 0 { output.append(outBuf, count: produced) }
-                } while stream.avail_out == 0 && status != Z_STREAM_END
-                let consumed = remaining - Int(stream.avail_in)
-                srcPtr += consumed
-                remaining -= consumed
+        let ok = payload.withUnsafeBytes { raw -> Bool in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return false }
+            stream.pointee.src_ptr = base
+            stream.pointee.src_size = payload.count
+            while true {
+                stream.pointee.dst_ptr = dstBuf
+                stream.pointee.dst_size = chunkSize
+                let status = compression_stream_process(stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                let produced = chunkSize - stream.pointee.dst_size
+                if produced > 0 { output.append(dstBuf, count: produced) }
+                if status == COMPRESSION_STATUS_END { return true }
+                if status == COMPRESSION_STATUS_ERROR { return false }
+                if produced == 0 && stream.pointee.src_size == 0 { return !output.isEmpty }
             }
-            // 输入耗尽后再排空剩余输出
-            while status == Z_OK {
-                stream.next_out = outBuf
-                stream.avail_out = uInt(chunkSize)
-                status = zlib.inflate(&stream, Z_NO_FLUSH)
-                if status == Z_STREAM_ERROR { return Z_STREAM_ERROR }
-                let produced = chunkSize - Int(stream.avail_out)
-                if produced > 0 { output.append(outBuf, count: produced) }
-                if status == Z_STREAM_END { break }
-                if stream.avail_out != 0 { break }
-            }
-            return status
         }
-        return (result == Z_STREAM_END || result == Z_OK) && !output.isEmpty ? output : nil
+        return ok && !output.isEmpty ? output : nil
     }
 }

@@ -1,126 +1,113 @@
 import Foundation
 
-/// 点赞 / 投币 / 收藏 / 分享
+/// 点赞 / 投币 / 收藏。
+///
+/// 三个写操作共用同一套「网页端」请求要素，收口在 `postWebAction` 里：
+/// - `csrf`：`bili_jct`，缺了直接 -111；
+/// - `dm_img_list` / `dm_img_str`：网页端恒为空值（`"[]"` / `""`），
+///   缺了 B 站网关会判定为非网页来源，回 -401 / -403；
+/// - `web_location`：点赞/投币按钮所在页面的埋点标识，同样用于来源判定；
+/// - WBI 签名：网页端写操作一律签名，见 `APIClient.postForm(wbi:)`。
+///
+/// 之前这几个字段在三个方法里各抄一遍，改一个漏一个就会表现成「点赞能点、投币不行」
+/// 这类只在单个按钮上出现的风控错误。
 struct UserActionService {
-    private static var cachedDefaultFolderId: Int?
-
     func like(aid: Int, bvid: String? = nil, liked: Bool) async throws {
-        await APIClient.shared.ensureBuvid()
-        var form: [String: String] = [
-            "aid": "\(aid)",
-            "like": liked ? "1" : "2",
-            "csrf": csrf(),
-        ]
-        if let bvid, !bvid.isEmpty { form["bvid"] = bvid }
-        // 网页端点赞必带 `dm_img_list` / `dm_img_str`（= "[]" / ""），B 站网关
-        // 缺这两个字段就判定为非网页来源，直接回 -403 请求过于频繁。
-        // 这两个值在网页上是**恒定的空值**（点了没表情就是空列表），不是动态内容。
-        form["dm_img_list"] = "[]"
-        form["dm_img_str"] = ""
-        // `web_location` 是网页端埋点/风控用的页面位置标识（点赞按钮所在的 1315873）。
-        // 网页端的写操作都会带，缺了同样容易被判定为非网页来源。
-        form["web_location"] = "1315873"
-        // 走 WBI 签名：网页端的写操作一律签名（见 `APIClient.postForm(wbi:)`）。
-        try await APIClient.shared.postForm(path: "/x/web-interface/archive/like",
-                                            form: form, wbi: true)
+        try await postWebAction("/x/web-interface/archive/like",
+                                aid: aid,
+                                bvid: bvid,
+                                extra: ["like": liked ? "1" : "2"])
     }
 
+    /// 投币。`multiply` 是本次投几枚（1 或 2），不是累计数。
     func coin(aid: Int, bvid: String? = nil, multiply: Int) async throws {
-        await APIClient.shared.ensureBuvid()
-        var form: [String: String] = [
-            "aid": "\(aid)",
-            "multiply": "\(multiply)",
-            "select_like": "0",
-            "csrf": csrf(),
-        ]
-        if let bvid, !bvid.isEmpty { form["bvid"] = bvid }
-        // 投币同样要带这两个字段，否则回 -401。网页端它们也是恒定空值。
-        form["dm_img_list"] = "[]"
-        form["dm_img_str"] = ""
-        form["web_location"] = "1315873"
-        try await APIClient.shared.postForm(path: "/x/web-interface/coin/add",
-                                            form: form, wbi: true)
+        try await postWebAction("/x/web-interface/coin/add",
+                                aid: aid,
+                                bvid: bvid,
+                                extra: ["multiply": "\(multiply)", "select_like": "0"])
     }
 
-    /// 一键三连：同时点赞、投币 1 枚并收藏到默认收藏夹。
+    /// 一键三连：点赞 + 投币 1 枚 + 收藏（收藏由服务端落到默认收藏夹）。
     func triple(aid: Int, bvid: String? = nil) async throws {
-        await APIClient.shared.ensureBuvid()
-        var form: [String: String] = [
-            "aid": "\(aid)",
-            "csrf": csrf(),
-            // 三连走的是点赞+投币的组合校验，同样要带这两个字段
-            "dm_img_list": "[]",
-            "dm_img_str": "",
-        ]
-        if let bvid, !bvid.isEmpty { form["bvid"] = bvid }
-        form["web_location"] = "1315873"
-        try await APIClient.shared.postForm(path: "/x/web-interface/archive/like/triple",
-                                            form: form, wbi: true)
+        try await postWebAction("/x/web-interface/archive/like/triple",
+                                aid: aid,
+                                bvid: bvid,
+                                extra: [:])
     }
 
-    func favorite(aid: Int, faved: Bool) async throws {
-        let folderId = try await defaultFolderId()
-        var form: [String: String] = [
-            "rid": "\(aid)",
-            "type": "2",
-            "csrf": csrf(),
-            "platform": "web",
-        ]
-        if faved {
-            form["add_media_ids"] = "\(folderId)"
-        } else {
-            form["del_media_ids"] = "\(folderId)"
-        }
-        try await APIClient.shared.postForm(path: "/x/v3/fav/resource/deal", form: form)
-    }
-
+    /// 收藏到指定收藏夹（`add_media_ids` 必填）。
     func favorite(aid: Int, folderId: Int) async throws {
-        try await APIClient.shared.postForm(path: "/x/v3/fav/resource/deal", form: ["rid": "\(aid)", "type": "2", "add_media_ids": "\(folderId)", "del_media_ids": "", "platform": "web", "csrf": csrf()])
+        try await updateFavorites(aid: aid, addIds: [folderId], delIds: [])
     }
 
-    func favoriteFolders() async throws -> [FavFolder] {
-        guard let mid = APIClient.shared.cookies.dedeUserID.flatMap({ Int($0) }) else { throw APIError.biz(code: -101, message: "账号未登录") }
-        return try await LibraryService().favoriteFolders(mid: mid).list ?? []
+    /// 批量更新视频所在收藏夹（可同时增删多个收藏夹）。
+    func updateFavorites(aid: Int, addIds: [Int], delIds: [Int]) async throws {
+        guard !addIds.isEmpty || !delIds.isEmpty else { return }
+        try await APIClient.shared.postForm(
+            path: "/x/v3/fav/resource/deal",
+            form: [
+                "rid": "\(aid)",
+                "type": "2",
+                "add_media_ids": addIds.map(String.init).joined(separator: ","),
+                "del_media_ids": delIds.map(String.init).joined(separator: ","),
+                "platform": "web",
+                "csrf": csrf(),
+            ]
+        )
+    }
+
+    func favoriteFolders(aid: Int? = nil) async throws -> [FavFolder] {
+        guard let mid = APIClient.shared.cookies.dedeUserID.flatMap({ Int($0) }) else {
+            throw APIError.biz(code: -101, message: "账号未登录")
+        }
+        return try await LibraryService().favoriteFolders(mid: mid, rid: aid).list ?? []
     }
 
     func hasLiked(aid: Int) async throws -> Bool {
-        struct Payload: Decodable {
-            let liked: Int?
-        }
-        let value: Int = try await APIClient.shared.get("/x/web-interface/archive/has/like", query: ["aid": "\(aid)"])
+        // 该接口的 `data` 直接是 1/0，没有外层对象
+        let value: Int = try await APIClient.shared.get("/x/web-interface/archive/has/like",
+                                                        query: ["aid": "\(aid)"])
         return value == 1
     }
 
+    /// 当前账号给这个视频投过几枚硬币（0…2）。**不是**全站投币数。
     func coinCount(aid: Int) async throws -> Int {
         struct Payload: Decodable {
             let multiply: Int?
         }
-        let payload: Payload = try await APIClient.shared.get("/x/web-interface/archive/coins", query: ["aid": "\(aid)"])
+        let payload: Payload = try await APIClient.shared.get("/x/web-interface/archive/coins",
+                                                              query: ["aid": "\(aid)"])
         return payload.multiply ?? 0
     }
 
     func hasFavorite(aid: Int) async throws -> Bool {
-        struct Payload: Decodable { let favoured: Bool? }
-        let payload: Payload = try await APIClient.shared.get("/x/v2/fav/video/favoured", query: ["aid": "\(aid)"])
+        struct Payload: Decodable {
+            let favoured: Bool?
+        }
+        let payload: Payload = try await APIClient.shared.get("/x/v2/fav/video/favoured",
+                                                              query: ["aid": "\(aid)"])
         return payload.favoured ?? false
+    }
+
+    // MARK: - 内部
+
+    private func postWebAction(_ path: String,
+                               aid: Int,
+                               bvid: String?,
+                               extra: [String: String]) async throws {
+        // 投币/点赞都要求设备指纹已就绪（见 DeviceFingerprint）
+        await APIClient.shared.ensureBuvid()
+        var form = extra
+        form["aid"] = "\(aid)"
+        form["csrf"] = csrf()
+        if let bvid, !bvid.isEmpty { form["bvid"] = bvid }
+        form["dm_img_list"] = "[]"
+        form["dm_img_str"] = ""
+        form["web_location"] = "1315873"
+        try await APIClient.shared.postForm(path: path, form: form, wbi: true)
     }
 
     private func csrf() -> String {
         APIClient.shared.cookies.biliJct ?? ""
-    }
-
-    private func defaultFolderId() async throws -> Int {
-        if let cached = Self.cachedDefaultFolderId {
-            return cached
-        }
-        guard let mid = APIClient.shared.cookies.dedeUserID.flatMap({ Int($0) }) else {
-            throw APIError.biz(code: -101, message: "账号未登录")
-        }
-        let data = try await LibraryService().favoriteFolders(mid: mid)
-        guard let first = data.list?.first else {
-            throw APIError.biz(code: -1, message: "没有可用收藏夹")
-        }
-        Self.cachedDefaultFolderId = first.id
-        return first.id
     }
 }

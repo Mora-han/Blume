@@ -6,10 +6,10 @@ struct SearchView: View {
     /// 已提交的搜索词：iOS 的页内输入框改的就是它；macOS 没有页内输入框，
     /// 初始值等于路由词，行为与改动前一致。
     @State private var submitted: String
-    /// 页内输入框的当前文字（仅 iOS 展示，见 `searchField`）。
     @State private var input: String
     #if os(iOS)
-    @FocusState private var inputFocused: Bool
+    @State private var suggestions: [String] = []
+    @State private var suggestTask: Task<Void, Never>?
     #endif
 
     init(query: String) {
@@ -67,27 +67,49 @@ struct SearchView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            #if os(iOS)
-            // 页内搜索输入栏（App Store 搜索页形态）：顶栏胶囊里的放大镜按钮推进本页，
-            // 输入框就在这里、空词进入自动聚焦。刻意不用系统 `.searchable`——它会给
-            // 顶栏另挂一颗自己的放大镜，和头像那组并排出现两颗（实测）。
-            searchField
-            Divider()
-            #endif
             if !submitted.isEmpty {
                 header
                 Divider()
             }
-            // 挂在结果区（而不是最外层 VStack）：iOS 的刷新控件按「锚点中心落在哪个
-            // UIScrollView」定位，锚点对准结果区中心才稳；同时骨架 / 出错 / 空结果
-            // 三个分支也都能拉了 —— 原先只有「有结果」分支里能拉。
             resultArea
                 .feedRefreshable {
-                    // 下拉刷新保留现有结果（理由见 Support/PullToRefresh.swift）：
-                    // 刷新中清空会让内容尺寸变化，原生控件的下拉空隙被顶回去。
                     await search(reset: true, keepingResults: true)
                 }
         }
+        #if os(iOS)
+        .navigationTitle("搜索")
+        .searchable(text: $input, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索视频 / UP 主")
+        .onSubmit(of: .search) { submitInput() }
+        .searchSuggestions {
+            ForEach(suggestions, id: \.self) { word in
+                Label(word, systemImage: "magnifyingglass")
+                    .searchCompletion(word)
+            }
+        }
+        .onChange(of: input) { _, newValue in
+            suggestTask?.cancel()
+            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                suggestions = []
+                if !submitted.isEmpty {
+                    submitted = ""
+                    lastSearched = nil
+                }
+                return
+            }
+            if suggestions.contains(trimmed) {
+                submitInput()
+                return
+            }
+            suggestTask = Task {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                let words = await SearchSuggestService().suggest(term: trimmed)
+                guard !Task.isCancelled else { return }
+                suggestions = words
+            }
+        }
+        #endif
         #if os(macOS)
         // 独立刷新按钮只留 macOS；iOS 用下拉刷新（见 RecommendView 同处说明）
         .toolbar {
@@ -102,9 +124,6 @@ struct SearchView: View {
                 }
             }
         }
-        #endif
-        #if os(macOS)
-        // iOS 左上角不放页面标题（去掉「搜索」这类页面名，直接呈现内容）
         .navigationTitle("搜索")
         #endif
         .task(id: submitted) {
@@ -130,47 +149,11 @@ struct SearchView: View {
     }
 
     #if os(iOS)
-    /// 页内搜索输入栏：胶囊输入框，回车即搜（App Store 搜索页同款形态）。
-    private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-            TextField("搜索视频 / UP 主", text: $input)
-                .textFieldStyle(.plain)
-                .submitLabel(.search)
-                .focused($inputFocused)
-                .onSubmit { submitInput() }
-            if !input.isEmpty {
-                Button {
-                    input = ""
-                    // 清空输入词就退回「最近搜索」：结果页只在有词时驻留，
-                    // 否则搜过一次后再也回不到最近搜索列表（App Store 同款行为）。
-                    submitted = ""
-                    lastSearched = nil
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(.quaternary.opacity(0.55), in: Capsule())
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .onAppear {
-            // 顶栏放大镜空词进入：自动聚焦、键盘直接可用；标签带词跳转进来不打扰
-            if submitted.isEmpty { inputFocused = true }
-        }
-    }
-
-    /// 提交输入框：空词不动；与当前词相同不重复搜；不同则替换 submitted 触发 task(id:)。
+    /// 提交搜索词：空词不动；与当前词相同不重复搜；不同则替换 submitted 触发 task(id:)。
     private func submitInput() {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != submitted else { return }
         submitted = trimmed
-        inputFocused = false
     }
     #endif
 
@@ -272,9 +255,6 @@ struct SearchView: View {
     private func searchRecent(_ term: String) {
         input = term
         submitted = term
-        #if os(iOS)
-        inputFocused = false
-        #endif
     }
 
     /// 删掉一条最近搜索。删到一条不剩时自动退出删除态（标题行都要没了）。

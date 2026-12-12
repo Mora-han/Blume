@@ -17,6 +17,9 @@ struct LiveFeedView: View {
     @State private var errorMessage: String?
     @State private var hasLoaded = false
 
+    /// 每页条数：与 `LiveService.recommend` 的默认值保持一致（“本页不足一页”判据用它）。
+    private static let pageSize = 20
+
     private var usableRooms: [LiveRoomCard] {
         rooms.filter { $0.roomid > 0 }
     }
@@ -125,10 +128,10 @@ struct LiveFeedView: View {
         loadMoreFailed = false
         do {
             let fresh = try await LiveService().recommend(page: page + 1)
-            let newRooms = rooms.appendUnique(fresh)
+            rooms.appendUnique(fresh)
             page += 1
             // 推荐接口没有明确的“到底”标记：本页不足一页即视为没有更多
-            hasMore = fresh.count >= 20
+            hasMore = fresh.count >= Self.pageSize
         } catch {
             loadMoreFailed = true
         }
@@ -216,6 +219,6 @@ struct LiveCardView: View {
             .foregroundStyle(.white)
             .padding(6)
         }
-        .cornerRadius(compact ? 10 : 12, style: .circular)
+        .clipShape(RoundedRectangle(cornerRadius: compact ? 10 : 12, style: .continuous))
     }
 }

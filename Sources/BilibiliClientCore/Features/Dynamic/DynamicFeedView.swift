@@ -24,9 +24,11 @@ struct DynamicFeedView: View {
 
     var body: some View {
         feedContent
-        #if os(macOS)
-        // iOS 左上角不放页面标题（去掉「动态」这类页面名，直接呈现内容）
         .navigationTitle("动态")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        #if os(macOS)
         // 独立刷新按钮只留 macOS；iOS 用下拉刷新（见 RecommendView 同处说明）
         .toolbar {
             if isTabVisible {
@@ -93,7 +95,12 @@ struct DynamicFeedView: View {
             }
             .frame(maxWidth: 780)
             .frame(maxWidth: .infinity)
+            #if os(iOS)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            #else
             .padding(20)
+            #endif
         }
         .feedRefreshable { await load() }
         .autoLoadMore { await loadMore() }
@@ -380,7 +387,7 @@ struct DynamicArchiveRow: View {
             // 334pt，封面 + 10 间距后文字列还剩 164pt，两行标题不拥挤。
             RemoteImage(url: Formatters.https(archive.cover ?? ""), variant: .card)
                 .frame(width: 160, height: 90)
-                .cornerRadius(8, style: .circular)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(archive.title ?? "")
@@ -444,7 +451,7 @@ struct DynamicImageTile: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipped()
             }
-            .cornerRadius(cornerRadius, style: .circular)
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
 
@@ -481,6 +488,7 @@ struct DynamicLikeButton: View {
         .buttonStyle(.plain)
         .disabled(isBusy)
         .help(liked ? "取消点赞" : "点赞")
+        .accessibilityLabel(liked ? "取消点赞" : "点赞")
     }
 
     private func toggle() {

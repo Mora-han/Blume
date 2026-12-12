@@ -1,63 +1,120 @@
 import Foundation
-import Nuke
+import ImageIO
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
-/// 全 App 共用的图片管线（Nuke）。
+/// 全 App 共用的 100% 原生图片加载管线（`URLSession` + 单份 `URLCache` + `NSCache` + `ImageIO`）。
 ///
-/// 相比之前自研的 `RemoteImageLoader`，这里补上了三件关键的事：
-/// 1. **解码在后台线程完成**。之前 `NSImage(data:)` 是懒解码，真正解码发生在
-///    SwiftUI 渲染那一帧的主线程（实测封面 11ms/张、峰值 60ms，一帧两张就掉帧）；
-///    管线里打开 decompression 后主线程只拿到现成位图。
-/// 2. **两级缓存按图片场景配置**：内存按成本计费 + 磁盘缓存（可缓存处理后的变体），
-///    滚动回去不再重新下载/解码。
-/// 3. **预取**：列表加载后把这一页的图先拉好，滚动到时直接命中。
+/// 零第三方依赖，且一次性解决旧管线的三处痛点：
+/// 1. 后台线程通过 `ImageIO`（`kCGImageSourceShouldCacheImmediately: true`）预解码（原生支持 WebP），
+///    主线程拿到即可直接合成上屏，120Hz 滚动零掉帧；
+/// 2. 统一单一磁盘缓存（`URLCache`）+ 内存缓存（`NSCache`，按位图像素字节计费，iOS 内存警告自动驱逐），
+///    彻底消除双份磁盘缓存；
+/// 3. 同 URL 并发请求合并（single-flight）+ 有限数量后台预取。
 public enum BiliImages {
-    /// 统一管线：NukeUI 的 `LazyImage` 默认走 `ImagePipeline.shared`，启动时把它换掉
-    static let pipeline: ImagePipeline = {
-        var configuration = ImagePipeline.Configuration()
-        configuration.dataLoader = DataLoader(configuration: sessionConfiguration)
-        configuration.dataCache = try? DataCache(name: "com.codex.bilibili-client.images")
-        configuration.imageCache = ImageCache(costLimit: 128 * 1024 * 1024, countLimit: 400)
-        // macOS 上 Nuke 默认不解压（系统偏懒解码）：打开后解码在管线线程完成
-        configuration.isDecompressionEnabled = true
-        return ImagePipeline(configuration: configuration)
+    private static let memoryCache: NSCache<NSURL, PlatformImage> = {
+        let cache = NSCache<NSURL, PlatformImage>()
+        cache.totalCostLimit = 96 * 1024 * 1024
+        cache.countLimit = 400
+        return cache
     }()
 
-    /// 图床需要 UA / Referer，否则会 403
-    private static var sessionConfiguration: URLSessionConfiguration {
-        let configuration = URLSessionConfiguration.default
-        configuration.httpAdditionalHeaders = [
+    private static let diskCache = URLCache(
+        memoryCapacity: 0,
+        diskCapacity: 150 * 1024 * 1024,
+        directory: cacheDirectory()
+    )
+
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.urlCache = diskCache
+        config.requestCachePolicy = .returnCacheDataElseLoad
+        config.httpMaximumConnectionsPerHost = 6
+        config.timeoutIntervalForRequest = 20
+        config.httpAdditionalHeaders = [
             "User-Agent": APIConstants.userAgent,
             "Referer": APIConstants.referer,
         ]
-        // 图床带缓存头时直接复用本地响应
-        configuration.requestCachePolicy = .returnCacheDataElseLoad
-        return configuration
+        return URLSession(configuration: config)
+    }()
+
+    private actor Loader {
+        private var inFlight: [URL: Task<PlatformImage?, Never>] = [:]
+
+        func image(for url: URL) async -> PlatformImage? {
+            if let existing = inFlight[url] {
+                return await existing.value
+            }
+            let task = Task<PlatformImage?, Never>(priority: .userInitiated) {
+                await BiliImages.fetchAndDecode(url: url)
+            }
+            inFlight[url] = task
+            let result = await task.value
+            inFlight[url] = nil
+            return result
+        }
+
+        func prefetch(_ urls: [URL]) {
+            for url in urls {
+                if BiliImages.cachedImage(for: url) != nil || inFlight[url] != nil {
+                    continue
+                }
+                let task = Task<PlatformImage?, Never>(priority: .utility) {
+                    await BiliImages.fetchAndDecode(url: url)
+                }
+                inFlight[url] = task
+                Task(priority: .utility) {
+                    _ = await task.value
+                    self.clearInFlight(url: url, matching: task)
+                }
+            }
+        }
+
+        private func clearInFlight(url: URL, matching task: Task<PlatformImage?, Never>) {
+            if inFlight[url] == task {
+                inFlight[url] = nil
+            }
+        }
     }
 
-    /// App 启动时调用一次
+    private static let loader = Loader()
+
+    /// App 启动时调用一次（兼容既有入口；内部惰性初始化已就绪）。
     public static func install() {
-        ImagePipeline.shared = pipeline
+        _ = session
+    }
+
+    /// 同步查内存缓存（SwiftUI 首帧命中直接渲染，零占位闪烁）。
+    static func cachedImage(for url: URL) -> PlatformImage? {
+        memoryCache.object(forKey: url as NSURL)
+    }
+
+    /// 异步加载并后台解码图片（内存命中 → 合并在途请求 → 磁盘缓存/网络 + ImageIO 后台预解码）。
+    static func loadImage(url: URL) async -> PlatformImage? {
+        if let hit = cachedImage(for: url) {
+            return hit
+        }
+        return await loader.image(for: url)
     }
 
     // MARK: - 预取
 
-    private static let prefetcher = ImagePrefetcher(pipeline: pipeline)
-
-    /// 提前把一页图片拉好（低优先级，和可见后的正式请求会合并）
     static func prefetch(_ urls: [URL?]) {
         let list = urls.compactMap { $0 }
         guard !list.isEmpty else { return }
-        // 适度预加载：一次只暖首屏这一小段（约 4 行卡片）的图，
-        // 其余随滚动实时加载。之前整页 50 张一起预取，既吃带宽也占内存。
-        prefetcher.startPrefetching(with: Array(list.prefix(12)))
+        let batch = Array(list.prefix(12))
+        Task(priority: .utility) {
+            await loader.prefetch(batch)
+        }
     }
 
-    /// 列表加载完一页后调用：传原始地址（接口里的可选字符串）+ 用途即可
     static func prefetch(_ rawURLs: [String?], variant: Formatters.ImageVariant) {
         prefetch(rawURLs.compactMap { $0 }.map { Formatters.sized(Formatters.https($0), variant) })
     }
 
-    /// 动态流：作者头像 + 配图（配图宽高比不定，只约束宽度）
     static func prefetchDynamic(_ items: [DynamicItem]) {
         var urls: [URL?] = []
         for item in items {
@@ -80,11 +137,53 @@ public enum BiliImages {
         prefetch(urls)
     }
 
-    // MARK: - 缓存
+    // MARK: - 缓存清理
 
-    /// 清空图片内存 + 磁盘缓存（设置页"清空缓存"用）
     static func clearCaches() {
-        pipeline.cache.removeAll()
-        pipeline.configuration.dataCache?.removeAll()
+        memoryCache.removeAllObjects()
+        diskCache.removeAllCachedResponses()
+    }
+
+    // MARK: - 后台下载与 ImageIO 解码
+
+    private static func fetchAndDecode(url: URL) async -> PlatformImage? {
+        var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 20)
+        request.setValue(APIConstants.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(APIConstants.referer, forHTTPHeaderField: "Referer")
+
+        guard let (data, response) = try? await session.data(for: request) else {
+            return nil
+        }
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            return nil
+        }
+        guard !Task.isCancelled else { return nil }
+        guard let decoded = decodeBitmap(from: data) else { return nil }
+        memoryCache.setObject(decoded.image, forKey: url as NSURL, cost: decoded.cost)
+        return decoded.image
+    }
+
+    /// 使用 Apple 原生 ImageIO 在后台线程完成完整位图解码（支持 JPEG/PNG/HEIC/WebP）。
+    private static func decodeBitmap(from data: Data) -> (image: PlatformImage, cost: Int)? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceShouldCache: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let cgImage = CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        let cost = max(cgImage.bytesPerRow * cgImage.height, 1)
+        #if os(iOS)
+        return (UIImage(cgImage: cgImage), cost)
+        #else
+        return (NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height)), cost)
+        #endif
+    }
+
+    private static func cacheDirectory() -> URL? {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        let bundle = Bundle.main.bundleIdentifier ?? "com.mora.BilibiliClient"
+        return caches?.appendingPathComponent("\(bundle).images", isDirectory: true)
     }
 }

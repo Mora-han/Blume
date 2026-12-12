@@ -77,12 +77,18 @@ struct SponsorNoticeCard: View {
                     onDismiss()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .frame(width: 18, height: 18)
+                        .font(.system(size: 11, weight: .bold))
+                        #if os(iOS)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .padding(-13)
+                        #else
+                        .frame(width: 22, height: 22)
+                        #endif
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
+                .accessibilityLabel("关闭提示")
                 .help("关掉提示（不改变播放位置）")
             }
         }

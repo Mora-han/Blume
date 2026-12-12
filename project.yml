@@ -16,7 +16,7 @@ name: BilibiliClient
 options:
   bundleIdPrefix: com.mora
   deploymentTarget:
-    iOS: "15.0"
+    iOS: "26.0"
   createIntermediateGroups: true
 
 packages:
@@ -60,7 +60,7 @@ targets:
         PRODUCT_NAME: BilibiliClient
         PRODUCT_BUNDLE_IDENTIFIER: com.mora.BilibiliClient
         SWIFT_VERSION: "5.0"
-        IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        IPHONEOS_DEPLOYMENT_TARGET: "26.0"
         # Info.plist 手写并受版本控制，与 build_ios_app.sh 生成的那份保持一致
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Xcode/Info.plist

@@ -26,10 +26,21 @@ private struct BiliEnvelope<T: Decodable>: Decodable {
 final class APIClient {
     static let shared = APIClient()
 
-    /// 登录后注入到每个请求的 Cookie 头。
-    var cookieHeader = ""
-    /// 结构化 Cookie，供播放器等场景使用。
-    var cookies = BiliCookies()
+    /// 保护登录凭证与设备指纹的并发读写（@MainActor 写，后台网络任务读）。
+    private let credentialLock = NSLock()
+    private var _cookieHeader = ""
+    private var _cookies = BiliCookies()
+
+    /// 登录后注入到每个请求的 Cookie 头（线程安全）。
+    var cookieHeader: String {
+        get { credentialLock.withLock { _cookieHeader } }
+        set { credentialLock.withLock { _cookieHeader = newValue } }
+    }
+    /// 结构化 Cookie，供播放器等场景使用（线程安全）。
+    var cookies: BiliCookies {
+        get { credentialLock.withLock { _cookies } }
+        set { credentialLock.withLock { _cookies = newValue } }
+    }
 
     /// 设备指纹（buvid3/buvid4 + web 端 b_nut/_uuid/b_lsid/buvid_fp + bili_ticket），
     /// 搜索、评论等接口的风控要求。见 `DeviceFingerprint`：一次生成后持久化复用，
@@ -37,24 +48,37 @@ final class APIClient {
     private var fingerprintHeader = ""
     /// 组装中的指纹任务：多个请求同时要时只算一次。
     private var fingerprintTask: Task<String, Never>?
+    /// 保护 `fingerprintHeader` / `fingerprintTask` 的并发访问。
+    /// 冷启动时首屏、登录恢复、搜索推荐会同时调用 `ensureFingerprint()`，
+    /// 没有这把锁就会各发一遍 buvid / bili_ticket 请求。
+    private let fingerprintLock = NSLock()
 
     private var effectiveCookieHeader: String {
-        if fingerprintHeader.isEmpty { return cookieHeader }
-        if cookieHeader.isEmpty { return fingerprintHeader }
-        return fingerprintHeader + "; " + cookieHeader
+        let fp = fingerprintLock.withLock { fingerprintHeader }
+        let ck = credentialLock.withLock { _cookieHeader }
+        if fp.isEmpty { return ck }
+        if ck.isEmpty { return fp }
+        return fp + "; " + ck
     }
 
-    /// 准备好设备指纹并加入后续请求的 Cookie（幂等，重复调用只算一次）。
+    /// 准备好设备指纹并加入后续请求的 Cookie（幂等，重复调用只算一次；
+    /// 若指纹已包含有效 buvid3 且 ticket 未过期则直接命中缓存，否则自动刷新）。
     func ensureFingerprint() async {
-        if !fingerprintHeader.isEmpty { return }
-        if let task = fingerprintTask {
-            fingerprintHeader = await task.value
-            return
+        let current = fingerprintLock.withLock { fingerprintHeader }
+        if !current.isEmpty, DeviceFingerprint.isCurrentHeaderFresh() { return }
+        let task: Task<String, Never> = fingerprintLock.withLock {
+            if let existing = fingerprintTask { return existing }
+            let created = Task { await DeviceFingerprint.cookieHeader() }
+            fingerprintTask = created
+            return created
         }
-        let task = Task { await DeviceFingerprint.cookieHeader() }
-        fingerprintTask = task
-        fingerprintHeader = await task.value
-        fingerprintTask = nil
+        let value = await task.value
+        fingerprintLock.withLock {
+            fingerprintHeader = value
+            if fingerprintTask == task {
+                fingerprintTask = nil
+            }
+        }
     }
 
     /// 兼容旧名字：取设备指纹。
@@ -62,13 +86,27 @@ final class APIClient {
         await ensureFingerprint()
     }
 
+    /// 启动预热：设备指纹与 WBI 密钥都是首屏请求的前置条件，提前并行拉好。
+    ///
+    /// 两者互不依赖，也不阻塞首屏渲染；真正发首屏请求时它们已经就位或仍在飞行中，
+    /// 后者会被 `ensureFingerprint()` / `WBISigner` 的单飞机制合并，不会重复请求。
+    func warmUp() {
+        Task(priority: .utility) { [self] in await ensureFingerprint() }
+        Task(priority: .utility) { await WBISigner.shared.warmUp() }
+    }
+
     // MARK: - 请求合并与限流退避（全局兜底）
 
     /// 单飞：同一 URL（主机+路径+参数）的 GET 正在飞行时，后来的调用直接共享
     /// 这一个请求——页面重试连点、.task 与刷新手势撞车这类「重复并发」从源头消失，
     /// 不再产生成倍的请求风暴。
+    private struct InflightEntry {
+        let id: UUID
+        let task: Task<(Data, HTTPURLResponse), Error>
+    }
+
     private let inflightLock = NSLock()
-    private var inflight: [String: Task<(Data, HTTPURLResponse), Error>] = [:]
+    private var inflight: [String: InflightEntry] = [:]
 
     /// 412 风控是按「主机 + 路径」来的（实测同主机的直播推荐 412、
     /// 房间信息却 200）：命中后该路径进入退避窗口，窗口内**快速失败**不再往枪口上撞
@@ -94,9 +132,10 @@ final class APIClient {
     private static func rateHit(_ request: URLRequest) {
         let key = rateKey(request)
         rateLock.withLock {
-            let streak = min((rateStreak[key] ?? 0) + 1, rateSteps.count - 1)
-            rateStreak[key] = streak
-            let until = Date().addingTimeInterval(rateSteps[streak])
+            let current = rateStreak[key] ?? 0
+            let index = min(current, rateSteps.count - 1)
+            rateStreak[key] = current + 1
+            let until = Date().addingTimeInterval(rateSteps[index])
             if let existing = rateUntil[key], existing > until { return }
             rateUntil[key] = until
         }
@@ -119,7 +158,7 @@ final class APIClient {
     /// 这就是 macOS / 新版 iOS 上「扫码成功却没登上、续期永远失败」的根因。
     private func fetchShared(key: String, request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         try Self.rateGuard(request)
-        let task: Task<(Data, HTTPURLResponse), Error> = inflightLock.withLock {
+        let entry: InflightEntry = inflightLock.withLock {
             if let existing = inflight[key] { return existing }
             let session = self.session
             let created = Task<(Data, HTTPURLResponse), Error> {
@@ -127,12 +166,19 @@ final class APIClient {
                 guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
                 return (data, http)
             }
-            inflight[key] = created
-            return created
+            let entry = InflightEntry(id: UUID(), task: created)
+            inflight[key] = entry
+            return entry
         }
-        defer { inflightLock.withLock { inflight[key] = nil } }
+        defer {
+            inflightLock.withLock {
+                if inflight[key]?.id == entry.id {
+                    inflight[key] = nil
+                }
+            }
+        }
 
-        let result = try await task.value
+        let result = try await entry.task.value
         if result.1.statusCode == 412 {
             Self.rateHit(request)
             throw APIError.http(412)
@@ -147,6 +193,9 @@ final class APIClient {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 20
         configuration.timeoutIntervalForResource = 90
+        // Cookie 全部由 APIClient 显式拼装注入，禁止系统 CookieStore 暗中拦截或拼接重复字段
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieAcceptPolicy = .never
         configuration.httpAdditionalHeaders = [
             "User-Agent": APIConstants.userAgent,
             "Referer": APIConstants.referer,
@@ -183,7 +232,10 @@ final class APIClient {
 
         let started = Date()
         do {
-            let (data, http) = try await fetchShared(key: components.url!.absoluteString, request: request)
+            let headerFingerprint = headers.isEmpty ? "" : headers.sorted { $0.key < $1.key }
+                .map { "\($0.key)=\($0.value)" }.joined(separator: "|")
+            let key = "\(components.url!.absoluteString)#\(headerFingerprint)"
+            let (data, http) = try await fetchShared(key: key, request: request)
             guard (200..<300).contains(http.statusCode) else { throw APIError.http(http.statusCode) }
 
             let decoder = JSONDecoder()
@@ -215,7 +267,8 @@ final class APIClient {
         var components = URLComponents(url: base.appendingPathComponent(path),
                                        resolvingAgainstBaseURL: false)!
         if !query.isEmpty {
-            components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+            components.queryItems = query.sorted { $0.key < $1.key }
+                .map { URLQueryItem(name: $0.key, value: $0.value) }
         }
         var request = URLRequest(url: components.url!)
         // 显式给 cookie 时用它（续期接口必须带**当前**凭证，而不是可能已更新的全局值）
@@ -225,10 +278,44 @@ final class APIClient {
         }
         let started = Date()
         do {
-            let (data, http) = try await fetchShared(key: components.url!.absoluteString, request: request)
+            let key = "\(components.url!.absoluteString)#ck:\(cookies == nil ? "global" : "override")"
+            let (data, http) = try await fetchShared(key: key, request: request)
             guard (200..<300).contains(http.statusCode) else { throw APIError.http(http.statusCode) }
             // 直接返回真实响应：扫码登录 / cookie 续期要从 Set-Cookie 里取凭证，
             // 任何重建（哪怕只是把 headerFields 清空）都会让凭证凭空消失。
+            Self.logRequest(path, started: started, status: http.statusCode)
+            return (data, http)
+        } catch {
+            Self.logRequest(path, started: started, error: error)
+            throw error
+        }
+    }
+
+    /// 裸 POST 表单请求：返回原始响应体与 HTTPURLResponse（供 cookie 续期提取 Set-Cookie 使用）。
+    func rawPostForm(path: String,
+                     base: URL = APIConstants.apiBase,
+                     form: [String: String],
+                     cookies: BiliCookies? = nil) async throws -> (Data, HTTPURLResponse) {
+        var request = URLRequest(url: base.appendingPathComponent(path))
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue(APIConstants.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(APIConstants.referer, forHTTPHeaderField: "Referer")
+        request.setValue("https://www.bilibili.com", forHTTPHeaderField: "Origin")
+        let body = form
+            .sorted { $0.key < $1.key }
+            .map { "\(Self.encodeFormValue($0.key))=\(Self.encodeFormValue($0.value))" }
+            .joined(separator: "&")
+        request.httpBody = Data(body.utf8)
+        let header = cookies?.headerValue ?? effectiveCookieHeader
+        if !header.isEmpty {
+            request.setValue(header, forHTTPHeaderField: "Cookie")
+        }
+        let started = Date()
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+            guard (200..<300).contains(http.statusCode) else { throw APIError.http(http.statusCode) }
             Self.logRequest(path, started: started, status: http.statusCode)
             return (data, http)
         } catch {
@@ -268,6 +355,47 @@ final class APIClient {
         do {
             let status = try await Self.expectSuccess(request, on: session)
             Self.logRequest(path, started: started, status: status)
+        } catch {
+            Self.logRequest(path, started: started, error: error)
+            throw error
+        }
+    }
+
+    /// POST 表单并解码返回的 `data` 载荷（如发表评论返回新评论对象）。
+    func postForm<T: Decodable>(path: String,
+                                base: URL = APIConstants.apiBase,
+                                form: [String: String],
+                                wbi: Bool = false) async throws -> T {
+        var request = URLRequest(url: base.appendingPathComponent(path))
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue(APIConstants.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(APIConstants.referer, forHTTPHeaderField: "Referer")
+        request.setValue("https://www.bilibili.com", forHTTPHeaderField: "Origin")
+        let signed = wbi ? try await WBISigner.shared.sign(form) : form
+        let body = signed
+            .sorted { $0.key < $1.key }
+            .map { "\(Self.encodeFormValue($0.key))=\(Self.encodeFormValue($0.value))" }
+            .joined(separator: "&")
+        request.httpBody = Data(body.utf8)
+        if !effectiveCookieHeader.isEmpty {
+            request.setValue(effectiveCookieHeader, forHTTPHeaderField: "Cookie")
+        }
+
+        let started = Date()
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+            guard (200..<300).contains(http.statusCode) else { throw APIError.http(http.statusCode) }
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            let envelope = try decoder.decode(BiliEnvelope<T>.self, from: data)
+            if envelope.code != 0 {
+                throw APIError.biz(code: envelope.code, message: envelope.message)
+            }
+            guard let payload = envelope.data else { throw APIError.invalidResponse }
+            Self.logRequest(path, started: started, status: http.statusCode)
+            return payload
         } catch {
             Self.logRequest(path, started: started, error: error)
             throw error
@@ -358,14 +486,35 @@ final class APIClient {
         return "\(nsError.domain)#\(nsError.code)"
     }
 
+    /// RFC 3986 表单值编码：确保 `&`、`=`、`+`、`?`、`/` 等分隔符被正确转义。
+    private static let formAllowedCharacters: CharacterSet = {
+        var set = CharacterSet.alphanumerics
+        set.insert(charactersIn: "-._~")
+        return set
+    }()
+
     private static func encodeFormValue(_ value: String) -> String {
-        value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? value
+        value.addingPercentEncoding(withAllowedCharacters: formAllowedCharacters) ?? value
     }
 
     /// 拉取 CDN 媒体分片（自动带上 Referer / Cookie / Range），供本地播放代理使用。
+    /// 直接走 `session.data(for:)` 整块接收，避免 `AsyncBytes` 逐字节异步迭代的百万次开销。
     func streamData(from url: URL, range: String? = nil) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await streamBytes(from: url, range: range)
-        return (try await data.reduce(into: Data()) { $0.append($1) }, response)
+        var request = URLRequest(url: url)
+        request.setValue(APIConstants.referer, forHTTPHeaderField: "Referer")
+        request.setValue(APIConstants.userAgent, forHTTPHeaderField: "User-Agent")
+        if !effectiveCookieHeader.isEmpty {
+            request.setValue(effectiveCookieHeader, forHTTPHeaderField: "Cookie")
+        }
+        if let range {
+            request.setValue("bytes=\(range)", forHTTPHeaderField: "Range")
+        }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            throw APIError.http((response as? HTTPURLResponse)?.statusCode ?? -1)
+        }
+        return (data, http)
     }
 
     /// 流式拉取 CDN 媒体分片：返回可逐块读取的字节流，供代理边下边转。
@@ -389,11 +538,3 @@ final class APIClient {
 
 }
 
-
-private extension NSLock {
-    func withLock<T>(_ body: () -> T) -> T {
-        lock()
-        defer { unlock() }
-        return body()
-    }
-}

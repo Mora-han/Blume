@@ -50,14 +50,8 @@ while [ $# -gt 0 ]; do
 done
 
 case "$SDK_KIND" in
-  # 这里的版本必须与 Package.swift 的 `.iOS(.v15)` 以及下面 Info.plist 里的
-  # MinimumOSVersion 保持一致。曾经写死成 ios27.0，导致 Mach-O 的 minos 变成
-  # 27.0：包在 iOS 26 上装得上（plist 写着 26.0）却一启动就崩，报 SwiftUI 符号缺失。
-  # 用新版 Xcode SDK 编译时，部署目标决定编译器走不走向后兼容路径，所以这行
-  # 不该跟着 SDK 版本水涨船高。现在统一为 15.0：新系统仍走原生新 UI，
-  # 旧系统由 Support/Compatibility.swift 的运行时双档降级。
-  iphoneos)        TRIPLE="arm64-apple-ios15.0";            SDK_NAME="iphoneos" ;;
-  iphonesimulator) TRIPLE="arm64-apple-ios15.0-simulator";  SDK_NAME="iphonesimulator" ;;
+  iphoneos)        TRIPLE="arm64-apple-ios26.0";            SDK_NAME="iphoneos" ;;
+  iphonesimulator) TRIPLE="arm64-apple-ios26.0-simulator";  SDK_NAME="iphonesimulator" ;;
 esac
 
 # 生成构建信息（版本号单点来源：version.txt，与 macOS 侧共用同一份）
@@ -159,7 +153,7 @@ fi
 ICON_BUILD_DIR="$(mktemp -d)"
 "$ACTOOL" --compile "$ICON_BUILD_DIR" \
   --platform "$SDK_NAME" \
-  --minimum-deployment-target 15.0 \
+  --minimum-deployment-target 26.0 \
   --app-icon "$ICON_NAME" \
   --output-partial-info-plist "$ICON_BUILD_DIR/partial.plist" \
   "$ICON_SOURCE" \
@@ -207,7 +201,7 @@ plist = {
     "CFBundleVersion": build,
     "CFBundleInfoDictionaryVersion": "6.0",
     "LSRequiresIPhoneOS": True,
-    "MinimumOSVersion": "15.0",
+    "MinimumOSVersion": "26.0",
     # 1=iPhone、2=iPad（MeloX 同款 1,2）
     "UIDeviceFamily": [1, 2],
     # 启动屏：这个键必须存在，否则会跑在兼容模式（iPhone 应用放大模式）下。
@@ -231,10 +225,6 @@ plist = {
         "UIInterfaceOrientationLandscapeRight",
     ],
     "ITSAppUsesNonExemptEncryption": False,
-    # HLSProxy 用 http://127.0.0.1 起本地代理转发 HLS，必须豁免 ATS
-    "NSAppTransportSecurity": {
-        "NSAllowsLocalNetworking": True,
-    },
     # 下载产物写在 Documents 下（见 DownloadOptions.defaultOutputDirectory）：
     # 缺这两个键，那些 mp4 在「文件」App 里根本看不到，等于下载进了黑洞。
     "UIFileSharingEnabled": True,

@@ -137,6 +137,12 @@ final class PlayerBarModel: ObservableObject {
         }
     }
 
+    deinit {
+        hideTask?.cancel()
+        tickTimer?.invalidate()
+        tickTimer = nil
+    }
+
     private func refresh() {
         guard let player else { return }
         let seconds = player.currentTime().seconds

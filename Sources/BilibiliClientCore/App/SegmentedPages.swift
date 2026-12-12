@@ -36,17 +36,19 @@ struct SegmentedPages: View {
                 pages[index]
                     .opacity(selection == index ? 1 : 0)
                     .allowsHitTesting(selection == index)
+                    .accessibilityHidden(selection != index)
                     .zIndex(selection == index ? 1 : 0)
             }
         }
+        .sensoryFeedback(.selection, trigger: selection)
         .biliOnChange(of: selection) { _, newValue in
             visited.insert(newValue)
         }
-        .modifier(BiliTopBarContent {
-            ToolbarItem(placement: .biliLeading) {
+        .toolbar {
+            ToolbarItem(placement: .principal) {
                 TopSegmentBar(titles: titles, selection: $selection)
             }
-        })
+        }
     }
 }
 
@@ -65,9 +67,14 @@ struct TopSegmentBar: View {
     @Binding var selection: Int
 
     var body: some View {
-        NativeSegmentedControl(titles: titles, selection: $selection)
-            // 顶栏会把内容横向压扁：定住尺寸，让文字决定宽度
-            .fixedSize()
+        Picker("", selection: $selection) {
+            ForEach(Array(titles.enumerated()), id: \.offset) { index, title in
+                Text(title).tag(index)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
     }
 }
 
@@ -81,6 +88,8 @@ struct HomeView: View {
         SegmentedPages(titles: Self.segmentTitles,
                        selection: $selection,
                        pages: [AnyView(RecommendView()), AnyView(PopularView()), AnyView(LiveFeedView())])
+            .navigationTitle("首页")
+            .navigationBarTitleDisplayMode(.inline)
     }
 }
 #endif

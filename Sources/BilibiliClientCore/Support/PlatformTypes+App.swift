@@ -6,13 +6,19 @@ import AppKit
 import UIKit
 #endif
 
-// DanmakuKit 的 PlatformTypes.swift 已经提供 PlatformView / PlatformScreen /
-// PlatformColor / PlatformPoint / PlatformViewRepresentable（同一 target 内可直接用）。
-// 这里补上 App 层还缺的几个，命名风格保持一致。
-
 #if os(macOS)
+public typealias PlatformView = NSView
+public typealias PlatformScreen = NSScreen
+public typealias PlatformColor = NSColor
+public typealias PlatformPoint = NSPoint
+public typealias PlatformViewRepresentable = NSViewRepresentable
 public typealias PlatformImage = NSImage
 #else
+public typealias PlatformView = UIView
+public typealias PlatformScreen = UIScreen
+public typealias PlatformColor = UIColor
+public typealias PlatformPoint = CGPoint
+public typealias PlatformViewRepresentable = UIViewRepresentable
 public typealias PlatformImage = UIImage
 #endif
 

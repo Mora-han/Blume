@@ -144,6 +144,48 @@ final class IOSPlayerBarModel: ObservableObject {
     /// 长按画面 2 倍速进行中：画面顶部中央要给出提示
     @Published private(set) var isFastForwarding = false
 
+    /// 全屏锁屏防误触状态（仅全屏生效，退出全屏自动解锁）
+    @Published private(set) var isLocked = false
+
+    /// 画面手势实时 HUD（横向快进退 / 左侧亮度 / 右侧音量 / 瞬态提示）
+    enum GestureHUD: Equatable {
+        case scrub(target: Double, duration: Double, delta: Double)
+        case brightness(Double)
+        case volume(Double)
+        case toast(text: String, symbol: String)
+    }
+
+    @Published private(set) var gestureHUD: GestureHUD?
+    private var hudDismissTask: Task<Void, Never>?
+
+    func setGestureHUD(_ hud: GestureHUD?) {
+        hudDismissTask?.cancel()
+        hudDismissTask = nil
+        gestureHUD = hud
+    }
+
+    func showTransientHUD(_ hud: GestureHUD, duration: Double = 0.9) {
+        hudDismissTask?.cancel()
+        gestureHUD = hud
+        hudDismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(duration))
+            guard !Task.isCancelled else { return }
+            self?.gestureHUD = nil
+        }
+    }
+
+    func toggleLock() {
+        isLocked.toggle()
+        if isLocked {
+            closeCard()
+            IOSNativeCardPresenter.shared.dismissNow()
+            showTransientHUD(.toast(text: "已锁定屏幕", symbol: "lock.fill"))
+        } else {
+            showTransientHUD(.toast(text: "已解锁屏幕", symbol: "lock.open.fill"))
+        }
+        pokeActivity()
+    }
+
     /// 控制栏顶边在覆盖层坐标系里的 y，供「点按画面」与「长按 2 倍速」排除栏内触摸。
     ///
     /// 刻意不是 `@Published`：只有手势代理读它，每帧量一次却触发整条栏重绘毫无意义。
@@ -179,14 +221,19 @@ final class IOSPlayerBarModel: ObservableObject {
         guard let currentQualityId else { return nil }
         return qualities.first { $0.id == currentQualityId }?.name
     }
+    #if DEBUG
+    private static let debugKeepBar = ProcessInfo.processInfo.arguments.contains("-keepBar")
+    #endif
+
     /// 控制栏该不该露出来：画面进浮窗后页内这块是空的，栏跟着让位；
     /// 全屏缩放动画期间也不画——栏是播放视图的子层，会被一起缩放成一小坨糊，
     /// 原生播放器同样是「先放大落定、再淡入控件」。
     var isBarShown: Bool {
-        // 调试：`-keepBar` 让控制栏常显，便于截图核对布局（不影响正常使用）
-        if ProcessInfo.processInfo.arguments.contains("-keepBar") && !isPictureInPictureActive {
+        #if DEBUG
+        if Self.debugKeepBar && !isPictureInPictureActive {
             return true
         }
+        #endif
         return isBarVisible && !isPictureInPictureActive
     }
 
@@ -230,6 +277,9 @@ final class IOSPlayerBarModel: ObservableObject {
 
     func setFullscreen(_ fullscreen: Bool) {
         isFullscreen = fullscreen
+        if !fullscreen && isLocked {
+            isLocked = false
+        }
         pokeActivity()
     }
 
@@ -257,15 +307,24 @@ final class IOSPlayerBarModel: ObservableObject {
     func pauseTicking() { stopTicking() }
     func resumeTicking() { startTicking() }
 
-    private func refresh() {
+    private func refresh(forceTimeline: Bool = false) {
         guard let player else { return }
-        let seconds = player.currentTime().seconds
-        if seconds.isFinite, !isScrubbing {
-            position = max(seconds, 0)
-        }
-        if let item = player.currentItem {
-            let total = item.duration.seconds
-            duration = (total.isFinite && total > 0) ? total : 0
+        // 控制栏隐藏时不推送 position/duration，避免不可见时仍以 4Hz 触发整棵控制浮层重绘
+        if forceTimeline || isBarShown {
+            let seconds = player.currentTime().seconds
+            if seconds.isFinite, !isScrubbing {
+                let nextPos = max(seconds, 0)
+                if abs(nextPos - position) > 0.05 || forceTimeline {
+                    position = nextPos
+                }
+            }
+            if let item = player.currentItem {
+                let total = item.duration.seconds
+                let nextDur = (total.isFinite && total > 0) ? total : 0
+                if abs(nextDur - duration) > 0.1 || forceTimeline {
+                    duration = nextDur
+                }
+            }
         }
         // 每拍校准一次画中画状态：delegate/KVO 漏一次也不会把栏永久留在隐藏态
         if let provider = pictureInPictureActiveProvider {
@@ -275,20 +334,23 @@ final class IOSPlayerBarModel: ObservableObject {
         let presentation = player.currentItem?.presentationSize ?? .zero
         let hasVideo = presentation.width > 1 && presentation.height > 1
         if hasVideo != itemHasVideo { itemHasVideo = hasVideo }
-        isPlaying = player.timeControlStatus == .playing
+        let playingNow = player.timeControlStatus == .playing
+        if playingNow != isPlaying { isPlaying = playingNow }
         // 缓冲中：等数据、且确实没在推进，才画转圈（暂停不算）
-        isBuffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        let bufferingNow = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
             && player.currentItem?.isPlaybackBufferEmpty == true
-        // 这里刻意**不**再「暂停就把栏钉住」：那样用户点画面收起栏之后，
-        // 下一拍又被这行拉回来（收起一下又出来）。暂停时栏照常 2.5s 自动收起，
-        // 点画面随时唤回——与原生播放器一致。
+        if bufferingNow != isBuffering { isBuffering = bufferingNow }
     }
 
     // MARK: - 控制栏显隐
 
     /// 画面/栏上有任何触摸：显示控制栏并重新计时收起
     func pokeActivity() {
+        let wasHidden = !isBarVisible
         isBarVisible = true
+        if wasHidden {
+            refresh(forceTimeline: true)
+        }
         hideTask?.cancel()
         hideTask = Task { @MainActor [weak self] in
             await Task.biliSleep(seconds: 2.5)
@@ -443,31 +505,53 @@ struct IOSPlayerControlOverlay: View {
 
     var body: some View {
         GeometryReader { proxy in
+        let safeTop = model.isFullscreen ? max(proxy.safeAreaInsets.top, 12) : 0
+        let safeBottom = model.isFullscreen ? max(proxy.safeAreaInsets.bottom, 12) : 0
+        let safeLeading = model.isFullscreen ? max(proxy.safeAreaInsets.leading, 12) : 0
+        let safeTrailing = model.isFullscreen ? max(proxy.safeAreaInsets.trailing, 12) : 0
         ZStack {
-            // 左上角在线人数：常驻读数，不随栏收起
-            topBadge
+            // 左上角在线人数：常驻读数，不随栏收起（锁屏时隐藏）
+            if !model.isLocked {
+                topBadge(safeTop: safeTop, safeLeading: safeLeading)
+            }
 
-            // 控制栏：点画面收起时整条淡出；画面进浮窗期间一并让位。
-            // 可见性**只**由 model 算出来（不是谁去 `isHidden = true`），
-            // 所以不存在「某次回调漏了，栏被永久藏起来、点画面也唤不醒」。
+            // 控制栏：点画面收起时整条淡出；画面进浮窗或全屏锁屏期间一并让位。
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
-                bottomCluster
+                bottomCluster(safeBottom: safeBottom, safeLeading: safeLeading, safeTrailing: safeTrailing)
             }
-            .opacity(model.isBarShown ? 1 : 0)
+            .opacity(model.isBarShown && !model.isLocked ? 1 : 0)
             .animation(.easeOut(duration: 0.18), value: model.isBarShown)
-            .allowsHitTesting(model.isBarShown)
+            .animation(.easeOut(duration: 0.18), value: model.isLocked)
+            .allowsHitTesting(model.isBarShown && !model.isLocked)
 
-            // 长按 2 倍速：画面中上方的提示。跟着栏一起出现，但**不**受栏的
-            // 2.5s 收起影响（按住期间 `hideIfIdle` 已被 isFastForwarding 挡住），
-            // 松手立刻消失——提示只在按住期间存在才有意义。
-            //
-            // 下移一段：贴顶时会挤进状态栏/刘海那一条，而且在全屏黑底上显得
-            // 像贴在屏幕边框上。这里让到安全区之下再留一点余量，页内与全屏
-            // 观感一致（页内覆盖层顶边就是画面顶边，同样需要这段余量）。
+            // 全屏锁屏按钮：左侧居中，锁屏后点按画面只显这一颗解锁按钮
+            if model.isFullscreen {
+                HStack {
+                    Button {
+                        model.toggleLock()
+                    } label: {
+                        Image(systemName: model.isLocked ? "lock.fill" : "lock.open")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .glassCard(cornerRadius: 22)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(model.isLocked ? "解锁屏幕" : "锁定屏幕")
+                    .sensoryFeedback(.impact(weight: .medium), trigger: model.isLocked)
+                    .padding(.leading, max(safeLeading, 16))
+                    Spacer()
+                }
+                .opacity(model.isBarShown ? 1 : 0)
+                .animation(.easeOut(duration: 0.18), value: model.isBarShown)
+                .allowsHitTesting(model.isBarShown)
+            }
+
+            // 长按 2 倍速：画面中上方的提示
             VStack {
                 fastForwardHint
-                    .padding(.top, Self.fastForwardHintTopInset)
+                    .padding(.top, max(Self.fastForwardHintTopInset, safeTop + 12))
                     .opacity(model.isFastForwarding ? 1 : 0)
                     .scaleEffect(model.isFastForwarding ? 1 : 0.85)
                     .animation(.spring(response: 0.24, dampingFraction: 0.75),
@@ -475,42 +559,58 @@ struct IOSPlayerControlOverlay: View {
                 Spacer()
             }
 
+            // 手势实时 HUD（横向快进/亮度/音量/提示）
+            if let hud = model.gestureHUD {
+                gestureHUDView(hud)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    .allowsHitTesting(false)
+            }
+
             // 缓冲指示：不是播放按钮，也不带快进快退
-            if model.isBuffering && !model.isScrubbing {
+            if model.isBuffering && !model.isScrubbing && model.gestureHUD == nil {
                 ProgressView()
                     .tint(.white)
                     .controlSize(.large)
                     .allowsHitTesting(false)
             }
         }
+        .animation(.easeOut(duration: 0.15), value: model.gestureHUD)
         .environment(\.colorScheme, .dark)
         // 坐标系挂在 GeometryReader 上，栏顶边按它上报
         .coordinateSpace(name: Self.coordinateSpace)
         .onAppear { installCardHooks() }
-        .biliOnChange(of: model.presentedPanel) { _, _ in }
         }
         // GeometryReader 必须显式铺满，否则它会按子视图理想尺寸收缩
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // 测的是不含安全区的完整可用区域；栏要贴的是**屏幕**底边，
-        // 所以把安全区忽略掉，避免横屏/全屏时被 Home Indicator 顶上去。
-        .ignoresSafeArea()
     }
 
     /// 把「弹卡/收卡」的真实实现接到模型上。
-    ///
-    /// 调试钩子与任何非按钮触发的路径都走这两个闭包，保证弹出来的卡片与用户
-    /// 手点的**完全同一份代码**——否则调试只能验状态、验不到卡片真的出现。
+    /// 使用 `[weak model]` 静态转发，避免捕获含 `@ObservedObject var model` 的 `self` 造成循环引用。
     private func installCardHooks() {
-        model.presentCard = { [self] panel in presentCard(panel) }
-        model.dismissCard = { [self] in
+        model.presentCard = { [weak model] panel in
+            guard let model else { return }
+            Self.presentCard(panel, for: model)
+        }
+        model.dismissCard = { [weak model] in
             IOSNativeCardPresenter.shared.dismissNow()
-            model.closeCard()
+            model?.closeCard()
         }
     }
 
     /// 弹一张卡：查锚点 → 交给系统 popover
     private func presentCard(_ panel: IOSPlayerBarModel.BarPanel) {
-        let box = anchorBox(for: panel)
+        Self.presentCard(panel, for: model)
+    }
+
+    private static func presentCard(_ panel: IOSPlayerBarModel.BarPanel, for model: IOSPlayerBarModel) {
+        let box: IOSCardAnchorBox
+        if let existing = model.cardAnchors[panel] {
+            box = existing
+        } else {
+            let created = IOSCardAnchorBox()
+            model.cardAnchors[panel] = created
+            box = created
+        }
         guard let anchor = box.view else { return }
         model.openCard(panel)
         switch panel {
@@ -519,27 +619,33 @@ struct IOSPlayerControlOverlay: View {
                 IOSDanmakuSettingsPanel(isFullscreen: model.isFullscreen),
                 sourceView: anchor,
                 maxSize: Self.settingsCardMaxSize,
-                onDismissed: { model.closeCard() })
+                onDismissed: { [weak model] in model?.closeCard() })
         case .speed:
             IOSNativeCardPresenter.shared.present(
-                choiceList(options: PlayerController.speedOptions.map { value in
+                Self.choiceList(options: PlayerController.speedOptions.map { value in
                     (label: PlayerController.speedText(value),
                      selected: abs(model.speed - value) < 0.01,
-                     action: { model.setSpeed(value) })
+                     action: { [weak model] in model?.setSpeed(value) })
+                }, onSelectComplete: { [weak model] in
+                    IOSNativeCardPresenter.shared.dismissNow()
+                    model?.closeCard()
                 }),
                 sourceView: anchor,
                 maxSize: Self.choiceCardMaxSize,
-                onDismissed: { model.closeCard() })
+                onDismissed: { [weak model] in model?.closeCard() })
         case .quality:
             IOSNativeCardPresenter.shared.present(
-                choiceList(options: model.qualities.map { quality in
+                Self.choiceList(options: model.qualities.map { quality in
                     (label: quality.name,
                      selected: quality.id == model.currentQualityId,
-                     action: { model.selectQuality(quality) })
+                     action: { [weak model] in model?.selectQuality(quality) })
+                }, onSelectComplete: { [weak model] in
+                    IOSNativeCardPresenter.shared.dismissNow()
+                    model?.closeCard()
                 }),
                 sourceView: anchor,
                 maxSize: Self.choiceCardMaxSize,
-                onDismissed: { model.closeCard() })
+                onDismissed: { [weak model] in model?.closeCard() })
         }
     }
 
@@ -561,22 +667,89 @@ struct IOSPlayerControlOverlay: View {
         .accessibilityHidden(!model.isFastForwarding)
     }
 
+    // MARK: 手势 HUD
+
+    @ViewBuilder
+    private func gestureHUDView(_ hud: IOSPlayerBarModel.GestureHUD) -> some View {
+        switch hud {
+        case .scrub(let target, let duration, let delta):
+            VStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: delta >= 0 ? "goforward" : "gobackward")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text("\(Formatters.duration(Int(target))) / \(Formatters.duration(Int(duration)))")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                }
+                let sign = delta >= 0 ? "+" : "-"
+                Text("\(sign)\(Int(abs(delta)))s")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.78))
+                    .monospacedDigit()
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .glassCard(cornerRadius: 16)
+
+        case .brightness(let level):
+            meterHUD(symbol: level > 0.5 ? "sun.max.fill" : "sun.min.fill", value: level)
+
+        case .volume(let level):
+            let symbol = level <= 0.01 ? "speaker.slash.fill" : (level < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.3.fill")
+            meterHUD(symbol: symbol, value: level)
+
+        case .toast(let text, let symbol):
+            HStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                Text(text)
+                    .font(.subheadline.weight(.semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .glassCard(cornerRadius: 16)
+        }
+    }
+
+    private func meterHUD(symbol: String, value: Double) -> some View {
+        let clamped = min(max(value, 0), 1)
+        return HStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 20)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(.white.opacity(0.25))
+                    Capsule()
+                        .fill(.white)
+                        .frame(width: geo.size.width * clamped)
+                }
+            }
+            .frame(width: 96, height: 5)
+            Text("\(Int((clamped * 100).rounded()))%")
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .frame(width: 34, alignment: .trailing)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .glassCard(cornerRadius: 16)
+    }
+
     // MARK: 左上角在线人数
 
-    /// 在线人数：**位置**在画面左上角，**显隐**跟着控制栏走。
-    ///
-    /// 两者分开是有意的：位置固定在左上角（不挤占进度排、不随栏高变化而跳动），
-    /// 但显示/隐藏与控制栏同一个节奏——点画面收栏时它一起淡出，画面回归干净。
-    /// 复用栏的 `isBarShown` 作为唯一依据，所以「画中画时让位」「转场时不画」
-    /// 这些栏已有的行为它自动继承，不会出现两套显隐逻辑对不上的情况。
     @ViewBuilder
-    private var topBadge: some View {
+    private func topBadge(safeTop: CGFloat, safeLeading: CGFloat) -> some View {
         if let text = model.onlineText {
             VStack {
                 HStack {
                     PlayerOnlineBadge(text: text)
-                        .padding(.horizontal, 12)
-                        .padding(.top, 10)
+                        .padding(.leading, max(safeLeading, 12))
+                        .padding(.top, max(safeTop, 10))
                     Spacer()
                 }
                 Spacer()
@@ -590,8 +763,8 @@ struct IOSPlayerControlOverlay: View {
 
     // MARK: 底部：进度排 + 功能排
 
-    private var bottomCluster: some View {
-        VStack(spacing: 6) {
+    private func bottomCluster(safeBottom: CGFloat, safeLeading: CGFloat, safeTrailing: CGFloat) -> some View {
+        VStack(spacing: 4) {
             if model.showTimeline {
                 progressRow
             } else {
@@ -600,18 +773,10 @@ struct IOSPlayerControlOverlay: View {
             }
             functionRow
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 20)
-        .padding(.bottom, 8)
-        // 铺满宽度：栏内功能排有一个 `Spacer` 用来分开左右两组按钮，
-        // 若不受约束它会收缩到最小长度，整条栏被压成一小段（实测只剩约 200pt）。
+        .padding(.horizontal, model.isFullscreen ? 16 : 12)
+        .padding(.top, model.isFullscreen ? 12 : 18)
+        .padding(.bottom, model.isFullscreen ? 10 : 6)
         .frame(maxWidth: .infinity)
-        // 空降提示卡：做成**浮层**，绝不参与栏的布局。
-        //
-        // 它同样是异步出现的（SponsorBlock 数据回来后才有）。原先放在 VStack 里，
-        // 一出现就把整条栏顶高 60~80pt，控制栏整体上移——比标记带的 5pt 更明显。
-        // 现在用 overlay 浮在栏顶上方：`alignmentGuide(.top)` 把卡片的**底边**
-        // 当作对齐基准，因此不需要预先知道卡片高度，栏高也完全不受影响。
         .overlay(alignment: .topTrailing) {
             if let notice = model.sponsorNotice {
                 SponsorNoticeCard(notice: notice,
@@ -622,23 +787,29 @@ struct IOSPlayerControlOverlay: View {
             }
         }
         .background {
-            // 底衬：让白色按钮在密集弹幕上仍可读。
-            //
-            // B 站弹幕默认铺满整个画面且是高对比白字，半透明底压不住，图标会
-            // 「溶进」弹幕里。这里用两段：上缘渐入 + 主体接近不透明。
-            //
-            // **不能加 `ignoresSafeArea()`**：播放器是固定尺寸容器，背景延伸到
-            // 安全区外会画到容器之外、在容器内反被裁掉，底衬就没了。
-            VStack(spacing: 0) {
-                LinearGradient(colors: [.clear, .black.opacity(0.72)],
-                               startPoint: .top, endPoint: .bottom)
-                    .frame(height: 16)
-                Color.black.opacity(0.86)
+            if model.isFullscreen {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(.black.opacity(0.42))
+                    .biliGlass(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(.white.opacity(0.14), lineWidth: 1)
+                    }
+                    .allowsHitTesting(false)
+            } else {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black.opacity(0.72)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: 16)
+                    Color.black.opacity(0.86)
+                }
+                .allowsHitTesting(false)
             }
-            .allowsHitTesting(false)
         }
+        .padding(.leading, model.isFullscreen ? max(safeLeading, 16) : 0)
+        .padding(.trailing, model.isFullscreen ? max(safeTrailing, 16) : 0)
+        .padding(.bottom, model.isFullscreen ? max(safeBottom, 12) : 0)
         // 把栏的顶边量给播放器：画面上的「点按切栏」「长按 2 倍速」要据此排除栏内触摸。
-        // 写的是普通存储属性（不是 @Published），所以这次测量不会引发重绘。
         .background(
             GeometryReader { proxy in
                 Color.clear
@@ -728,8 +899,9 @@ struct IOSPlayerControlOverlay: View {
 
     // MARK: 功能排
 
-    /// 诊断：把功能排的实际计算值写进 Documents（仅 `-barDiag`）。
+    /// 诊断：把功能排的实际计算值写进 Documents（仅 DEBUG + `-barDiag`）。
     private func writeBarDiagnostics(available: CGFloat, width: CGFloat, spacing: CGFloat) {
+        #if DEBUG
         guard ProcessInfo.processInfo.arguments.contains("-barDiag") else { return }
         let total = CGFloat(functionControlCount) * width
             + CGFloat(max(functionControlCount - 1, 0)) * spacing
@@ -745,6 +917,7 @@ struct IOSPlayerControlOverlay: View {
         """
         guard let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
         try? report.write(to: dir.appendingPathComponent("bar_diag.txt"), atomically: true, encoding: .utf8)
+        #endif
     }
 
     /// 功能排的控件个数（决定每个按钮能分到多宽）。
@@ -820,10 +993,13 @@ struct IOSPlayerControlOverlay: View {
                                             selected: model.presentedPanel == .speed,
                                             width: width) },
                            accessibility: "播放速度") {
-                    choiceList(options: PlayerController.speedOptions.map { value in
+                    Self.choiceList(options: PlayerController.speedOptions.map { value in
                         (label: PlayerController.speedText(value),
                          selected: abs(model.speed - value) < 0.01,
                          action: { model.setSpeed(value) })
+                    }, onSelectComplete: {
+                        IOSNativeCardPresenter.shared.dismissNow()
+                        model.closeCard()
                     })
                 }
             }
@@ -839,10 +1015,13 @@ struct IOSPlayerControlOverlay: View {
                                         selected: model.presentedPanel == .quality,
                                         width: width) },
                        accessibility: "画质") {
-                choiceList(options: model.qualities.map { quality in
+                Self.choiceList(options: model.qualities.map { quality in
                     (label: quality.name,
                      selected: quality.id == model.currentQualityId,
                      action: { model.selectQuality(quality) })
+                }, onSelectComplete: {
+                    IOSNativeCardPresenter.shared.dismissNow()
+                    model.closeCard()
                 })
             }
             .disabled(model.qualities.isEmpty)
@@ -912,7 +1091,7 @@ struct IOSPlayerControlOverlay: View {
         static let idealHitWidth: CGFloat = 44
         /// 可压缩下限：低于这个值手指很难点准，宁可再缩字号
         static let minHitWidth: CGFloat = 30
-        static let hitHeight: CGFloat = 40
+        static let hitHeight: CGFloat = 44
         static let iconSize: CGFloat = 19
         static let textSize: CGFloat = 15
         /// 按钮之间的间距
@@ -1073,12 +1252,15 @@ struct IOSPlayerControlOverlay: View {
     /// **不写死宽高**：宽度按最长那行文字撑开（`.fixedSize` 让每行按自身内容排版，
     /// 外层再取最宽的一行），高度按行数自然堆叠。写死尺寸正是「三张卡一样大、
     /// 内容少的满屏空白」的来源——卡片尺寸现在由内容决定（见 `IOSNativeCardPresenter`）。
-    private func choiceList(options: [(label: String, selected: Bool, action: () -> Void)]) -> some View {
+    private static func choiceList(
+        options: [(label: String, selected: Bool, action: () -> Void)],
+        onSelectComplete: @escaping () -> Void
+    ) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(Array(options.enumerated()), id: \.offset) { _, option in
                 Button {
                     option.action()
-                    model.closeCard()
+                    onSelectComplete()
                 } label: {
                     HStack(spacing: 10) {
                         Text(option.label)
@@ -1093,7 +1275,7 @@ struct IOSPlayerControlOverlay: View {
                     }
                     // 行内边距也是点击区：给足，文字才不会贴着卡片边缘
                     .padding(.horizontal, 16)
-                    .frame(height: 36)
+                    .frame(height: 44)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
@@ -1158,7 +1340,7 @@ private struct BarTopKey: PreferenceKey {
 private struct RoutePickerButton: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
-        picker.activeTintColor = .white
+        picker.activeTintColor = .systemBlue
         picker.tintColor = .white
         picker.prioritizesVideoDevices = true
         return picker

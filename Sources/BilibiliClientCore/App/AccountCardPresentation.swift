@@ -52,47 +52,39 @@ extension View {
 private struct AccountCardHost: ViewModifier {
     @ObservedObject private var presentation = AccountCardPresentation.shared
     @EnvironmentObject private var session: SessionStore
-
-    /// 用设备类型而不是 `horizontalSizeClass`：后者在首次布局前会短暂给出 `.compact`，
-    /// 两档若各自据此判断，切换瞬间可能同时认为自己是当前形态。
-    /// 设备类型在 App 生命周期内不变，是这里唯一稳定的判据。
-    private var usesFormSheet: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     func body(content: Content) -> some View {
         content
-            // iPad：系统**原生 formSheet**（居中、从屏幕底端滑上来、自带拖拽关闭与回弹）。
-            // 尺寸由 preferredContentSize 给；转场与手势全部由系统提供，无自绘。
-            .biliNativeSheet(isPresented: formSheetBinding,
-                             preferredSize: CGSize(width: 560, height: 760),
-                             card: { cardContent })
-            // iPhone：也是系统原生 sheet（紧凑宽度下呈现为从底部滑入的大卡）。
-            .sheet(isPresented: phoneBinding) {
-                cardContent
-                    .biliPresentationSizingFitted()
-                    .biliPresentationCorner(30)
-                    .biliPresentationBackground(Color(uiColor: .systemGroupedBackground))
+            // iOS 26 原生 sheet：iPad 宽屏自动居中 formSheet，iPhone / Slide Over 自动底部大卡
+            .sheet(isPresented: $presentation.isPresented) {
+                Group {
+                    if horizontalSizeClass == .regular {
+                        cardContent.presentationSizing(.form)
+                    } else {
+                        cardContent.presentationSizing(.fitted)
+                    }
+                }
+                .presentationCornerRadius(30)
+                .presentationBackground(Color(uiColor: .systemGroupedBackground))
             }
             .task {
-                // `-account` / `-accountSettings`：等首帧布局完成再弹卡。
-                // 真实点按发生在布局之后，而首帧就置位时呈现会错过时机（实测弹不出来）。
                 guard LaunchArgs.accountPreview, !presentation.isPresented else { return }
-                try? await Task.sleep(nanoseconds: 600_000_000)
+                try? await Task.sleep(for: .milliseconds(600))
                 presentation.isPresented = true
                 await runReopenProbeIfNeeded()
             }
     }
 
-    /// `-accountReopen`：弹卡 → 收卡 → 再弹，验证「关掉再打开回到账户首页」。
-    ///
-    /// 模拟器无法注入触摸，所以用真实状态机把这两个来回跑一遍；`-accountSettings`
-    /// 配合使用：第一次停在设置页，第二次必须回到账户首页（而不是还停在设置页）。
     @MainActor
     private func runReopenProbeIfNeeded() async {
+        #if DEBUG
         guard ProcessInfo.processInfo.arguments.contains("-accountReopen") else { return }
-        try? await Task.sleep(nanoseconds: 2_500_000_000)
+        try? await Task.sleep(for: .milliseconds(2500))
         presentation.isPresented = false
-        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        try? await Task.sleep(for: .milliseconds(1200))
         presentation.isPresented = true
+        #endif
     }
 
     /// 卡片内容：按世代号重建，保证「关掉再打开」总是回到账户首页。
@@ -100,18 +92,6 @@ private struct AccountCardHost: ViewModifier {
         AccountCardSheet(startRoute: presentation.initialRoute)
             .id(presentation.generation)
             .environmentObject(session)
-    }
-
-    /// iPad（formSheet 分支）的开关。
-    private var formSheetBinding: Binding<Bool> {
-        Binding(get: { presentation.isPresented && usesFormSheet },
-                set: { if !$0 { presentation.isPresented = false } })
-    }
-
-    /// iPhone（紧凑宽度 sheet 分支）的开关。
-    private var phoneBinding: Binding<Bool> {
-        Binding(get: { presentation.isPresented && !usesFormSheet },
-                set: { if !$0 { presentation.isPresented = false } })
     }
 }
 #endif

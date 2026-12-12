@@ -8,27 +8,96 @@ enum FavoriteBehavior: String, CaseIterable, Identifiable {
 
 struct FavoritePickerView: View {
     let folders: [FavFolder]
-    let onSelect: (FavFolder) -> Void
+    /// 多选确认回调：传入 `(新增的收藏夹 ID, 移除的收藏夹 ID, 是否仍有至少一个收藏夹被选中)`。
+    let onCommit: ([Int], [Int], Bool) -> Void
     @Environment(\.dismiss) private var dismiss
+
+    @State private var selectedIds: Set<Int>
+    private let initialIds: Set<Int>
+
+    init(folders: [FavFolder], onCommit: @escaping ([Int], [Int], Bool) -> Void) {
+        self.folders = folders
+        self.onCommit = onCommit
+        let initial = Set(folders.filter { ($0.favState ?? 0) == 1 }.map(\.id))
+        self.initialIds = initial
+        _selectedIds = State(initialValue: initial)
+    }
+
+    /// 兼容旧的单选调用方（自动转为多选勾选并提交）
+    init(folders: [FavFolder], onSelect: @escaping (FavFolder) -> Void) {
+        self.folders = folders
+        let initial = Set(folders.filter { ($0.favState ?? 0) == 1 }.map(\.id))
+        self.initialIds = initial
+        _selectedIds = State(initialValue: initial)
+        self.onCommit = { addIds, _, _ in
+            if let first = addIds.first, let folder = folders.first(where: { $0.id == first }) {
+                onSelect(folder)
+            }
+        }
+    }
+
     var body: some View {
+        #if os(iOS)
+        NavigationStack {
+            List(folders) { folder in
+                let isSelected = selectedIds.contains(folder.id)
+                Button {
+                    toggle(folder.id)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(folder.title ?? "未命名")
+                                .foregroundStyle(.primary)
+                            if let count = folder.mediaCount {
+                                Text("\(count) 个内容")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .navigationTitle("选择收藏夹")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("确定") { commit() }
+                        .fontWeight(.semibold)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .sensoryFeedback(.selection, trigger: selectedIds)
+        #else
         VStack(alignment: .leading, spacing: 12) {
             Text("选择收藏夹").font(.headline)
-            // 收藏夹可以有几十个，必须能滚动，否则靠后的收藏夹和「取消」会被裁掉够不到
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(folders) { folder in
+                        let isSelected = selectedIds.contains(folder.id)
                         Button {
-                            onSelect(folder)
+                            toggle(folder.id)
                         } label: {
-                            HStack {
+                            HStack(spacing: 10) {
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
                                 Text(folder.title ?? "未命名")
                                 Spacer()
                                 if let count = folder.mediaCount {
                                     Text("\(count)").foregroundStyle(.secondary)
                                 }
                             }
-                            // 44pt 行高，手机上更好点
-                            .frame(minHeight: 44)
+                            .frame(minHeight: 36)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -36,12 +105,32 @@ struct FavoritePickerView: View {
                 }
             }
             .frame(maxHeight: 380)
-            Button("取消") { dismiss() }
-                .keyboardShortcut(.cancelAction)
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("确定") { commit() }
+                    .keyboardShortcut(.defaultAction)
+            }
         }
         .padding(24)
-        // 375pt 宽的机型上固定 360pt 会横向溢出
-        .frame(maxWidth: 360)
+        .frame(maxWidth: 380)
+        #endif
+    }
+
+    private func toggle(_ id: Int) {
+        if selectedIds.contains(id) {
+            selectedIds.remove(id)
+        } else {
+            selectedIds.insert(id)
+        }
+    }
+
+    private func commit() {
+        let added = Array(selectedIds.subtracting(initialIds))
+        let removed = Array(initialIds.subtracting(selectedIds))
+        onCommit(added, removed, !selectedIds.isEmpty)
+        dismiss()
     }
 }
 
@@ -211,8 +300,11 @@ extension View {
 extension Array where Element: Identifiable {
     @discardableResult
     mutating func appendUnique<S: Sequence>(_ newElements: S) -> [Element] where S.Element == Element {
-        let seen = Set(map(\.id))
-        let fresh = newElements.filter { !seen.contains($0.id) }
+        var seen = Set(map(\.id))
+        var fresh: [Element] = []
+        for element in newElements where seen.insert(element.id).inserted {
+            fresh.append(element)
+        }
         append(contentsOf: fresh)
         return fresh
     }
@@ -321,11 +413,12 @@ private struct AutoLoadMoreModifier: ViewModifier {
     /// 在途那一页发起时的内容高度。`nil` = 当前没有待核对的翻页。
     @State private var pendingContent: CGFloat?
 
+    /// 仅把粗粒度布尔阈值与内容高度放进 `Equatable` 信号：
+    /// 避免在 120Hz 滚动期间把原始浮点 `offset` 每帧往外推送造成主线程空转。
     private struct Signal: Equatable {
-        let remaining: CGFloat
-        let offset: CGFloat
-        let content: CGFloat
-        let container: CGFloat
+        let nearBottom: Bool
+        let farFromBottom: Bool
+        let contentHeight: Int
     }
 
     func body(content: Content) -> some View {
@@ -333,43 +426,33 @@ private struct AutoLoadMoreModifier: ViewModifier {
             // 新系统走原生 `onScrollGeometryChange`；iOS 15~17 由兼容层观察最近的
             // UIScrollView 给出同一份几何（见 `Support/Compatibility.swift`）。
             .biliOnScrollGeometry(of: Signal.self) { geometry in
-                Signal(
-                    remaining: geometry.contentSize.height - geometry.contentOffset.y - geometry.containerSize.height,
-                    offset: geometry.contentOffset.y,
-                    content: geometry.contentSize.height,
-                    container: geometry.containerSize.height
+                let content = geometry.contentSize.height
+                let offset = geometry.contentOffset.y
+                let container = geometry.containerSize.height
+                let remaining = content - offset - container
+                let scrolledOrFits = offset > 0 || content <= container + 1
+                return Signal(
+                    nearBottom: remaining < threshold && scrolledOrFits,
+                    farFromBottom: remaining >= threshold + container,
+                    contentHeight: Int(content.rounded())
                 )
             } action: { _, signal in
                 guard enabled else { return }
                 // 核对上一页：真的翻出了内容就把那一格预算还回去。
-                //
-                // 必须在几何回调里核对，不能在 `Task` 里 `await load()` 之后读
-                // `@State`：那样读到的是闭包捕获的旧值，归还从不生效（实测
-                // `autoCount` 一路涨到 5，第 6 页起静默停住）。几何回调与
-                // `inFlight` 走同一套状态读写，可靠。
                 if let before = pendingContent {
                     pendingContent = nil
-                    if signal.content > before + 1 { autoCount = max(0, autoCount - 1) }
+                    if CGFloat(signal.contentHeight) > before + 1 { autoCount = max(0, autoCount - 1) }
                 }
                 // 真离开底部（往回滚出一屏以上）才把配额整体清零。
-                // 绝不能用「remaining 变大」当判据：翻页成功本身就会让它变大，
-                // 那样配额永远清不掉——正是「下拉到一定程度就到头了」的根因。
-                if signal.remaining >= threshold + signal.container {
+                if signal.farFromBottom {
                     autoCount = 0
                 }
-                // 「贴近底部」= 用户滚动过，或内容整个塞得下视口（最后几条不足一屏时
-                // 也能自然补页）。停在顶部且内容比视口长时绝不触发——那正是风暴入口。
-                let nearBottom = signal.offset > 0 || signal.content <= signal.container + 1
-                guard signal.remaining < threshold,
-                      nearBottom,
+                guard signal.nearBottom,
                       !inFlight,
                       autoCount < Self.autoBudget else { return }
                 inFlight = true
                 autoCount += 1
-                // 记下发起时的内容高度，下一次几何回调据此判断这页是否成功。
-                // 失败的页会真的消耗一格预算：绝不在失败后立刻重试，那会对着
-                // 限流中的接口打连环请求（本模块历史上最严重的问题）。
-                pendingContent = signal.content
+                pendingContent = CGFloat(signal.contentHeight)
                 Task {
                     await load()
                     inFlight = false
@@ -432,37 +515,8 @@ struct LoadErrorView: View {
 /// - iOS 16+ / macOS：走 `Layout` 协议（原生、参与布局、无需回写状态）；
 /// - iOS 15：`Layout` 协议不存在，改用 `_VariadicView` 逐子视图测量后按行重排，
 ///   排版规则与原生版逐条一致（同样的 `spacing` 与「放不下就换行」）。
-struct FlowLayout: View {
-    var spacing: CGFloat = 8
-    @ViewBuilder var content: () -> AnyView
-
-    init<Content: View>(spacing: CGFloat = 8, @ViewBuilder content: @escaping () -> Content) {
-        self.spacing = spacing
-        self.content = { AnyView(content()) }
-    }
-
-    var body: some View {
-        if #available(iOS 16.0, macOS 13.0, *), BiliCompat.hasModern(.modernLayout) {
-            NativeFlowLayout(spacing: spacing, content: content)
-        } else {
-            LegacyFlowLayout(spacing: spacing, content: content)
-        }
-    }
-}
-
-/// iOS 16+ / macOS：原生 `Layout` 实现。
-@available(iOS 16.0, macOS 13.0, *)
-private struct NativeFlowLayout: View {
-    var spacing: CGFloat = 8
-    let content: () -> AnyView
-
-    var body: some View {
-        NativeFlowLayoutRep(spacing: spacing) { content() }
-    }
-}
-
-@available(iOS 16.0, macOS 13.0, *)
-private struct NativeFlowLayoutRep: Layout {
+/// 原生 SwiftUI `Layout` 自动换行流式布局（标签 chips、最近搜索通用）。
+struct FlowLayout: Layout {
     var spacing: CGFloat = 8
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -501,132 +555,6 @@ private struct NativeFlowLayoutRep: Layout {
     }
 }
 
-/// iOS 15：`_VariadicView` 版换行布局。
-///
-/// 每个子视图先用一个隐藏的量尺测出自身尺寸（`fixedSize` 后取宽度），再按同一套
-/// 规则分行。量尺与渲染是同一批子视图实例，`@State`/`@Environment` 都跟着走，
-/// 不会出现「量的是 A、画的是 B」。
-///
-/// **可用宽度必须用 `.background` 里的量尺取，不能套一层 `GeometryReader`**：
-/// `GeometryReader` 没有内在尺寸，它会把父级给的可用高度整块吃掉——放在
-/// `ScrollView` 的内容里就是「标签下面拖出整整一屏空白」，而且它连宽度都不上报给
-/// 排版，首帧分行必然算错。`.background` 不参与父级的尺寸提议，量到宽度却不撑高度。
-private struct LegacyFlowLayout: View {
-    var spacing: CGFloat = 8
-    let content: () -> AnyView
-
-    /// 测出来的内容高度。`GeometryReader` 自己没有内在高度，会吃掉父级给的**全部**
-    /// 可用高度——放在 `ScrollView` 里就是标签下面拖出整整一屏空白，同时把后面的
-    /// 评论挤出可视区、压成一行（「简介区域一大段空白」「评论只显示一行」两个
-    /// 现象是同一个根因）。所以这里把真实高度量回来再写进 `frame(height:)`。
-    @State private var contentHeight: CGFloat = 0
-
-    var body: some View {
-        GeometryReader { proxy in
-            // 宽度取 `GeometryReader` 的提议宽度：它由父级给出，与内容是否溢出无关。
-            _VariadicView.Tree(LegacyFlowRoot(spacing: spacing, available: proxy.size.width)) {
-                content()
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                // 这里量的是**行堆栈自身**的高度，正是我们要的那一维；
-                // 宽度不参与，所以不存在「越量越宽」的自我循环。
-                GeometryReader { inner in
-                    Color.clear.preference(key: LegacyFlowHeightKey.self, value: inner.size.height)
-                }
-            }
-        }
-        // 首帧还没有测量值时先占 1pt：绝不占用整屏，测到后立刻长到真实高度。
-        .frame(height: contentHeight > 0 ? contentHeight : 1)
-        .onPreferenceChange(LegacyFlowHeightKey.self) { contentHeight = $0 }
-    }
-}
-
-private struct LegacyFlowHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
-private struct LegacyFlowRoot: _VariadicView.MultiViewRoot {
-    var spacing: CGFloat
-    var available: CGFloat
-
-    func body(children: _VariadicView.Children) -> some View {
-        let items = Array(children)
-        // 行高按内容自撑：每行用 HStack 排，整体套 VStack，宽度约束来自父级。
-        return LegacyFlowRows(spacing: spacing, available: available, items: items)
-    }
-}
-
-/// 逐条测量宽度后分行。宽度用「放在 10000pt 宽度里量」的方式取得，
-/// 与 `sizeThatFits(.unspecified)` 语义一致（不受父级挤压）。
-private struct LegacyFlowRows: View {
-    var spacing: CGFloat
-    var available: CGFloat
-    let items: [_VariadicView.Children.Element]
-
-    @State private var widths: [Int: CGFloat] = [:]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: spacing) {
-            ForEach(rows.indices, id: \.self) { rowIndex in
-                HStack(spacing: spacing) {
-                    ForEach(rows[rowIndex], id: \.self) { index in
-                        items[index]
-                            .fixedSize()
-                            .background {
-                                GeometryReader { geo in
-                                    Color.clear
-                                        .onAppear { record(index, geo.size.width) }
-                                        .onChange(of: geo.size.width) { newWidth in
-                                            record(index, newWidth)
-                                        }
-                                }
-                            }
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    /// 分行：可用宽度还没量到（首帧）时先全部排进一行，量到后下一帧立刻重排。
-    ///
-    /// 这里不能用「宽度 0」硬算：0 宽的项会让 `x + width > available` 从第二项起
-    /// 恒成立，首帧会渲染成一列（每个胶囊各占一行），随后再跳回收拢的排版——
-    /// 视觉上就是标签区一进页面先拉高、再塌回去。所以宽度未知时明确走「单行」。
-    private var rows: [[Int]] {
-        guard available > 0 else {
-            return items.isEmpty ? [] : [Array(items.indices)]
-        }
-        var result: [[Int]] = []
-        var current: [Int] = []
-        var x: CGFloat = 0
-        for index in items.indices {
-            // 单项宽度没量到（极少见）就按 0 处理：宁可先挤在一行，也不拆成两行
-            let width = widths[index] ?? 0
-            // 1pt 容差：宽度是四舍五入后的像素值，边界上「正好放得下」的那一项
-            // 会被判成放不下而挤到下一行（表现为最后一个胶囊被裁、右边缘忽宽忽窄）。
-            if x > 0, x + width > available + 1 {
-                result.append(current)
-                current = []
-                x = 0
-            }
-            current.append(index)
-            x += width + spacing
-        }
-        if !current.isEmpty { result.append(current) }
-        return result
-    }
-
-    private func record(_ index: Int, _ width: CGFloat) {
-        guard widths[index] != width else { return }
-        widths[index] = width
-    }
-}
-
 /// 播放画面的尺寸盒。
 ///
 /// 职责：**在给定宽度下算出 16:9 的高度，并对可用高度设上限**。
@@ -643,50 +571,30 @@ private struct LegacyFlowRows: View {
 /// 剩余空间**，在 VStack 里会被后续内容挤压（实测只剩一百多点），算出来的高度
 /// 会把画面压成一条扁带。所以上限必须取**真实屏幕高度**。
 struct PlayerAspectBox: ViewModifier {
-    /// 画面比例（B 站视频与直播都是 16:9）
     var aspect: CGFloat = 16.0 / 9.0
-    /// 竖屏时画面最多占屏幕高度的比例；剩下的留给下方信息区
     var maxScreenHeightRatio: CGFloat = 0.62
 
     func body(content: Content) -> some View {
         #if os(iOS)
-        // iOS 用**固定高度**：`UIViewControllerRepresentable` 没有内在尺寸，
-        // `.aspectRatio(.fit)` 对它只是「建议」，画面会被撑满可用空间。
-        content.frame(maxWidth: .infinity)
-            .frame(height: resolvedHeight)
+        // 用 `Color.clear.aspectRatio(.fit)` 根据实际容器宽度（无论是 iPhone 通栏
+        // 还是 iPad 横屏双栏左列）自动算出精确 16:9 高度，再把无内在尺寸的播放器盖在里面，
+        // 零 UIScreen.main 废弃调用，彻底修复 iPad 双栏黑边拉高问题。
+        Color.clear
+            .aspectRatio(aspect, contentMode: .fit)
+            .frame(maxHeight: maxWindowHeight)
+            .overlay { content }
         #else
-        // macOS 交给 `.aspectRatio(.fit)`：`NSViewRepresentable`（AVPlayerView）在它下面
-        // 能按 16:9 正常排版，高度天然跟着窗口 / 两栏宽度走，窗口变矮时自己缩。
-        //
-        // 这里**绝不能**再套一个固定高度：`resolvedHeight` 曾经在 macOS 分支直接返回 0，
-        // 结果 `AVPlayerView` 被压成 0 高——声音照常、画面整个消失（v1.12.2 的回归）。
         content.aspectRatio(aspect, contentMode: .fit)
         #endif
     }
 
     #if os(iOS)
-    /// 由屏幕尺寸算出的固定高度。
-    ///
-    /// - 宽度取整屏宽（画面通栏），高度 = 宽 / 比例；
-    /// - 再用「屏高 × 比例」封顶，横屏/小屏上不至于占满；
-    /// - 拿不到屏幕尺寸时退回固定 220pt，保证不会塌成 0。
-    private var resolvedHeight: CGFloat {
-        // 用 key window 的 bounds 而不是 UIScreen.main：多窗口/分屏下更准，
-        // 且 iOS 15 上取不到时还能退到 UIScreen。
-        let screen = Self.keyWindowSize ?? UIScreen.main.bounds.size
-        guard screen.width > 0, screen.height > 0 else { return 220 }
-        let ideal = screen.width / max(aspect, 0.1)
-        let cap = screen.height * maxScreenHeightRatio
-        return max(min(ideal, cap), 1)
-    }
-    #endif
-
-    #if os(iOS)
-    private static var keyWindowSize: CGSize? {
+    private var maxWindowHeight: CGFloat? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow)
             ?? scenes.flatMap(\.windows).first
-        return window?.bounds.size
+        guard let height = window?.bounds.height, height > 0 else { return nil }
+        return height * maxScreenHeightRatio
     }
     #endif
 }

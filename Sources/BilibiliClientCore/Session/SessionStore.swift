@@ -91,6 +91,10 @@ public final class SessionStore: ObservableObject {
     private var bootstrapTask: Task<Void, Never>?
     /// 资料请求串行化。
     private var userTask: Task<Void, Never>?
+    /// 会话代次：每次登录/登出递增，阻止已过期的在途异步任务回写覆盖新状态。
+    private var sessionGeneration = 0
+    /// 上次检查 Cookie 续期的时间（回到前台按节流周期检查，避免每次切回都打接口）。
+    private var lastRenewalCheckAt: Date?
     /// 「曾登录过」：读取失败时用它决定是否沿用来登录态。
     private var lastKnownSignedIn = false
 
@@ -107,10 +111,18 @@ public final class SessionStore: ObservableObject {
         }
     }
 
-    /// 进入前台时调用。只在「上次没读成功」时才真的重读。
+    /// 进入前台时调用：上次没读成功就重读；已登录时按周期做一次 Cookie 续期检查。
     public func retryRestoreIfNeeded() {
-        guard phase == .unavailable || phase == .restoring else { return }
-        bootstrap()
+        if phase == .unavailable || phase == .restoring {
+            bootstrap()
+            return
+        }
+        guard phase == .authenticated else { return }
+        if let last = lastRenewalCheckAt, Date().timeIntervalSince(last) < 6 * 3600 { return }
+        lastRenewalCheckAt = Date()
+        Task { [weak self] in
+            await self?.renewIfNeeded()
+        }
     }
 
     /// 刷新用户资料（幂等，串行）。
@@ -128,19 +140,33 @@ public final class SessionStore: ObservableObject {
 
     // MARK: - 登录 / 登出
 
-    /// 扫码登录成功后写入凭证。
+    /// 扫码或网页登录成功后写入凭证。
     public func apply(cookies: BiliCookies) {
         guard !cookies.isEmpty else { return }
+        sessionGeneration += 1
+        bootstrapTask?.cancel()
+        bootstrapTask = nil
+        userTask?.cancel()
+        userTask = nil
         lastKnownSignedIn = true
         commit(cookies, persist: true)
-        Task {
-            await renewIfNeeded()
-            await refreshUser()
+        let gen = sessionGeneration
+        Task { [weak self] in
+            guard let self, self.sessionGeneration == gen else { return }
+            await self.renewIfNeeded()
+            guard self.sessionGeneration == gen else { return }
+            await self.refreshUser()
         }
     }
 
-    /// 主动登出。
+    /// 主动登出：取消在途任务并递增代次，彻底杜绝旧异步任务复活登录态。
     public func logout() {
+        sessionGeneration += 1
+        bootstrapTask?.cancel()
+        bootstrapTask = nil
+        userTask?.cancel()
+        userTask = nil
+        resetRejection()
         lastKnownSignedIn = false
         CredentialStore.delete()
         cookies = BiliCookies()
@@ -200,18 +226,18 @@ public final class SessionStore: ObservableObject {
 
     // MARK: - 自动续期
 
-    /// 凭证临期就续期。失败时**保留现有凭证继续用**（不登出）。
+    /// 凭证临期或服务端要求刷新时自动续期。失败时**保留现有凭证继续用**（不登出）。
     private func renewIfNeeded() async {
-        guard !cookies.isEmpty, cookies.needsRenewal else { return }
-        let renewed: BiliCookies?
-        if LegacyLoginEngine.isEnabled {
-            renewed = try? await LegacyLoginEngine.renew(cookies)
-        } else {
-            renewed = await AuthService.refreshCookies(cookies)
-        }
+        guard !cookies.isEmpty else { return }
+        let gen = sessionGeneration
+        let snapshot = cookies
+        let renewed = await AuthService.refreshCookies(snapshot)
+        guard sessionGeneration == gen else { return }
         guard let renewed else {
-            AppLog.app.info("凭证续期未成功，继续使用现有凭证",
-                            metadata: ["expired": "\(cookies.isExpired)"])
+            if snapshot.needsRenewal {
+                AppLog.app.info("凭证续期未成功，继续使用现有凭证",
+                                metadata: ["expired": "\(snapshot.isExpired)"])
+            }
             return
         }
         commit(renewed, persist: true)
@@ -222,22 +248,18 @@ public final class SessionStore: ObservableObject {
 
     private func fetchUserProfile() async {
         guard !cookies.isEmpty else { return }
-
-        // iOS 15 ~ 17：用独立引擎自带的有效性判定（它把「拒绝」与「不确定」分开），
-        // 避免主网络层把风控/网络错误一律当成未登录。
-        if LegacyLoginEngine.isEnabled {
-            await fetchProfileThroughLegacyEngine()
-            return
-        }
+        let gen = sessionGeneration
 
         // **先备好设备指纹再问 nav**。
         // 没有 buvid3 等指纹时，B 站对 /nav 直接回 -101，看起来和「凭证失效」一样。
         await APIClient.shared.ensureFingerprint()
+        guard sessionGeneration == gen, !Task.isCancelled else { return }
 
         let nav: NavData?
         do {
             nav = try await APIClient.shared.get("/x/web-interface/nav")
         } catch APIError.biz(let code, _) where code == -101 {
+            guard sessionGeneration == gen else { return }
             // -101 的含义只有「这次请求没被认成登录」，实测无 cookie、假 cookie、
             // 缺指纹、被风控都返回它——**不能**据此删凭证。走「延迟确认」。
             await notePossibleRejection()
@@ -247,6 +269,7 @@ public final class SessionStore: ObservableObject {
             return
         }
 
+        guard sessionGeneration == gen, !Task.isCancelled else { return }
         guard let nav, let mid = nav.mid, let name = nav.uname, !name.isEmpty else {
             // nav 返回了但内容为空：不覆盖既有资料（可能是风控降级响应）
             return
@@ -264,6 +287,7 @@ public final class SessionStore: ObservableObject {
             follower = stat.follower
         }
 
+        guard sessionGeneration == gen, !Task.isCancelled else { return }
         user = UserProfile(mid: mid,
                            name: name,
                            face: nav.face ?? "",
@@ -273,62 +297,6 @@ public final class SessionStore: ObservableObject {
                            coin: nav.money ?? 0)
         resetRejection()
         setPhase(.authenticated)
-    }
-
-    /// iOS 15 ~ 17 的资料拉取：先判定有效性，再补资料。
-    ///
-    /// 只有 `checkValidity` 明确返回 `.rejected` 才走「延迟确认」；
-    /// `.inconclusive`（网络错误、风控、5xx）直接返回，**不动凭证、不置未登录**。
-    private func fetchProfileThroughLegacyEngine() async {
-        switch await LegacyLoginEngine.checkValidity(cookies) {
-        case .valid(let uid, let name):
-            resetRejection()
-            setPhase(.authenticated)
-            // 资料本体仍由公共接口补（含关注/粉丝数），失败也不影响登录态
-            await loadProfileDetail(fallbackUID: uid, fallbackName: name)
-
-        case .rejected:
-            await notePossibleRejection()
-
-        case .inconclusive:
-            // 不确定：保持现状。若此前已是登录态，就继续当作已登录。
-            if lastKnownSignedIn { setPhase(.authenticated) }
-        }
-    }
-
-    /// 补齐资料细节（粉丝数、等级等）。失败只影响展示，不影响登录态。
-    private func loadProfileDetail(fallbackUID: Int, fallbackName: String) async {
-        let nav: NavData? = try? await APIClient.shared.get("/x/web-interface/nav")
-        struct NavStat: Decodable {
-            let following: Int
-            let follower: Int
-        }
-        var following = 0
-        var follower = 0
-        if let stat: NavStat = try? await APIClient.shared.get("/x/web-interface/nav/stat") {
-            following = stat.following
-            follower = stat.follower
-        }
-        guard let nav, let mid = nav.mid, mid > 0 else {
-            // 拿不到细节：至少保证 uid/名字可用，避免「我的」页面显示未登录
-            if user == nil {
-                user = UserProfile(mid: fallbackUID,
-                                   name: fallbackName,
-                                   face: "",
-                                   level: 0,
-                                   following: following,
-                                   follower: follower,
-                                   coin: 0)
-            }
-            return
-        }
-        user = UserProfile(mid: mid,
-                           name: nav.uname ?? fallbackName,
-                           face: nav.face ?? "",
-                           level: nav.levelInfo?.currentLevel ?? 0,
-                           following: following,
-                           follower: follower,
-                           coin: nav.money ?? 0)
     }
 
     // MARK: - 凭证有效性的延迟确认

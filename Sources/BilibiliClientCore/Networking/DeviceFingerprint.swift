@@ -19,6 +19,8 @@ enum DeviceFingerprint {
     private static let lock = NSLock()
     private static var cachedHeader: String?
     private static var cachedTicket: Ticket?
+    /// 上次组装是否拿全了 buvid3/4 与 bili_ticket（离线启动缺项时，下次联网可重拉）
+    private static var cachedIsComplete = false
 
     private enum Key {
         static let buvid3 = "device.buvid3"
@@ -35,11 +37,26 @@ enum DeviceFingerprint {
         let expiresAt: Int
     }
 
-    /// 组装好的 Cookie 片段（只在首次或需要刷新时重新计算）。
+    /// 内存缓存是否完整且 ticket 仍在有效期内。
+    static func isCurrentHeaderFresh() -> Bool {
+        lock.withLock {
+            guard cachedHeader != nil, cachedIsComplete else { return false }
+            guard let ticket = cachedTicket else { return false }
+            let now = Int(Date().timeIntervalSince1970)
+            return ticket.expiresAt - 3600 > now
+        }
+    }
+
+    /// 组装好的 Cookie 片段（只在首次、离线缺项或 ticket 临期时重新计算）。
     static func cookieHeader() async -> String {
-        if let cached = lock.withLock({ cachedHeader }) { return cached }
-        let header = await buildHeader()
-        lock.withLock { cachedHeader = header }
+        if isCurrentHeaderFresh(), let cached = lock.withLock({ cachedHeader }) {
+            return cached
+        }
+        let (header, complete) = await buildHeader()
+        lock.withLock {
+            cachedHeader = header
+            cachedIsComplete = complete
+        }
         return header
     }
 
@@ -48,12 +65,13 @@ enum DeviceFingerprint {
         lock.withLock {
             cachedHeader = nil
             cachedTicket = nil
+            cachedIsComplete = false
         }
     }
 
     // MARK: - 组装
 
-    private static func buildHeader() async -> String {
+    private static func buildHeader() async -> (header: String, complete: Bool) {
         let defaults = UserDefaults.standard
         var parts: [String] = []
 
@@ -99,12 +117,14 @@ enum DeviceFingerprint {
         parts.append("buvid_fp=\(fp)")
 
         // 6) bili_ticket：3 天有效，快到期就续
-        if let ticket = await validTicket(buvid3: b3) {
+        let ticket = await validTicket(buvid3: b3)
+        if let ticket {
             parts.append("bili_ticket=\(ticket.value)")
             parts.append("bili_ticket_expires=\(ticket.expiresAt)")
         }
 
-        return parts.joined(separator: "; ")
+        let complete = !b3.isEmpty && !b4.isEmpty && ticket != nil
+        return (parts.joined(separator: "; "), complete)
     }
 
     /// 取一张还有效的 bili_ticket（内存 → 磁盘 → 重新申请）。
@@ -219,13 +239,5 @@ enum DeviceFingerprint {
 
     private static func md5Hex(_ value: String) -> String {
         Insecure.MD5.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
-    }
-}
-
-private extension NSLock {
-    func withLock<T>(_ body: () -> T) -> T {
-        lock()
-        defer { unlock() }
-        return body()
     }
 }

@@ -66,6 +66,8 @@ final class LivePlayerModel: ObservableObject {
     // MARK: - 播放控制
 
     private func resetAndLoad() async {
+        // 进入直播间前先停掉点播播放器，避免视频与直播同时出声
+        PlayerController.shared.stop()
         state = .loading
         errorMessage = nil
         teardownPlayer()

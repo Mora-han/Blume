@@ -21,32 +21,15 @@ import UIKit
 /// macOS 走侧边栏搜索框与侧边栏底部账户卡，这里整体为空实现。
 struct RootTopBar: ViewModifier {
     @EnvironmentObject private var session: SessionStore
-    #if os(iOS)
-    /// 呈现状态是全局单例：`RootTopBar` 有 4 个实例（每个标签栈的根页各一份），
-    /// 各自持一份状态会同时争抢呈现、叠出两张卡（见 `AccountCardPresentation`）。
-    @ObservedObject private var accountCard = AccountCardPresentation.shared
-    #endif
 
     func body(content: Content) -> some View {
         #if os(iOS)
         content
             .modifier(BiliTopBarContent {
                 ToolbarItem(placement: .biliTrailing) {
-                    // 顶栏条目默认自带一层**共享玻璃**：那层玻璃按顶栏槽位（实测 71×71pt）算，
-                    // 跟内容大小无关——34pt 头像裹在 71pt 玻璃里，头像只占 48%，
-                    // 这就是「头像偏小、没占满玻璃、跟 App Store 不一样」的根因。
-                    //
-                    // 两步修掉（都用 iOS 26 原生 API）：
-                    // 1. `sharedBackgroundVisibility(.hidden)`：关掉系统那层共享玻璃。
-                    //    实测：20pt 探针关掉后，无论多松的阈值都量不到任何玻璃——
-                    //    说明这层确实被摘干净了（没关时是一颗 71pt 的圆）。
-                    // 2. 玻璃自己画：`glassEffect(.regular.interactive(), in: .circle)`。
-                    //    **必须挂在 Button 的 label 上**：挂 Button 上会按顶栏槽位定形，
-                    //    又变回 67pt 的大玻璃。`.interactive()` 给系统原生的按下弹性反馈。
-                    //
-                    // 实测（3x 像素）：40pt 头像 + 2pt 内边距 → 玻璃 44pt，
-                    // 头像占约 90%；旧版 34pt 头像裹 71pt 玻璃，只占 48%。
-                    Button { accountCard.isPresented = true } label: {
+                    Button {
+                        AccountCardPresentation.shared.isPresented = true
+                    } label: {
                         avatar(40)
                             .padding(2)
                             .biliToolbarGlass(Circle())
@@ -270,48 +253,28 @@ enum AccountCardRoute: Hashable, Identifiable {
     }
 }
 
-/// 账户卡里的一行二级入口：iOS 16+ 走值型 `NavigationLink`，iOS 15 直连目的地。
 private struct AccountCardLink<Label: View>: View {
     let route: AccountCardRoute
     @ViewBuilder var label: Label
 
     var body: some View {
-        if #available(iOS 16.0, *) {
-            NavigationLink(value: route) { label }
-        } else {
-            NavigationLink { route.destination } label: { label }
-        }
+        NavigationLink(value: route) { label }
     }
 }
 
 extension View {
-    /// 账户卡的二级页分发：iOS 16+ 用 `navigationDestination`，iOS 15 由
-    /// `AccountCardLink` 直连（这里不挂）。
-    @ViewBuilder
     func navigationDestinationCompat(path: Binding<[AccountCardRoute]>,
                                      @ViewBuilder destination: @escaping (AccountCardRoute) -> some View) -> some View {
-        if #available(iOS 16.0, *) {
-            navigationDestination(for: AccountCardRoute.self, destination: destination)
-        } else {
-            self
-        }
+        navigationDestination(for: AccountCardRoute.self, destination: destination)
     }
 }
 
-/// 账户卡与设置页共用的导航容器：新系统 `NavigationStack`，iOS 15 用 `NavigationView`。
 struct BiliSheetNavigation<Content: View>: View {
     @Binding var path: [AccountCardRoute]
     @ViewBuilder var content: Content
 
     var body: some View {
-        if #available(iOS 16.0, *) {
-            NavigationStack(path: $path) { content }
-        } else {
-            // iOS 15：`NavigationView` 没有路径绑定，二级页由 `NavigationLink` 直连，
-            // 这里只负责栈式外观。
-            NavigationView { content }
-                .navigationViewStyle(.stack)
-        }
+        NavigationStack(path: $path) { content }
     }
 }
 #endif

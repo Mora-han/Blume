@@ -8,12 +8,15 @@ struct LiveService {
     ///
     /// 每页 20：之前一次 50 间房 + 50 张封面预取，既拖慢首屏又给风控送把柄。
     func recommend(page: Int, pageSize: Int = 20) async throws -> [LiveRoomCard] {
-        try await APIClient.shared.get("/room/v1/room/get_user_recommend",
-                                       base: Self.base,
-                                       query: [
-                                           "page": "\(page)",
-                                           "page_size": "\(pageSize)",
-                                       ])
+        let raw: [Lossy<LiveRoomCard>] = try await APIClient.shared.get(
+            "/room/v1/room/get_user_recommend",
+            base: Self.base,
+            query: [
+                "page": "\(page)",
+                "page_size": "\(pageSize)",
+            ]
+        )
+        return raw.compactMap(\.value)
     }
 
     /// 直播间详情：标题 / 在线人数 / 分区 / 开播状态等

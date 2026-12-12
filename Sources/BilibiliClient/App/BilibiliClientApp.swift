@@ -20,11 +20,10 @@ struct BilibiliClientApp: App {
         // 自动更新：Sparkle 只有 macOS slice，实现挂在 macOS target 上，
         // 这里注入给共享层的 AppUpdaterStore，设置页据此显示更新区块（iOS 不注入、整块隐藏）。
         AppUpdaterStore.shared = UpdaterController.shared
-        if LaunchArgs.actionProbe {
-            Task { await UserActionProbe.run(bvid: LaunchArgs.actionProbeBvid) }
-        }
         // 同一套登录引擎：macOS 也要显式 bootstrap 才会读持久化凭证
         SessionStore.shared.bootstrap()
+        // 设备指纹 / WBI 密钥预热：首屏请求不必再等这两次往返（见 AppWarmup）
+        AppWarmup.start()
     }
 
     var body: some Scene {

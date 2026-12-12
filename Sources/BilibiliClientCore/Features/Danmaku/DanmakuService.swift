@@ -28,11 +28,14 @@ enum DanmakuService {
             throw APIError.http((response as? HTTPURLResponse)?.statusCode ?? -1)
         }
 
-        let parser = XMLParser(data: data)
-        let delegate = DanmakuXMLParserDelegate()
-        parser.delegate = delegate
-        parser.parse()
-        return delegate.items.sorted { $0.time < $1.time }
+        // 放到后台线程解析 XML，避免高密度弹幕阻塞主线程导致画面掉帧
+        return await Task.detached(priority: .userInitiated) {
+            let parser = XMLParser(data: data)
+            let delegate = DanmakuXMLParserDelegate()
+            parser.delegate = delegate
+            parser.parse()
+            return delegate.items.sorted { $0.time < $1.time }
+        }.value
     }
 }
 

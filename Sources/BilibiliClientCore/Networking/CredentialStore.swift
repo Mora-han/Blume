@@ -43,13 +43,11 @@ enum CredentialStore {
     }
 
     static func load() -> LoadResult {
-        var sawData = false
         var sawError = false
 
         // 1) 沙盒文件（主存储）
         switch readFile() {
         case .found(let cookies):
-            sawData = true
             // 文件可用时顺带修一次钥匙串副本（不阻塞、失败无所谓）
             writeKeychain(cookies)
             return .found(cookies)
@@ -71,7 +69,8 @@ enum CredentialStore {
             sawError = true
         }
 
-        if sawData { return .missing }
+        // 两个来源都明确没有 → missing；任意一边读取出错 → unavailable
+        // （「取不到」不等于「没有」，不能据此登出）。
         return sawError ? .unavailable : .missing
     }
 
@@ -138,11 +137,15 @@ enum CredentialStore {
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
-            // 原子写：避免写一半被杀进程留下坏文件，下次启动直接判成未登录
+            // 原子写 + iOS 数据保护（首次解锁后可读，锁屏/后台可用；设备未解锁前受硬件加密保护）
+            #if os(iOS)
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
             try data.write(to: url, options: [.atomic])
-            // 备份到 iCloud/iTunes 时一并带上（换机不用重新扫码）
+            #endif
+            // 凭证文件排除出 iCloud / iTunes 备份，避免明文 SESSDATA 随备份外泄
             var values = URLResourceValues()
-            values.isExcludedFromBackup = false
+            values.isExcludedFromBackup = true
             var mutable = url
             try? mutable.setResourceValues(values)
             // 仅本 App 可读
@@ -160,18 +163,21 @@ enum CredentialStore {
     private static let service = "com.codex.bilibili-client.v3"
     private static let account = "cookies"
 
-    /// `SecKeychainSetUserInteractionAllowed`：macOS 上抑制老式钥匙串条目的授权框。
-    /// iOS 没有这个概念，`dlsym` 取不到就退化为不抑制。
+    /// `SecKeychainSetUserInteractionAllowed`：仅 macOS 上抑制老式钥匙串条目的授权框。
+    private static func disableKeychainUI() {
+        #if os(macOS)
+        _ = setUIAllowed?(0)
+        #endif
+    }
+
+    #if os(macOS)
     private typealias SetUIAllowedFn = @convention(c) (UInt8) -> OSStatus
     private static let setUIAllowed: SetUIAllowedFn? = {
         guard let handle = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY),
               let symbol = dlsym(handle, "SecKeychainSetUserInteractionAllowed") else { return nil }
         return unsafeBitCast(symbol, to: SetUIAllowedFn.self)
     }()
-
-    private static func disableKeychainUI() {
-        _ = setUIAllowed?(0)
-    }
+    #endif
 
     private static func keychainQuery() -> [String: Any] {
         [
@@ -218,8 +224,13 @@ enum CredentialStore {
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
         ]
         let base = keychainQuery()
-        if SecItemUpdate(base as CFDictionary, attributes as CFDictionary) == errSecSuccess {
+        let updateStatus = SecItemUpdate(base as CFDictionary, attributes as CFDictionary)
+        if updateStatus == errSecSuccess {
             return true
+        }
+        if updateStatus != errSecItemNotFound {
+            // 存在旧签名/ACL 冲突条目时先删后加，避免落入 errSecDuplicateItem
+            SecItemDelete(base as CFDictionary)
         }
         var add = base
         add.merge(attributes) { _, new in new }

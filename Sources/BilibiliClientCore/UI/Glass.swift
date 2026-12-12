@@ -19,24 +19,22 @@ struct CardBackground: ViewModifier {
 
     @ViewBuilder
     private func glassBody(_ content: Content) -> some View {
-        // `biliGlass` 内部按系统分档：iOS 26+ 是真液态玻璃，
-        // 旧系统是 ultraThinMaterial + 细描边（观感等价、跟随深浅色）。
         content
             .biliGlass(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .cornerRadius(cornerRadius, style: .circular)
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 
     @ViewBuilder
     private func solidBody(_ content: Content) -> some View {
         content.background {
-            RoundedRectangle(cornerRadius: cornerRadius)
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .fill(Color.cardSolidBackground)
                 .overlay(
-                    RoundedRectangle(cornerRadius: cornerRadius)
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .strokeBorder(.primary.opacity(0.12), lineWidth: 1)
                 )
         }
-        .cornerRadius(cornerRadius, style: .circular)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
 

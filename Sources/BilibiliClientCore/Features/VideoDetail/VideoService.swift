@@ -49,7 +49,7 @@ struct VideoService {
                 "bvid": bvid,
                 "cid": "\(cid)",
                 "qn": "\(qn)",
-                "fnval": "16",
+                "fnval": "4048",
                 "fourk": "1",
                 "platform": "pc",
             ],

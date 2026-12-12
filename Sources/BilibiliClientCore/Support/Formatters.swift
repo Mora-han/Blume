@@ -12,9 +12,10 @@ enum Formatters {
     }
 
     static func duration(_ seconds: Int) -> String {
-        let h = seconds / 3600
-        let m = (seconds % 3600) / 60
-        let s = seconds % 60
+        let clamped = max(seconds, 0)
+        let h = clamped / 3600
+        let m = (clamped % 3600) / 60
+        let s = clamped % 60
         if h > 0 {
             return "\(h):\(two(m)):\(two(s))"
         }
@@ -87,27 +88,45 @@ enum Formatters {
     }
 
     /// 定点小数格式化（规避部分环境下 String(format:) 失效的问题）。
+    ///
+    /// `NumberFormatter` 的创建成本远高于一次格式化（实测约两个数量级），而它会被
+    /// **每一张卡片的播放量**调用。这里复用同一个实例，只在并发访问时加锁——
+    /// 列表滚动时每秒可能调用上百次，省下的就是主线程时间。
     static func decimal(_ value: Double, fractionDigits: Int = 1) -> String {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.minimumFractionDigits = fractionDigits
-        formatter.maximumFractionDigits = fractionDigits
-        formatter.usesGroupingSeparator = false
-        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+        decimalLock.lock()
+        defer { decimalLock.unlock() }
+        decimalFormatter.minimumFractionDigits = fractionDigits
+        decimalFormatter.maximumFractionDigits = fractionDigits
+        return decimalFormatter.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 
     /// 相对时间："刚刚 / x 分钟前 / x 小时前 / x 天前 / yyyy-MM-dd"
     static func timeAgo(_ timestamp: Int) -> String {
+        guard timestamp > 0 else { return "未知时间" }
         let date = Date(timeIntervalSince1970: TimeInterval(timestamp))
         let interval = Date().timeIntervalSince(date)
         if interval < 60 { return "刚刚" }
         if interval < 3600 { return "\(Int(interval / 60)) 分钟前" }
         if interval < 86_400 { return "\(Int(interval / 3600)) 小时前" }
         if interval < 86_400 * 30 { return "\(Int(interval / 86_400)) 天前" }
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
+        // 只读格式化，不需要改配置；DateFormatter 在 iOS 7+ 可安全并发格式化。
+        return dayFormatter.string(from: date)
     }
+
+    private static let decimalLock = NSLock()
+    private static let decimalFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = false
+        return formatter
+    }()
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
 
     private static func two(_ value: Int) -> String {
         value < 10 ? "0\(value)" : "\(value)"

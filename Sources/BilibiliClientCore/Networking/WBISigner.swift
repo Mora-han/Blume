@@ -2,7 +2,17 @@ import CryptoKit
 import Foundation
 
 /// WBI 签名（web 端风控鉴权），算法与 bilibili-API-collect 文档一致。
-final class WBISigner {
+///
+/// ## 为什么要落盘
+///
+/// 签名要先拿一对 `img_url` / `sub_url` 密钥，取密钥本身是一次 `/x/web-interface/nav`
+/// 网络往返。冷启动时推荐流、搜索、点赞投币都要签名，于是首屏请求被迫排在这次往返
+/// **之后**——开屏多出来的那几百毫秒基本都在这里。
+///
+/// 密钥在服务端按天轮换，短时间内重复拉取没有意义。这里把结果按 30 分钟有效期
+/// 记到 `UserDefaults`（进程内仍按 1 小时复用），重新打开 App 时直接命中磁盘，
+/// 首屏请求第一帧就能发出去。
+actor WBISigner {
     static let shared = WBISigner()
 
     private static let mixinKeyEncTab: [Int] = [
@@ -12,11 +22,32 @@ final class WBISigner {
         22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
     ]
 
+    /// 进程内复用时长。
+    private static let memoryLifetime: TimeInterval = 3600
+    /// 跨启动复用时长。比进程内短得多：万一服务端提前换钥，最坏也只错半小时。
+    private static let diskLifetime: TimeInterval = 1800
+    private static let storageKey = "wbi.keys.v2"
+
     private var cachedKeys: (img: String, sub: String)?
     private var cachedAt: Date?
+    /// 单飞拉取任务：Swift actor 在 await 处可重入，挂一份在途任务防止并发打多次 `/nav`。
+    private var inFlightKeysTask: Task<(img: String, sub: String), Error>?
+
+    init() {
+        guard let stored = Self.loadStoredKeys(),
+              Date().timeIntervalSince(stored.fetchedAt) < Self.diskLifetime else { return }
+        cachedKeys = (stored.img, stored.sub)
+        cachedAt = stored.fetchedAt
+    }
+
+    /// 启动预热：把取密钥的往返提前到首屏请求之前并行完成。
+    /// 已有缓存时是一次内存命中，直接返回。
+    func warmUp() async {
+        _ = try? await keys()
+    }
 
     func sign(_ params: [String: String]) async throws -> [String: String] {
-        let keys = try await fetchKeys()
+        let keys = try await keys()
         let mixinKey = Self.mixinKey(from: keys.img + keys.sub)
 
         // 官方 web 端实现：先把值里的 !'()* 字符去掉
@@ -40,31 +71,67 @@ final class WBISigner {
         return signed
     }
 
-    private func fetchKeys() async throws -> (img: String, sub: String) {
-        if let cachedKeys, let cachedAt, Date().timeIntervalSince(cachedAt) < 3600 {
+    // MARK: - 密钥
+
+    /// 取密钥（进程内缓存 → 磁盘缓存 → 单飞网络拉取）。
+    /// 注意：URL 路径末尾带 `.png` 扩展名，必须用 `deletingPathExtension().lastPathComponent`
+    /// 去掉扩展名（各 32 字符，拼接后 64 字符），否则 mixinKey 索引全部偏移导致签名失效。
+    private func keys() async throws -> (img: String, sub: String) {
+        if let cachedKeys, let cachedAt,
+           Date().timeIntervalSince(cachedAt) < Self.memoryLifetime {
             return cachedKeys
         }
 
-        // nav 未登录时外层 code 为 -101，但 data.wbi_img 仍然存在，所以用裸请求解析
-        let (data, _) = try await APIClient.shared.rawGet(path: "/x/web-interface/nav")
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-
-        struct Envelope: Decodable {
-            let data: NavData?
+        if let inFlight = inFlightKeysTask {
+            return try await inFlight.value
         }
 
-        let envelope = try decoder.decode(Envelope.self, from: data)
-        guard let wbi = envelope.data?.wbiImg,
-              let img = URL(string: wbi.imgUrl)?.lastPathComponent,
-              let sub = URL(string: wbi.subUrl)?.lastPathComponent,
-              !img.isEmpty, !sub.isEmpty else {
-            throw APIError.invalidResponse
-        }
+        let task = Task<(img: String, sub: String), Error> {
+            // nav 未登录时外层 code 为 -101，但 data.wbi_img 仍然存在，所以用裸请求解析
+            let (data, _) = try await APIClient.shared.rawGet(path: "/x/web-interface/nav")
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
 
-        cachedKeys = (img, sub)
-        cachedAt = Date()
-        return (img, sub)
+            struct Envelope: Decodable {
+                let data: NavData?
+            }
+
+            let envelope = try decoder.decode(Envelope.self, from: data)
+            guard let wbi = envelope.data?.wbiImg,
+                  let img = URL(string: wbi.imgUrl)?.deletingPathExtension().lastPathComponent,
+                  let sub = URL(string: wbi.subUrl)?.deletingPathExtension().lastPathComponent,
+                  !img.isEmpty, !sub.isEmpty else {
+                throw APIError.invalidResponse
+            }
+            return (img, sub)
+        }
+        inFlightKeysTask = task
+        defer { inFlightKeysTask = nil }
+
+        let result = try await task.value
+        let now = Date()
+        cachedKeys = result
+        cachedAt = now
+        Self.storeKeys(img: result.img, sub: result.sub, fetchedAt: now)
+        return result
+    }
+
+    private struct StoredKeys: Codable {
+        let img: String
+        let sub: String
+        let fetchedAt: Date
+    }
+
+    private static func loadStoredKeys() -> StoredKeys? {
+        guard let data = UserDefaults.standard.data(forKey: storageKey) else { return nil }
+        return try? JSONDecoder().decode(StoredKeys.self, from: data)
+    }
+
+    private static func storeKeys(img: String, sub: String, fetchedAt: Date) {
+        guard let data = try? JSONEncoder().encode(
+            StoredKeys(img: img, sub: sub, fetchedAt: fetchedAt)
+        ) else { return }
+        UserDefaults.standard.set(data, forKey: storageKey)
     }
 
     private static func mixinKey(from raw: String) -> String {

@@ -139,11 +139,10 @@ struct SponsorSkipEngine {
         let jump = position - lastPosition
         guard jump > maxAdvance || jump < -0.5 else { return }
 
-        // 用户回到了某个片段之前：把它重新武装，下次进入还会跳
+        // 用户回到了某个片段之前：把它重新武装，下次进入还会跳。
+        // 注意：不要在这里清空 `mutedSegmentID`，否则拖出静音片段时下一拍
+        // 无法感知“曾由空降助手置为静音”，导致播放器被永久静音。
         let rearmed = segments.filter { $0.start >= position }.map(\.id)
         handled.subtract(rearmed)
-
-        // 拖动之后静音状态归零，让下一拍重新判定
-        mutedSegmentID = nil
     }
 }

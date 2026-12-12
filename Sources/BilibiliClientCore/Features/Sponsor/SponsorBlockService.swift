@@ -37,8 +37,8 @@ actor SponsorBlockService {
     }
 
     private var cache: [String: CacheEntry] = [:]
-    /// 同一个 bvid 的并发请求合并成一次
-    private var inFlight: [String: Task<[SponsorSegment], Never>] = [:]
+    /// 同一个 bvid 的并发请求合并成一次（nil = 网络失败，不缓存；[] = 服务端明确无片段，缓存 30 分钟）
+    private var inFlight: [String: Task<[SponsorSegment]?, Never>] = [:]
 
     private let session: URLSession
 
@@ -62,10 +62,10 @@ actor SponsorBlockService {
             return entry.segments
         }
         if let running = inFlight[bvid] {
-            return await running.value
+            return await running.value ?? []
         }
 
-        let task = Task<[SponsorSegment], Never> { [servers, session] in
+        let task = Task<[SponsorSegment]?, Never> { [servers, session] in
             let prefix = Self.hashPrefix(bvid)
             for server in servers {
                 guard let url = URL(string: "\(server)/api/skipSegments/\(prefix)") else { continue }
@@ -77,14 +77,17 @@ actor SponsorBlockService {
                     AppLog.player.debug("空降助手：\(server) 失败（\(error.localizedDescription)），尝试下一个地址")
                 }
             }
-            AppLog.player.debug("空降助手：所有地址都失败，bvid=\(bvid) 本次不做处理")
-            return []
+            AppLog.player.debug("空降助手：所有地址都失败，bvid=\(bvid) 本次不做缓存与处理")
+            return nil
         }
         inFlight[bvid] = task
         let result = await task.value
         inFlight[bvid] = nil
-        cache[bvid] = CacheEntry(storedAt: Date(), segments: result)
-        return result
+        if let result {
+            cache[bvid] = CacheEntry(storedAt: Date(), segments: result)
+            return result
+        }
+        return []
     }
 
     /// 清空缓存（设置变更或用户手动刷新时用）。
@@ -113,7 +116,7 @@ actor SponsorBlockService {
         guard let http = response as? HTTPURLResponse else { return [] }
         // 404 = 这个前缀下没有任何片段，是正常情况而不是错误
         if http.statusCode == 404 { return [] }
-        guard (200..<300).contains(http.statusCode) else { return [] }
+        guard (200..<300).contains(http.statusCode) else { throw APIError.http(http.statusCode) }
 
         let entries = try JSONDecoder().decode([HashedEntry].self, from: data)
         // 同前缀下会有一批视频，只取属于这个 bvid 的

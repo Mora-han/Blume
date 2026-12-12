@@ -3,6 +3,7 @@ import CoreImage
 import AppKit
 #else
 import UIKit
+import WebKit
 #endif
 import SwiftUI
 
@@ -10,18 +11,97 @@ struct LoginView: View {
     @EnvironmentObject private var session: SessionStore
     @Environment(\.dismiss) private var dismiss
 
+    #if os(iOS)
+    private enum LoginMode: Int, CaseIterable, Identifiable {
+        case web = 0
+        case qr = 1
+        var id: Int { rawValue }
+        var title: String { self == .web ? "网页登录" : "扫码登录" }
+    }
+    @State private var mode: LoginMode = AppPlatform.isPhone ? .web : .qr
+    @State private var webReloadID = UUID()
+    #endif
+
     @State private var qrImage: PlatformImage?
     @State private var qrURL: URL?
     @State private var statusText = "正在获取二维码…"
     @State private var pollTask: Task<Void, Never>?
 
     var body: some View {
+        #if os(iOS)
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker("登录方式", selection: $mode) {
+                    ForEach(LoginMode.allCases) { item in
+                        Text(item.title).tag(item)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+
+                if mode == .web {
+                    BiliWebLoginView(reloadID: webReloadID) { cookies in
+                        completeLogin(with: cookies)
+                    }
+                    .ignoresSafeArea(edges: .bottom)
+                } else {
+                    ScrollView {
+                        qrContent
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 16)
+                    }
+                }
+            }
+            .navigationTitle("登录哔哩哔哩")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        if mode == .web {
+                            webReloadID = UUID()
+                        } else {
+                            refresh()
+                        }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .accessibilityLabel("刷新")
+                }
+            }
+        }
+        .onChange(of: mode) { _, newMode in
+            if newMode == .qr {
+                refresh()
+            } else {
+                pollTask?.cancel()
+            }
+        }
+        .onAppear {
+            if mode == .qr { refresh() }
+        }
+        .onDisappear { pollTask?.cancel() }
+        #else
+        qrContent
+            .padding(28)
+            .frame(minWidth: 300, idealWidth: 380, maxWidth: 380)
+            .onAppear { refresh() }
+            .onDisappear { pollTask?.cancel() }
+        #endif
+    }
+
+    private var qrContent: some View {
         VStack(spacing: 18) {
+            #if os(macOS)
             Text("扫码登录")
                 .font(.title2.bold())
+            #endif
 
             ZStack {
-                RoundedRectangle(cornerRadius: 16)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(.white)
                     .frame(width: 224, height: 224)
                     .shadow(color: .black.opacity(0.15), radius: 12, y: 4)
@@ -36,11 +116,10 @@ struct LoginView: View {
                 }
             }
 
-            // iPhone 自己就是扫码那台设备，扫不了屏幕上的码；iPad 可以直接用 iPhone 扫。
             if AppPlatform.isPhone {
-                Text("当前是 iPhone，无法自己扫自己：请用另一台设备（iPad / 手机）打开 B 站 App 扫这个码，或先截图再到别的设备上识别。")
+                Text("单台 iPhone 建议使用上方「网页登录」，或用另一台设备扫码。")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 20)
             }
@@ -65,15 +144,22 @@ struct LoginView: View {
                 }
                 .disabled(qrURL == nil)
 
+                #if os(macOS)
                 Button("取消") {
                     dismiss()
                 }
+                #endif
             }
         }
-        .padding(28)
-        .frame(width: 380)
-        .onAppear { refresh() }
-        .onDisappear { pollTask?.cancel() }
+    }
+
+    private func completeLogin(with cookies: BiliCookies) {
+        pollTask?.cancel()
+        #if os(iOS)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        #endif
+        session.apply(cookies: cookies)
+        dismiss()
     }
 
     private func refresh() {
@@ -110,8 +196,7 @@ struct LoginView: View {
                     statusText = "二维码已失效，点击刷新重试"
                     return
                 case .success(let cookies):
-                    session.apply(cookies: cookies)
-                    dismiss()
+                    completeLogin(with: cookies)
                     return
                 }
             } catch is CancellationError {
@@ -125,37 +210,16 @@ struct LoginView: View {
 
     // MARK: - 登录通道选择
 
-    /// 本地阶段枚举：把两套引擎的返回统一成同一组语义。
     private enum Stage {
         case waiting, scanned, expired
         case success(BiliCookies)
     }
 
-    /// 申请二维码。
-    ///
-    /// **iOS 15 ~ 17 走独立引擎**（见 `LegacyLoginEngine`）：这段系统版本上登录链
-    /// 路踩过的坑最多，独立通道自带更硬的 Set-Cookie 解析与「不确定就不登出」的判定。
-    /// iOS 18+ 与 macOS 走通用链路（`AuthService`），两者共用同一份凭证模型。
     private static func requestQRCode() async throws -> (key: String, url: URL) {
-        if LegacyLoginEngine.isEnabled {
-            return try await LegacyLoginEngine.requestQRCode()
-        }
-        return try await AuthService.generateQR()
+        try await AuthService.generateQR()
     }
 
     private static func poll(key: String) async throws -> Stage {
-        if LegacyLoginEngine.isEnabled {
-            switch try await LegacyLoginEngine.poll(key: key) {
-            case .pending(let stage):
-                switch stage {
-                case .waiting: return .waiting
-                case .scanned: return .scanned
-                case .expired: return .expired
-                }
-            case .success(let cookies):
-                return .success(cookies)
-            }
-        }
         switch try await AuthService.poll(key: key) {
         case .waiting: return .waiting
         case .scanned: return .scanned
@@ -169,6 +233,90 @@ struct LoginView: View {
         AppPlatform.openExternally(qrURL)
     }
 }
+
+#if os(iOS)
+/// iOS 端内嵌官方 H5 网页登录：登录完成后直接从 `WKHTTPCookieStore` 读取凭证并回调。
+private struct BiliWebLoginView: UIViewRepresentable {
+    let reloadID: UUID
+    let onLoginSuccess: (BiliCookies) -> Void
+
+    static let loginURL = URL(string: "https://passport.bilibili.com/h5-app/passport/login")!
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onLoginSuccess: onLoginSuccess)
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        // 使用临时隔离存储：避免残留旧账号或污染全局共享 CookieStore
+        config.websiteDataStore = .nonPersistent()
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
+        webView.allowsBackForwardNavigationGestures = true
+        context.coordinator.reloadID = reloadID
+        webView.load(URLRequest(url: Self.loginURL))
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        context.coordinator.onLoginSuccess = onLoginSuccess
+        if context.coordinator.reloadID != reloadID {
+            context.coordinator.reloadID = reloadID
+            context.coordinator.didComplete = false
+            webView.load(URLRequest(url: Self.loginURL))
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        var onLoginSuccess: (BiliCookies) -> Void
+        var reloadID = UUID()
+        var didComplete = false
+
+        init(onLoginSuccess: @escaping (BiliCookies) -> Void) {
+            self.onLoginSuccess = onLoginSuccess
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            inspectCookies(on: webView)
+        }
+
+        func webView(_ webView: WKWebView,
+                     decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+            inspectCookies(on: webView)
+            return .allow
+        }
+
+        private func inspectCookies(on webView: WKWebView) {
+            guard !didComplete else { return }
+            let store = webView.configuration.websiteDataStore.httpCookieStore
+            store.getAllCookies { [weak self, weak webView] allCookies in
+                Task { @MainActor [weak self, weak webView] in
+                    guard let self, !self.didComplete else { return }
+                    var parsed = BiliCookies()
+                    for cookie in allCookies where cookie.domain.contains("bilibili.com") {
+                        switch cookie.name {
+                        case "SESSDATA": parsed.sessdata = cookie.value
+                        case "bili_jct": parsed.biliJct = cookie.value
+                        case "DedeUserID": parsed.dedeUserID = cookie.value
+                        case "DedeUserID__ckMd5": parsed.dedeUserIDCkMd5 = cookie.value
+                        default: break
+                        }
+                    }
+                    guard !parsed.isEmpty, parsed.biliJct?.isEmpty == false else { return }
+                    self.didComplete = true
+                    if let webView,
+                       let rawToken = try? await webView.evaluateJavaScript("window.localStorage.getItem('ac_time_value')") as? String,
+                       !rawToken.isEmpty {
+                        parsed.refreshToken = rawToken
+                    }
+                    self.onLoginSuccess(parsed)
+                }
+            }
+        }
+    }
+}
+#endif
 
 enum QRGenerator {
     static func image(from string: String, size: CGFloat) -> PlatformImage? {

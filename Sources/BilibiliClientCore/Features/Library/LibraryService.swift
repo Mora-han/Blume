@@ -1,12 +1,16 @@
 import Foundation
 
 struct LibraryService {
-    /// 用户创建的收藏夹列表
-    func favoriteFolders(mid: Int) async throws -> FavFolderData {
-        try await APIClient.shared.get("/x/v3/fav/folder/created/list-all", query: [
+    /// 用户创建的收藏夹列表（传入 `rid` 时服务端会返回每个收藏夹的 `fav_state`）。
+    func favoriteFolders(mid: Int, rid: Int? = nil) async throws -> FavFolderData {
+        var query: [String: String] = [
             "up_mid": "\(mid)",
             "type": "2",
-        ])
+        ]
+        if let rid {
+            query["rid"] = "\(rid)"
+        }
+        return try await APIClient.shared.get("/x/v3/fav/folder/created/list-all", query: query)
     }
 
     /// 收藏夹内容明细
@@ -51,6 +55,26 @@ struct LibraryService {
     }
 
     func removeFavorite(aid: Int, folderId: Int) async throws {
-        try await APIClient.shared.postForm(path: "/x/v3/fav/resource/deal", form: ["rid": "\(aid)", "type": "2", "del_media_ids": "\(folderId)", "platform": "web", "csrf": APIClient.shared.cookies.biliJct ?? ""])
+        try await removeFavorite(aid: aid, folderIds: [folderId])
+    }
+
+    /// 从一批收藏夹里移除同一个视频。
+    ///
+    /// `del_media_ids` 支持逗号分隔的多个收藏夹 id，服务端会忽略其中不包含该资源的那些。
+    /// 播放页不知道用户当初收进了哪个夹子（`/fav/video/favoured` 只回布尔值），
+    /// 带上全部夹子一次删干净，比逐个夹子翻列表查找可靠得多。
+    func removeFavorite(aid: Int, folderIds: [Int]) async throws {
+        guard !folderIds.isEmpty else { return }
+        let ids = folderIds.map(String.init).joined(separator: ",")
+        try await APIClient.shared.postForm(
+            path: "/x/v3/fav/resource/deal",
+            form: [
+                "rid": "\(aid)",
+                "type": "2",
+                "del_media_ids": ids,
+                "platform": "web",
+                "csrf": APIClient.shared.cookies.biliJct ?? "",
+            ]
+        )
     }
 }

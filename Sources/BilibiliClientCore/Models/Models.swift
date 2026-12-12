@@ -47,7 +47,7 @@ struct NavData: Decodable {
 
 // MARK: - 推荐流
 
-struct RecommendItem: Decodable, Identifiable, Hashable {
+struct RecommendItem: Codable, Identifiable, Hashable {
     let id: Int
     let bvid: String
     let cid: Int
@@ -58,18 +58,18 @@ struct RecommendItem: Decodable, Identifiable, Hashable {
     let stat: Stat?
     let rcmdReason: RcmdReason?
 
-    struct RcmdReason: Decodable, Hashable {
+    struct RcmdReason: Codable, Hashable {
         let content: String?
     }
 }
 
-struct Owner: Decodable, Hashable {
+struct Owner: Codable, Hashable {
     let mid: Int
     let name: String
     let face: String?
 }
 
-struct Stat: Decodable, Hashable {
+struct Stat: Codable, Hashable {
     let view: Int
     let danmaku: Int
     let like: Int
@@ -115,6 +115,35 @@ struct VideoDetailData: Decodable {
         let owner: Owner
         let stat: Stat
         let pages: [VideoPage]?
+        let ugcSeason: UGCSeason?
+    }
+
+    struct UGCSeason: Decodable, Identifiable {
+        let id: Int
+        let title: String
+        let cover: String?
+        let epCount: Int?
+        let sections: [Section]?
+
+        struct Section: Decodable, Identifiable {
+            let id: Int
+            let title: String?
+            let episodes: [Episode]?
+        }
+
+        struct Episode: Decodable, Identifiable, Hashable {
+            let id: Int
+            let aid: Int
+            let cid: Int
+            let bvid: String?
+            let title: String
+            let arc: Arc?
+
+            struct Arc: Decodable, Hashable {
+                let pic: String?
+                let duration: Int?
+            }
+        }
     }
 
     struct RelatedVideo: Decodable, Identifiable, Hashable {
@@ -129,13 +158,13 @@ struct VideoDetailData: Decodable {
         var id: Int { aid }
     }
 
-    struct VideoPage: Decodable, Identifiable {
+    struct VideoPage: Decodable, Identifiable, Hashable {
         let cid: Int
         let page: Int
         let part: String
         let duration: Int
 
-        var id: Int { page }
+        var id: Int { cid }
     }
 }
 
@@ -458,11 +487,29 @@ struct CommentItem: Decodable, Identifiable {
 
     struct Content: Decodable {
         let message: String
+        let emote: [String: Emote]?
+        let pictures: [Picture]?
+
+        struct Emote: Decodable {
+            let text: String?
+            let url: String?
+        }
+
+        struct Picture: Decodable, Identifiable, Hashable {
+            let imgSrc: String
+            let imgWidth: Int?
+            let imgHeight: Int?
+            var id: String { imgSrc }
+        }
     }
 
     struct UpAction: Decodable {
         let like: Bool?
     }
+}
+
+struct PostCommentResponse: Decodable {
+    let reply: CommentItem?
 }
 
 // MARK: - 收藏夹
@@ -476,6 +523,8 @@ struct FavFolder: Decodable, Identifiable {
     let id: Int
     let title: String?
     let mediaCount: Int?
+    /// 传入 `rid=<aid>&type=2` 时返回：1 = 该视频已在收藏夹内，0 = 未收藏。
+    let favState: Int?
 }
 
 struct FavResourceData: Decodable {
@@ -557,11 +606,16 @@ struct HistoryItem: Decodable, Identifiable {
     let tagName: String?
     let history: Detail?
 
-    var id: Int { history?.oid ?? 0 }
+    var id: String {
+        let business = history?.business ?? "archive"
+        let oid = history?.oid ?? 0
+        return "\(business)-\(oid)-\(viewAt ?? 0)"
+    }
 
     struct Detail: Decodable {
         let oid: Int?
         let bvid: String?
+        let business: String?
         let page: Int?
         let cid: Int?
     }
@@ -615,7 +669,8 @@ struct SearchData: Decodable {
         case numResults = "numResults"
         case numPages = "numPages"
         case result
-        case voucher = "v_voucher"
+        // APIClient 启用了 convertFromSnakeCase，Foundation 会先把 JSON 键 v_voucher 转为 vVoucher
+        case voucher = "vVoucher"
     }
 
     init(numResults: Int?, numPages: Int?, result: [SearchVideo], voucher: String? = nil) {
@@ -664,7 +719,7 @@ struct SearchAllData: Decodable {
     enum CodingKeys: String, CodingKey {
         case numResults = "numResults"
         case numPages = "numPages"
-        case voucher = "v_voucher"
+        case voucher = "vVoucher"
         case result
     }
 

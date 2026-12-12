@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import VideoToolbox
 
 @MainActor
 final class PlayerController: ObservableObject {
@@ -57,7 +58,7 @@ final class PlayerController: ObservableObject {
         let name: String
     }
 
-    private let proxy = HLSProxy.shared
+    private let dashLoader = DASHResourceLoader.shared
     private let service = VideoService()
     private var aid = 0
     private var bvid = ""
@@ -227,11 +228,22 @@ final class PlayerController: ObservableObject {
 
     func selectQuality(_ quality: Quality) async {
         guard !bvid.isEmpty else { return }
+        // 切换清晰度前记录当前进度与播放状态，切完无缝恢复位置而非归零 00:00
+        let resumeSeconds: Double? = {
+            guard let seconds = player?.currentTime().seconds, seconds.isFinite, seconds > 0.5 else {
+                return nil
+            }
+            return seconds
+        }()
+        let shouldAutoPlay = (player?.timeControlStatus != .paused)
         state = .loading
         errorMessage = nil
         teardownPlayer()
         do {
-            try await loadDASH(qn: quality.id, updateQualities: false)
+            try await loadDASH(qn: quality.id,
+                               updateQualities: false,
+                               resumeAt: resumeSeconds,
+                               autoPlay: shouldAutoPlay)
         } catch {
             state = .failed
             errorMessage = error.localizedDescription
@@ -275,7 +287,10 @@ final class PlayerController: ObservableObject {
     }
 
     /// 拉取 DASH 播放地址并按指定清晰度开播；共用于初次加载与清晰度切换。
-    private func loadDASH(qn: Int, updateQualities: Bool) async throws {
+    private func loadDASH(qn: Int,
+                          updateQualities: Bool,
+                          resumeAt: Double? = nil,
+                          autoPlay: Bool = true) async throws {
         let data = try await service.playURLDASH(bvid: bvid, cid: cid, qn: qn)
         if updateQualities {
             qualities = Self.qualityOptions(from: data)
@@ -285,7 +300,12 @@ final class PlayerController: ObservableObject {
         // 升级到 4K。服务端没给 `quality` 时就按请求值走。
         let granted = data.quality ?? qn
         currentQualityId = granted
-        await play(bvid: bvid, cid: cid, qn: granted, dashFallback: data)
+        await play(bvid: bvid,
+                   cid: cid,
+                   qn: granted,
+                   dashFallback: data,
+                   resumeAt: resumeAt,
+                   autoPlay: autoPlay)
     }
 
     /// 播放：优先 MP4 直链（已验证稳定），拿不到再走 DASH 本地代理。
@@ -297,7 +317,12 @@ final class PlayerController: ObservableObject {
     /// 旧实现只要 `qn <= 80` 就无脑走 MP4 并把清晰度标签留在 1080P 上——于是
     /// 「选的是 1080P、放的却是 720P」，界面上还看不出来。480P/720P60 同理（各自被降到
     /// 360P/720P30）。现在用接口回给的实际 `quality` 做闸门：对不上就走 DASH。
-    private func play(bvid: String, cid: Int, qn: Int, dashFallback: PlayURLData) async {
+    private func play(bvid: String,
+                      cid: Int,
+                      qn: Int,
+                      dashFallback: PlayURLData,
+                      resumeAt: Double? = nil,
+                      autoPlay: Bool = true) async {
         fetchOnlineCount()
         // 1. MP4 直链：仅当平台授予的清晰度与请求的一致
         if qn <= 80,
@@ -308,10 +333,11 @@ final class PlayerController: ObservableObject {
            let url = URL(string: first.url.replacingOccurrences(of: "http://", with: "https://")) {
             let asset = AVURLAsset(url: url, options: httpAssetOptions())
             currentQualityId = grantedMP4
-            player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
-            player?.automaticallyWaitsToMinimizeStalling = true
-            player?.biliDefaultRate = speed
-            player?.play()
+            let newPlayer = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+            newPlayer.automaticallyWaitsToMinimizeStalling = true
+            newPlayer.biliDefaultRate = speed
+            player = newPlayer
+            applyInitialPlaybackState(newPlayer, resumeAt: resumeAt, autoPlay: autoPlay)
             startPlaybackMonitoring()
             state = .ready
             startReportLoop()
@@ -320,9 +346,15 @@ final class PlayerController: ObservableObject {
         }
 
         // 2. DASH（唯一能给出 1080P / 1080P60 / 4K 的源）
-        if let dashError = await startDASH(dashFallback, preferredQuality: qn) {
+        if let dashError = await startDASH(dashFallback,
+                                           preferredQuality: qn,
+                                           resumeAt: resumeAt,
+                                           autoPlay: autoPlay) {
             // 3. 在线流式兜底：本地代理直接转发 CDN 字节流（无需 sidx）
-            if await tryProgressiveStreaming(dashFallback, preferredQuality: qn) {
+            if await tryProgressiveStreaming(dashFallback,
+                                             preferredQuality: qn,
+                                             resumeAt: resumeAt,
+                                             autoPlay: autoPlay) {
                 state = .ready
             } else {
                 state = .failed
@@ -333,8 +365,23 @@ final class PlayerController: ObservableObject {
         }
     }
 
+    private func applyInitialPlaybackState(_ target: AVPlayer, resumeAt: Double?, autoPlay: Bool) {
+        if let resumeAt, resumeAt > 0 {
+            let time = CMTime(seconds: resumeAt, preferredTimescale: 600)
+            target.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak target] _ in
+                guard let target else { return }
+                if autoPlay { target.play() }
+            }
+        } else if autoPlay {
+            target.play()
+        }
+    }
+
     /// 返回 nil 表示成功；否则返回失败原因。
-    private func startDASH(_ data: PlayURLData, preferredQuality: Int?) async -> String? {
+    private func startDASH(_ data: PlayURLData,
+                           preferredQuality: Int?,
+                           resumeAt: Double? = nil,
+                           autoPlay: Bool = true) async -> String? {
         guard let dash = data.dash else { return "无 DASH 流" }
         guard let video = Self.pickVideo(dash.video ?? [], preferredQuality: preferredQuality ?? data.quality),
               let audio = dash.audio?.first else {
@@ -345,11 +392,12 @@ final class PlayerController: ObservableObject {
         do {
             let videoMedia = try await Self.makeMedia(from: video)
             let audioMedia = try await Self.makeMedia(from: audio)
-            let url = try await proxy.start(video: videoMedia, audio: audioMedia)
-            player = AVPlayer(url: url)
-            player?.automaticallyWaitsToMinimizeStalling = true
-            player?.biliDefaultRate = speed
-            player?.play()
+            let asset = dashLoader.makeAsset(video: videoMedia, audio: audioMedia)
+            let newPlayer = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+            newPlayer.automaticallyWaitsToMinimizeStalling = true
+            newPlayer.biliDefaultRate = speed
+            player = newPlayer
+            applyInitialPlaybackState(newPlayer, resumeAt: resumeAt, autoPlay: autoPlay)
             startPlaybackMonitoring()
             startReportLoop()
             AppLog.player.info("播放源：DASH qn=\(video.id) \(video.width ?? 0)x\(video.height ?? 0) codecs=\(video.codecs ?? "-") bvid=\(bvid) cid=\(cid)")
@@ -387,7 +435,7 @@ final class PlayerController: ObservableObject {
         stopPlaybackMonitoring()
         player?.pause()
         player = nil
-        proxy.stop()
+        dashLoader.stop()
     }
 
     /// 拉取当前视频在线人数（所有终端总计优先，其次 web 端实时人数）。
@@ -634,23 +682,23 @@ final class PlayerController: ObservableObject {
 
     /// 在线流式兜底：通过本地代理把 CDN 字节流持续转发给 AVPlayer，
     /// 边下边播，不需要 sidx，也不需要整文件下载。
-    private func tryProgressiveStreaming(_ data: PlayURLData, preferredQuality: Int?) async -> Bool {
+    private func tryProgressiveStreaming(_ data: PlayURLData,
+                                         preferredQuality: Int?,
+                                         resumeAt: Double? = nil,
+                                         autoPlay: Bool = true) async -> Bool {
         guard let dash = data.dash,
               let stream = Self.pickVideo(dash.video ?? [], preferredQuality: preferredQuality ?? data.quality),
               let url = URL(string: stream.baseUrl.replacingOccurrences(of: "http://", with: "https://")) else {
             return false
         }
-        do {
-            let streamURL = try await proxy.startProgressive(baseURL: url)
-            player = AVPlayer(url: streamURL)
-            player?.automaticallyWaitsToMinimizeStalling = true
-            player?.biliDefaultRate = speed
-            player?.play()
-            startPlaybackMonitoring()
-            return true
-        } catch {
-            return false
-        }
+        let asset = dashLoader.makeProgressiveAsset(baseURL: url)
+        let newPlayer = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        newPlayer.automaticallyWaitsToMinimizeStalling = true
+        newPlayer.biliDefaultRate = speed
+        player = newPlayer
+        applyInitialPlaybackState(newPlayer, resumeAt: resumeAt, autoPlay: autoPlay)
+        startPlaybackMonitoring()
+        return true
     }
 
     private static func qualityOptions(from data: PlayURLData) -> [Quality] {
@@ -665,23 +713,47 @@ final class PlayerController: ObservableObject {
             .sorted { $0.id > $1.id }
     }
 
-    /// 优先取指定清晰度；拿不到时取不高于它的最高档；再不行取 AVC 编码流。
+    /// 先匹配目标清晰度，再在同一清晰度内按本机硬件解码支持挑选最优编码（HEVC / AVC / 硬件 AV1），
+    /// 彻底避免因为先过滤 `avc1` 而把只有 HEVC/AV1 的 4K/HDR 静默降级到 1080P。
     private static func pickVideo(_ streams: [PlayURLData.DashStream],
                                   preferredQuality: Int?) -> PlayURLData.DashStream? {
         let withSegment = streams.filter { $0.segmentBase != nil }
-        let avc = withSegment.filter { $0.codecs?.hasPrefix("avc1") ?? false }
-        let candidates = avc.isEmpty ? withSegment : avc
-        if let preferred = preferredQuality {
-            if let match = candidates.first(where: { $0.id == preferred }) {
-                return match
-            }
-            // 降级：取不高于目标清晰度的最高档（避免挑到最低档）
-            let lower = candidates.filter { $0.id <= preferred }.sorted { $0.id > $1.id }
-            if let fallback = lower.first {
-                return fallback
+        guard !withSegment.isEmpty else { return nil }
+
+        let supportsAV1 = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
+        let playable = withSegment.filter { stream in
+            guard let codec = stream.codecs?.lowercased() else { return true }
+            if codec.hasPrefix("av01") { return supportsAV1 }
+            return codec.hasPrefix("hev1") || codec.hasPrefix("hvc1") || codec.hasPrefix("avc1")
+        }
+        let pool = playable.isEmpty ? withSegment : playable
+
+        func codecRank(_ stream: PlayURLData.DashStream) -> Int {
+            let codec = stream.codecs?.lowercased() ?? ""
+            if codec.hasPrefix("hvc1") || codec.hasPrefix("hev1") { return 3 }
+            if codec.hasPrefix("avc1") { return 2 }
+            if codec.hasPrefix("av01") { return supportsAV1 ? 1 : 0 }
+            return 0
+        }
+
+        func pickBestCodec(in group: [PlayURLData.DashStream]) -> PlayURLData.DashStream? {
+            group.max { lhs, rhs in
+                let lr = codecRank(lhs), rr = codecRank(rhs)
+                if lr != rr { return lr < rr }
+                return lhs.bandwidth < rhs.bandwidth
             }
         }
-        return candidates.sorted { $0.id > $1.id }.first
+
+        if let preferred = preferredQuality {
+            let exact = pool.filter { $0.id == preferred }
+            if let best = pickBestCodec(in: exact) { return best }
+            let lower = pool.filter { $0.id <= preferred }
+            if let highestLowerID = lower.map(\.id).max() {
+                return pickBestCodec(in: lower.filter { $0.id == highestLowerID })
+            }
+        }
+        guard let highestID = pool.map(\.id).max() else { return nil }
+        return pickBestCodec(in: pool.filter { $0.id == highestID })
     }
 
     private func httpAssetOptions() -> [String: Any] {
@@ -723,7 +795,7 @@ final class PlayerController: ObservableObject {
         return nil
     }
 
-    private static func makeMedia(from stream: PlayURLData.DashStream) async throws -> HLSProxy.Media {
+    private static func makeMedia(from stream: PlayURLData.DashStream) async throws -> DASHResourceLoader.Media {
         guard let segmentBase = stream.segmentBase,
               let url = URL(string: stream.baseUrl.replacingOccurrences(of: "http://", with: "https://")) else {
             throw APIError.invalidResponse
@@ -761,7 +833,7 @@ final class PlayerController: ObservableObject {
             throw APIError.biz(code: -1, message: "无法解析视频分片（DASH：sidx 与 moof 枚举均失败，index_range \(indexStart)-\(indexEnd)）")
         }
 
-        return HLSProxy.Media(
+        return DASHResourceLoader.Media(
             baseURL: url,
             initRange: "\(initStart)-\(initEnd)",
             segments: segments,

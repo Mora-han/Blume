@@ -66,9 +66,13 @@ struct FavoritesView: View {
         // 扫码登录走 sheet、不让本页 disappear，裸 `.task` 不会重跑：
         // 用登录状态作 id，登录成功后自动补一次拉取（与稍后再看/动态页一致）。
         .task(id: session.loggedIn) {
-            // 登出时清掉「已尝试过」标记：换号再登录要重新拉一次，
-            // 否则 `loadIfNeeded` 的 `!hasLoaded` 守卫会把请求挡死、列表停在上一个账号的数据上。
-            guard session.loggedIn else { hasLoaded = false; return }
+            guard session.loggedIn else {
+                hasLoaded = false
+                folders = []
+                selectedFolderId = nil
+                medias = []
+                return
+            }
             await loadIfNeeded()
         }
     }
@@ -217,24 +221,31 @@ struct FavoritesView: View {
         guard !isLoading else { return }
         isLoading = true
         errorMessage = nil
+        var targetFolderId: Int?
         do {
             let data = try await LibraryService().favoriteFolders(mid: mid)
             folders = data.list ?? []
-            // 刷新时**沿用当前选中的收藏夹**：原先无条件 `selectFolder(first)` 会清空
-            // 内容再重拉，既把用户选中的收藏夹顶回第一个，也让刷新中内容高度骤变
-            // （iOS 15 的原生刷新空隙会被顶回去，看起来就是弹一下）。
             if let current = selectedFolderId, folders.contains(where: { $0.id == current }) {
-                Task { await loadFolderResources(mediaId: current) }
+                targetFolderId = current
             } else if let first = folders.first {
-                selectFolder(first)
+                selectedFolderId = first.id
+                medias = []
+                page = 0
+                hasMore = true
+                targetFolderId = first.id
             }
         } catch {
             errorMessage = error.localizedDescription
         }
         isLoading = false
+        // 在 isLoading 复位之后串行 await 拉取内容，避免切夹/刷新竞态被 guard !isLoading 吞掉
+        if let targetFolderId {
+            await loadFolderResources(mediaId: targetFolderId)
+        }
     }
 
     private func selectFolder(_ folder: FavFolder) {
+        guard selectedFolderId != folder.id else { return }
         selectedFolderId = folder.id
         medias = []
         page = 0
@@ -243,27 +254,37 @@ struct FavoritesView: View {
     }
 
     private func loadFolderResources(mediaId: Int) async {
-        guard !isLoading else { return }
         isLoading = true
         errorMessage = nil
         do {
             let data = try await LibraryService().favoriteResources(mediaId: mediaId, page: 1)
-            medias = data.medias
+            // 防止快速连续切换收藏夹时旧请求晚到覆盖新夹子
+            guard selectedFolderId == mediaId else { return }
+            medias = []
+            medias.appendUnique(data.medias)
             BiliImages.prefetch(data.medias.map { $0.cover }, variant: .card)
             page = 1
             hasMore = data.hasMore ?? false
         } catch {
-            errorMessage = error.localizedDescription
+            if selectedFolderId == mediaId {
+                errorMessage = error.localizedDescription
+            }
         }
-        isLoading = false
+        if selectedFolderId == mediaId {
+            isLoading = false
+        }
     }
 
-    /// 从当前收藏夹移除一条：接口成功后本地同步删除。
+    /// 从当前收藏夹移除一条：仅当服务端成功后同步移除本地条目。
     private func remove(_ media: FavMedia) {
         Task {
             guard let folderID = selectedFolderId else { return }
-            try? await LibraryService().removeFavorite(aid: media.id, folderId: folderID)
-            medias.removeAll { $0.id == media.id }
+            do {
+                try await LibraryService().removeFavorite(aid: media.id, folderId: folderID)
+                medias.removeAll { $0.id == media.id }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 

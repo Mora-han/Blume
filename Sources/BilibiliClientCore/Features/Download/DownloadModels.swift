@@ -153,12 +153,17 @@ enum DownloadError: LocalizedError {
 /// 刻意不挂到全局 `Formatters` 上：体积与速度的展示只服务于下载界面，
 /// 放在区块内部能让这一块自成一体、可以整块拿走。
 enum DownloadFormat {
-    /// 字节 → 人类可读体积，如 "1.23 GB"。
-    static func size(_ bytes: Int64) -> String {
+    private static let lock = NSLock()
+    private static let byteFormatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
         formatter.allowedUnits = [.useKB, .useMB, .useGB]
-        return formatter.string(fromByteCount: bytes)
+        return formatter
+    }()
+
+    /// 字节 → 人类可读体积，如 "1.23 GB"。
+    static func size(_ bytes: Int64) -> String {
+        lock.withLock { byteFormatter.string(fromByteCount: bytes) }
     }
 
     /// 字节/秒 → 人类可读速度，如 "3.4 MB/s"。

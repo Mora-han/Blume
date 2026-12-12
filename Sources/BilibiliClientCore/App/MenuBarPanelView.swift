@@ -227,7 +227,7 @@ private struct MenuBarDynamicRow: View {
                     HStack(spacing: 10) {
                         RemoteImage(url: Formatters.https(archive.cover ?? ""), variant: .card)
                             .frame(width: 108, height: 62)
-                            .cornerRadius(8, style: .circular)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         VStack(alignment: .leading, spacing: 4) {
                             Text(archive.title ?? "")
                                 .font(.callout.weight(.medium))

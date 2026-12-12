@@ -21,8 +21,11 @@ struct DownloadActionItem: View {
                     .monospacedDigit()
             }
             .foregroundStyle(iconColor)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("下载")
         .hoverScale(scale: 1.06)
         .help("下载这个视频")
         .popover(isPresented: $controller.showPicker, arrowEdge: .bottom) {
@@ -105,7 +108,8 @@ struct DownloadActionItem: View {
             }
         }
         .padding(6)
-        .frame(width: 330)
+        // 与弹幕设置卡同一处理：有空间 330，窄屏跟着 popover 收，不越界。
+        .frame(minWidth: 260, maxWidth: 330)
     }
 
     private var title: String {

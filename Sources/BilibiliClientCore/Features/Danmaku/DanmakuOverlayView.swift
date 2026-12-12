@@ -155,10 +155,24 @@ final class DanmakuOverlayView: PlatformView {
         return (videoViewport(in: size), true)
     }
 
+    /// CADisplayLink 弱引用转发器，避免 CADisplayLink 强持有 DanmakuOverlayView 造成永久泄漏。
+    private final class WeakDisplayLinkTarget: NSObject {
+        weak var owner: DanmakuOverlayView?
+        init(owner: DanmakuOverlayView) { self.owner = owner }
+        @objc func tick(_ link: CADisplayLink) {
+            guard let owner else {
+                link.invalidate()
+                return
+            }
+            owner.followContainerAnimation()
+        }
+    }
+
     /// 容器正被系统动画改变尺寸（进出全屏）时启动逐帧跟随。
     private func startFollowingContainerAnimation() {
         guard followLink == nil else { return }
-        let link = CADisplayLink(target: self, selector: #selector(followContainerAnimation))
+        let proxy = WeakDisplayLinkTarget(owner: self)
+        let link = CADisplayLink(target: proxy, selector: #selector(WeakDisplayLinkTarget.tick(_:)))
         link.add(to: .main, forMode: .common)
         followLink = link
     }
@@ -274,6 +288,9 @@ final class DanmakuOverlayView: PlatformView {
             let work = DispatchWorkItem { [weak self] in
                 guard let self, self.window == nil else { return }
                 self.detachWork = nil
+                #if os(iOS)
+                self.stopFollowingContainerAnimation()
+                #endif
                 self.updateTimer()
             }
             detachWork = work

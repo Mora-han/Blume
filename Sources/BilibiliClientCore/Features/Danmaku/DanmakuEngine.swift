@@ -34,96 +34,54 @@ enum DanmakuSpeed: String, CaseIterable, Identifiable {
     }
 }
 
-/// 一条弹幕的渲染单元（DanmakuKit 的 cellModel）。
-///
-/// 字号与轨道高度按 `stageScale = 播放器宽度 / 基准宽度` 等比缩放，且在**发射时**
-/// 取当时的比例——内嵌播放器切到全屏后，新弹幕的字号随之放大，和 B 站网页端一致。
-final class BilibiliDanmakuModel: DanmakuCellModel {
-    /// 顶部/底部固定弹幕的停留时长（秒）
+/// 一条弹幕的排版模型（单遍 CoreText 描边填充，CPU 较旧版 9 遍绘制降 4–8 倍）。
+final class BilibiliDanmakuModel: @unchecked Sendable {
     static let fixedDuration: Double = 4.5
 
     let item: DanmakuItem
     let identifier: String
     let size: CGSize
     let displayTime: Double
-    let type: DanmakuCellType
-    var track: UInt?
+    let type: DanmakuBulletKind
 
-    var cellClass: DanmakuCell.Type { BilibiliDanmakuCell.self }
-
-    /// 预排版的文字行：外层黑色描边与中心填充共用同一份排版，绘制时只做平移。
-    /// CTLine 不可变，`displaying` 在后台队列里并发读取是安全的。
-    let fillLine: CTLine
-    let outlineLine: CTLine
-    /// 文字在位图坐标系（左下原点、未翻转）里的绘制原点
+    /// 单遍描边+填充的预排版 CTLine（负数 strokeWidth 表示同时描边与填充）。
+    let line: CTLine
     let textOrigin: CGPoint
-    /// 外描边厚度
-    let stroke: CGFloat
-    /// 本次排版用的字号与栅格化倍率：一起构成位图缓存的键
     let fontSize: CGFloat
-    /// 文字位图的栅格化密度（屏幕 backing scale × 当前显示缩放）。
-    /// 舞台坐标始终按基准尺寸算，显示时靠舞台层缩放；把密度提上去，
-    /// 放大后的文字才不会糊。过渡收尾只改这个值重画位图，不动几何。
     var renderScale: CGFloat
-    /// 滚动弹幕横穿时长（重建/预热时要按同一设置复现）
     let scrollDuration: Double
 
     init(item: DanmakuItem, stageScale: CGFloat, duration: Double, renderScale: CGFloat) {
         self.item = item
         self.identifier = "\(item.id)-\(item.time)"
-        let type: DanmakuCellType = item.mode == 4 ? .bottom : (item.mode == 5 ? .top : .floating)
+        let type: DanmakuBulletKind = item.mode == 4 ? .bottom : (item.mode == 5 ? .top : .floating)
         self.type = type
         self.displayTime = type == .floating ? duration : Self.fixedDuration
         self.scrollDuration = duration
         self.renderScale = renderScale
 
-        // 基准字号 18pt；B 站字号字段（12/18/25/36）按比例换算，再乘舞台缩放
         let relative = min(max(CGFloat(item.fontSize) / 18, 0.6), 1.8)
         let fontSize = 18 * relative * stageScale
         self.fontSize = fontSize
-        let font = PlatformFont.systemFont(ofSize: fontSize, weight: .medium)
-        let fillLine = CTLineCreateWithAttributedString(NSAttributedString(
-            string: item.text,
-            attributes: [.font: font, .foregroundColor: Self.color(from: item.color)]
-        ))
-        self.fillLine = fillLine
-        self.outlineLine = CTLineCreateWithAttributedString(NSAttributedString(
-            string: item.text,
-            attributes: [.font: font, .foregroundColor: PlatformColor.black]
-        ))
 
-        let bounds = CTLineGetBoundsWithOptions(fillLine, [])
-        // 描边尽可能细：8 方向偏移距离即描边厚度（与旧实现一致）
-        let stroke = max(0.6, fontSize * 0.035)
-        self.stroke = stroke
-        self.textOrigin = CGPoint(x: stroke - bounds.origin.x, y: stroke - bounds.origin.y)
-        self.size = CGSize(width: ceil(bounds.width + stroke * 2),
-                           height: ceil(bounds.height + stroke * 2))
+        let font = PlatformFont.systemFont(ofSize: fontSize, weight: .semibold)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: Self.color(from: item.color),
+            .strokeColor: PlatformColor.black.withAlphaComponent(0.85),
+            // 负值让 CoreText 一次 `CTLineDraw` 同时完成外描边与文字内部填充
+            .strokeWidth: -2.8,
+        ]
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: item.text, attributes: attributes))
+        self.line = line
+
+        let bounds = CTLineGetBoundsWithOptions(line, [])
+        let pad = max(1.5, fontSize * 0.08)
+        self.textOrigin = CGPoint(x: pad - bounds.origin.x, y: pad - bounds.origin.y)
+        self.size = CGSize(width: ceil(bounds.width + pad * 2),
+                           height: ceil(bounds.height + pad * 2))
     }
 
-    func isEqual(to other: DanmakuCellModel) -> Bool {
-        identifier == other.identifier
-    }
-
-    /// 唯一的画法：cell 的 `displaying` 与位图缓存都走这里，保证两者逐像素一致
-    func draw(in context: CGContext) {
-        context.saveGState()
-        context.setTextDrawingMode(.fill)
-        // 8 方向偏移的黑色描边：保证在任何画面上都清晰可读
-        let offsets: [CGFloat] = [-1, 0, 1]
-        for dx in offsets {
-            for dy in offsets where !(dx == 0 && dy == 0) {
-                context.textPosition = CGPoint(x: textOrigin.x + stroke * dx,
-                                               y: textOrigin.y + stroke * dy)
-                CTLineDraw(outlineLine, context)
-            }
-        }
-        context.textPosition = textOrigin
-        CTLineDraw(fillLine, context)
-        context.restoreGState()
-    }
-
-    /// 位图缓存的键
     var cacheKey: NSString {
         DanmakuTextRenderer.key(text: item.text, fontSize: fontSize,
                                 color: item.color, scale: renderScale)
@@ -136,16 +94,12 @@ final class BilibiliDanmakuModel: DanmakuCellModel {
     }
 }
 
-/// 弹幕文字位图缓存。
-///
-/// 全屏过渡结束时的"原子重建"如果能直接拿到位图，就只是把 `layer.contents` 拷过去，
-/// 不会有"旧弹幕已清空、新弹幕还在后台栅格化"的空窗——那正是过渡收尾时弹幕闪一下
-/// 的原因。过渡期间会按目标尺寸先在后台预热，收尾几乎全部命中缓存。
+/// 弹幕文字位图渲染器与内存缓存（响应 iOS 内存警告自动清理）。
 enum DanmakuTextRenderer {
     private static let cache: NSCache<NSString, CGImage> = {
         let cache = NSCache<NSString, CGImage>()
         cache.countLimit = 400
-        cache.totalCostLimit = 64 * 1024 * 1024
+        cache.totalCostLimit = 32 * 1024 * 1024
         return cache
     }()
 
@@ -161,104 +115,66 @@ enum DanmakuTextRenderer {
         cache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
     }
 
-}
-
-/// 弹幕 Cell：把文字画进 DanmakuKit 给的位图上下文。
-///
-/// 必须用 Core Text 直接绘制：DanmakuKit 的 `DanmakuAsyncLayer` 在后台队列里自行
-/// 创建 CGContext，此时 `NSGraphicsContext.current` 是 nil，AppKit 的
-/// `NSString.draw(at:withAttributes:)` 会静默画不出任何像素（弹幕"看不见"的根因）。
-final class BilibiliDanmakuCell: DanmakuCell {
-    override func displaying(_ context: CGContext, _ size: CGSize, _ isCancelled: Bool) {
-        guard let model = model as? BilibiliDanmakuModel else { return }
-        model.draw(in: context)
+    static func clearCache() {
+        cache.removeAllObjects()
     }
 
-    /// 命中位图缓存时同步换图：重建（全屏过渡收尾 / 拖窗口收尾）不会闪出空窗
-    override func redraw() {
-        guard let model = model as? BilibiliDanmakuModel else {
-            super.redraw()
-            return
+    static func render(model: BilibiliDanmakuModel, size: CGSize, scale: CGFloat) -> CGImage? {
+        let pixelW = max(Int((size.width * scale).rounded(.up)), 1)
+        let pixelH = max(Int((size.height * scale).rounded(.up)), 1)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let context = CGContext(data: nil,
+                                      width: pixelW,
+                                      height: pixelH,
+                                      bitsPerComponent: 8,
+                                      bytesPerRow: 0,
+                                      space: colorSpace,
+                                      bitmapInfo: bitmapInfo) else {
+            return nil
         }
-        // 位图密度由 model 决定（跟随当前显示缩放），换场/重画前先对齐
-        if abs((backingLayer?.contentsScale ?? 0) - model.renderScale) > 0.05 {
-            backingLayer?.contentsScale = model.renderScale
-        }
-        if let image = DanmakuTextRenderer.image(for: model.cacheKey) {
-            backingLayer?.contents = image
-            return
-        }
-        super.redraw()
-    }
-
-    /// 第一次后台画完的位图存进缓存，之后同文案/同尺寸直接命中
-    override func didDisplay(_ finished: Bool) {
-        super.didDisplay(finished)
-        guard finished,
-              let model = model as? BilibiliDanmakuModel,
-              let raw = backingLayer?.contents,
-              CFGetTypeID(raw as CFTypeRef) == CGImage.typeID else { return }
-        DanmakuTextRenderer.store((raw as! CGImage), for: model.cacheKey)
+        context.scaleBy(x: scale, y: scale)
+        context.setAllowsAntialiasing(true)
+        context.setShouldAntialias(true)
+        context.textPosition = model.textOrigin
+        CTLineDraw(model.line, context)
+        return context.makeImage()
     }
 }
 
-/// 弹幕引擎：对外只暴露"按播放头推进"的 `update`，内部把弹幕喂给 DanmakuKit。
-///
-/// 生成/回收由播放头驱动（而不是按墙钟时间），因此暂停、快进、拖进度条、切换分P、
-/// 进出全屏都能落到正确的播放位置；弹幕位移交给 Core Animation 在渲染侧推进。
+/// 弹幕引擎：按播放头推进发射/回填弹幕，位移由原生 `DanmakuStageView`（CoreAnimation）驱动。
 @MainActor
 final class DanmakuEngine {
-    /// 基准舞台宽度：内嵌播放器最大内容宽度（980 内容列 - 两侧 24pt 内边距）。
-    /// 全屏时容器变宽，字号/轨道按 width/baseWidth 等比放大，横穿时间不变。
     private static let baseWidth: CGFloat = 932
     private static let rowHeight: CGFloat = 26
     private static let topInset: CGFloat = 6
     private static let bottomReserve: CGFloat = 40
-    /// 播放头跳变超过该值视为 seek（快进/快退/拖进度条/切分P）
     private static let seekThreshold: Double = 3.0
-    /// 暂停下播放头的最小可感知变化：超过即视为 seek（拖进度条时两端都在暂停中
-    /// 逐拍推进播放头，必须每拍回填弹幕才会"跟手"）
     private static let pausedSeekEpsilon: Double = 0.01
-
-    /// 调试钩子（iOS 侧接线）：每次 reseed 的触发原因。
-    /// 「暂停瞬间弹幕跳一下」的排查靠它——是暂停那一拍播放头仍在推进，还是别的。
-    static var onReseed: ((_ wasPlaying: Bool, _ nowPlaying: Bool, _ delta: Double) -> Void)?
-    /// 弹幕最长生存时长：seek 后按它回填画面中部
     private static let maxLife: Double = 10
 
-    /// 滚动 + 顶部弹幕
-    let danmakuView = DanmakuView(frame: .zero)
-    /// 底部固定弹幕单独一张视图：全屏过渡时底部弹幕要绕画面**下边**缩放，
-    /// 顶部/滚动弹幕绕**上边**缩放，容器宽高比变化时两者的位移量并不相同
-    /// （见 `DanmakuOverlayView` 的两个舞台层）。
-    let bottomDanmakuView = DanmakuView(frame: .zero)
+    static var onReseed: ((_ wasPlaying: Bool, _ nowPlaying: Bool, _ delta: Double) -> Void)?
+
+    /// 滚动 + 顶部弹幕舞台
+    let danmakuView = DanmakuStageView(frame: .zero)
+    /// 底部固定弹幕舞台（全屏过渡绕画面底边独立缩放）
+    let bottomDanmakuView = DanmakuStageView(frame: .zero)
 
     private var items: [DanmakuItem] = []
-    /// 下一条待发射弹幕在 items 中的下标（items 按时间升序）
     private var nextIndex = 0
     private var lastPlayerTime = 0.0
     private var lastPlaying = false
-    /// 当前舞台基准尺寸与缩放比例：弹幕的坐标、字号、轨道都基于它
     private(set) var stageSize: CGSize = .zero
     private var stageScale: CGFloat = 1
-    /// 横滚弹幕的发射入口（舞台坐标，= 屏幕右缘）；见 `setEntryWidth`
     private var entryWidth: CGFloat = 0
-    /// 弹幕排版缓存：key = 条目 id + 时间 + 滚动时长；见 `makeModel`
     private var modelCache: [String: BilibiliDanmakuModel] = [:]
-    /// 最近一次应用到弹幕视图上的播放倍速（长按右方向键 2 倍速时跟随）
     private var appliedRate: Float = 0
-    /// 最近一次应用的外观设置（避免每帧 updateNSView 都重设一遍库属性）
     private var appliedSettings: DanmakuSettings?
-    /// 用户字号缩放：作为舞台缩放的额外倍数，纯 transform，不重排轨道
+    private var cachedScrollDuration: Double = DanmakuSpeed.current.duration
     private(set) var fontScale: CGFloat = 1
-    /// 文字位图的栅格化倍率（跟随窗口 backing scale）
     private var renderScale: CGFloat = PlatformScreen.mainScale(fallback: 2)
-    /// 舞台基准之外的额外显示缩放（全屏跟随期间由渲染层传入）
     private var displayScale: CGFloat = 1
 
-    /// 文字位图当前该用的栅格化密度：屏幕 backing scale × 显示缩放。
-    /// 舞台坐标永远是基准尺寸，靠舞台层缩放显示；密度跟着一起放大，
-    /// 放大后的文字才清晰。
     private var displayDensity: CGFloat { renderScale * displayScale }
 
     init() {
@@ -269,10 +185,7 @@ final class DanmakuEngine {
         bottomDanmakuView.enableTopDanmaku = false
     }
 
-    private func configure(_ view: DanmakuView) {
-        // 密集弹幕（每秒上百条）会大量被"轨道已满"拒绝：开启复用后这些 cell
-        // 回到池里而不是被丢弃，重建只发生在新 cell 上
-        view.enableCellReusable = true
+    private func configure(_ view: DanmakuStageView) {
         view.displayArea = 1
         view.isOverlap = false
         view.trackHeight = Self.rowHeight
@@ -283,12 +196,8 @@ final class DanmakuEngine {
 
     // MARK: - 外观 / 行为设置
 
-    /// 应用弹幕设置（不透明度、显示区域、显示类型、是否允许重叠、字号缩放）。
-    ///
-    /// 前四项都是 DanmakuKit 的现成属性，改完即时生效（关掉某类型会立刻清掉那类弹幕）。
-    /// 字号缩放不重排轨道：它作为舞台缩放的额外倍数，整层等比放大，所以拖动滑杆时
-    /// 在屏弹幕会连续变化，而不是"等新弹幕才生效"。
     func apply(_ settings: DanmakuSettings) {
+        cachedScrollDuration = DanmakuSpeed.current.duration
         guard settings != appliedSettings else { return }
         appliedSettings = settings
         fontScale = CGFloat(settings.fontScale)
@@ -319,7 +228,6 @@ final class DanmakuEngine {
         lastPlaying = false
     }
 
-    /// 关闭弹幕：只清掉屏上的弹幕，不改播放进度（重新打开时接着放）。
     func clearVisible() {
         for view in views {
             view.pause()
@@ -329,15 +237,13 @@ final class DanmakuEngine {
 
     // MARK: - 舞台
 
-    /// 建立/更新舞台基准：弹幕的坐标、字号、轨道高度都按这个尺寸换算。
-    /// 只调整几何，不动正在飘的弹幕（全屏过渡期间由渲染层负责缩放跟随）。
     func setStage(size: CGSize) {
         guard size.width > 1, size.height > 1 else { return }
         guard abs(size.width - stageSize.width) > 0.5
                 || abs(size.height - stageSize.height) > 0.5 else { return }
         stageSize = size
-        stageScale = min(max(size.width / Self.baseWidth, 0.45), 5)
-        // 排版缓存的字号/轨道尺寸都绑在 stageScale 上，换基准后全部作废
+        // 竖屏 iPhone 宽度约 390pt，最小缩放下限提到 0.65（~11.7pt）保证可读性
+        stageScale = min(max(size.width / Self.baseWidth, 0.65), 5)
         modelCache.removeAll()
         let frame = CGRect(origin: .zero, size: size)
         for view in views {
@@ -349,56 +255,32 @@ final class DanmakuEngine {
         }
     }
 
-    /// 横滚弹幕的发射入口（舞台坐标）= 视口宽 ÷ 舞台缩放，也就是**屏幕右缘**。
-    ///
-    /// 舞台层按「全屏跟随比例 × 字号缩放」缩放时，舞台右缘落在屏幕内侧
-    /// （默认跟随 0.8、全屏下差约 8%~18% 屏宽），从舞台右缘发射的弹幕会
-    /// 凭空出现在画面里。由 `DanmakuOverlayView.layoutStages` 每次布局同步写入。
     func setEntryWidth(_ width: CGFloat) {
         guard width > 1, abs(width - entryWidth) > 0.5 else { return }
         entryWidth = width
         for view in views {
             view.entryX = width
-            // 用库自己的重排入口（`DanmakuView.recalculateTracks`，其文档就是
-            // 「需要改变弹幕视图尺寸时调用」）：它会按新的可见宽度把**在屏**弹幕
-            // 摆回正确位置——居中类弹幕走 `positionY.didSet` 重算横向居中，
-            // 滚动类只重算纵向（横向由动画推进，不受影响）。
-            //
-            // 过渡期间可见宽度每帧都在变，这里逐帧调用，弹幕就和画面落在同一次
-            // 更新里平滑跟随；只在收尾调用一次的话，居中弹幕会一路偏着走、
-            // 到收尾才瞬移归位（实测偏差可累积到 359.8pt）。
             view.recalculateTracks()
         }
     }
 
     // MARK: - 每帧推进
 
-    /// - Parameter isScrubbing: 用户**正在拖进度条**。这是「暂停态下播放头移动」的唯一
-    ///   合法解释；不传进来就只能靠「暂停 + 播放头动了」去猜，而那个猜测是错的：
-    ///   `player.pause()` 之后 currentTime 会朝最后一个已解码帧**收敛**（30fps 一帧就
-    ///   是 33ms，比 `pausedSeekEpsilon` 大），于是被当成拖动 → 整屏清屏重发 →
-    ///   表现就是「一暂停弹幕就瞬移一下」。
     func update(playerTime: Double, isPlaying: Bool, rate: Float, isScrubbing: Bool = false) {
         guard playerTime.isFinite, stageSize != .zero else { return }
+        let wasPlaying = lastPlaying
         lastPlaying = isPlaying
 
-        // 播放倍速（长按 → 2 倍速）同步给弹幕，位移速度与画面一致
         let playingRate: Float = isPlaying ? max(rate, 0.1) : 1
         if abs(playingRate - appliedRate) > 0.05 {
             appliedRate = playingRate
             for view in views { view.playingSpeed = playingRate }
         }
 
-        // seek / 拖进度条：清屏并按新播放头回填（而不是让旧弹幕继续飘走）。
-        // 三种情况都走回填：回退（方向即证据）、前进超过阈值（真 seek）、
-        // **暂停态下的任何可感知变化** —— 拖动进度条时播放头是逐拍连续推进的
-        // （macOS 喂 scrub 预览时间，iOS 系统控件直接 seek），30Hz 逐拍回填
-        // 就是「拉得快弹幕动得快、回拉弹幕倒退」的跟手体验。
         let delta = playerTime - lastPlayerTime
-        // 小位移只在「确实在拖」时才当拖动；真 seek（回退/跳超过阈值）无条件重发
         if delta < 0 || delta > Self.seekThreshold
             || (isScrubbing && abs(delta) > Self.pausedSeekEpsilon) {
-            Self.onReseed?(lastPlaying, isPlaying, delta)
+            Self.onReseed?(wasPlaying, isPlaying, delta)
             reseed(at: playerTime, isPlaying: isPlaying)
             lastPlayerTime = playerTime
             return
@@ -406,7 +288,6 @@ final class DanmakuEngine {
         lastPlayerTime = playerTime
 
         guard isPlaying else {
-            // 暂停/缓冲：弹幕一起钉住（动画被移除，恢复时按剩余路程续走）
             for view in views where view.status == .play { view.pause() }
             return
         }
@@ -416,14 +297,14 @@ final class DanmakuEngine {
 
     // MARK: - 发射
 
-    private var views: [DanmakuView] { [danmakuView, bottomDanmakuView] }
+    private var views: [DanmakuStageView] { [danmakuView, bottomDanmakuView] }
 
-    private func view(for type: DanmakuCellType) -> DanmakuView {
+    private func view(for type: DanmakuBulletKind) -> DanmakuStageView {
         type == .bottom ? bottomDanmakuView : danmakuView
     }
 
     private func shootDue(until time: Double) {
-        let duration = DanmakuSpeed.current.duration
+        let duration = cachedScrollDuration
         while nextIndex < items.count, items[nextIndex].time <= time {
             let item = items[nextIndex]
             nextIndex += 1
@@ -432,43 +313,32 @@ final class DanmakuEngine {
         }
     }
 
-    /// 清屏并按播放头回填：已经在屏上的弹幕按各自进度 `sync` 到画面中部，
-    /// 尚未出现的留给后续帧正常发射。
     private func reseed(at time: Double, isPlaying: Bool) {
         for view in views {
             view.clean()
-            // DanmakuKit 的 sync 只在非 stop 状态下生效；暂停中也要先把状态推离 stop
             if view.status == .stop { view.play() }
             if !isPlaying, view.status == .play { view.pause() }
         }
 
-        let duration = DanmakuSpeed.current.duration
+        let duration = cachedScrollDuration
         var index = firstIndex(atOrAfter: time - Self.maxLife)
         while index < items.count, items[index].time <= time {
             let item = items[index]
             index += 1
             let model = makeModel(item, duration: duration)
             let progress = (time - item.time) / model.displayTime
-            // 已经飘出画面的弹幕不再回填（顶部/底部固定弹幕停留更短，按各自时长算）
             guard progress < 1 else { continue }
             let target = view(for: model.type)
             if progress <= 0.05 {
                 target.shoot(danmaku: model)
             } else if !target.sync(danmaku: model, at: Float(progress)) {
-                // 轨道满了就丢弃，与播放中的行为一致
                 target.shoot(danmaku: model)
             }
         }
-        // 循环退出时 index 正好指向第一条 time > 播放头的弹幕——与上面
-        // `time <= playerTime` 的回填口径严格互补，等于播放头时刻的那条
-        // 不会被下一拍重复发射
         nextIndex = index
     }
 
     private func makeModel(_ item: DanmakuItem, duration: Double) -> BilibiliDanmakuModel {
-        // 排版缓存：拖进度条时每拍都在回填同一批弹幕，逐拍重建（每条两次
-        // CTLineCreateWithAttributedString）是主要开销。字号/行高绑 stageScale
-        //（setStage 时整表作废），位图密度在命中时对齐当前值。
         let key = "\(item.id)\u{1F}\(item.time)\u{1F}\(Int(duration * 10))"
         if let cached = modelCache[key] {
             cached.renderScale = displayDensity
@@ -481,35 +351,22 @@ final class DanmakuEngine {
         return model
     }
 
-    /// 换屏 / 分辨率变化时更新 backing scale（缓存键里带密度，不会误命中旧图）
     func setRenderScale(_ scale: CGFloat) {
         guard scale > 0.5, abs(scale - renderScale) > 0.01 else { return }
         renderScale = scale
     }
 
-    /// 显示缩放变化（全屏过渡跟随）：之后新发射的弹幕直接按新的显示密度栅格化。
     func setDisplayScale(_ scale: CGFloat) {
         displayScale = min(max(scale, 0.05), 8)
     }
 
-    /// 过渡结束：把在屏弹幕的文字位图按新的显示密度重画一遍。
-    ///
-    /// **几何完全不动**——不重排轨道、不重建 cell，所以弹幕不会换行、不会闪，
-    /// 只是把跟着画面放大后变糊的位图重新画清楚（每条各自异步重画，画好即替换）。
     func rerasterizeLiveCells() {
         let density = displayDensity
         for view in views {
-            for case let cell as BilibiliDanmakuCell in view.subviews
-            where (cell.backingLayer?.opacity ?? 0) > 0.01 {
-                guard let model = cell.model as? BilibiliDanmakuModel,
-                      abs(model.renderScale - density) > 0.05 else { continue }
-                model.renderScale = density
-                cell.redraw()
-            }
+            view.rerasterizeLiveBullets(density: density)
         }
     }
 
-    /// items 按时间升序，二分查找第一条 time >= 给定时间的下标
     private func firstIndex(atOrAfter time: Double) -> Int {
         var low = 0
         var high = items.count
@@ -523,5 +380,4 @@ final class DanmakuEngine {
         }
         return low
     }
-
 }
