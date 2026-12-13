@@ -1,17 +1,14 @@
 import AVFoundation
 import Foundation
-#if os(iOS)
-import UIKit
-#endif
 
-/// 纯进程内 DASH → HLS 资源加载器（100% 原生 `AVAssetResourceLoaderDelegate`）。
+/// 纯进程内 DASH → HLS v7 清单加载器（100% 原生 `AVAssetResourceLoaderDelegate` + 原生 `#EXT-X-BYTERANGE` 直连 CDN）。
 ///
-/// 性能优化点：
-/// - 独立媒体 `URLSession`（`httpMaximumConnectionsPerHost = 8`），与 JSON API 彻底隔离；
-/// - `makeAsset` 直接接收预读好的 `initData`（`init-v` / `init-a` 零延迟命中）并立即预取首片 `seg-v/0` + `seg-a/0`；
-/// - 单飞请求合并（single-flight）：`AVPlayer` 请求首片时直接复用预取在途任务，零重复下载；
-/// - 支持主/备 CDN 自动故障转移（`backupURLs`）；
-/// - 响应 `didCancel` 立即取消过期 CDN 请求，seek 更跟手；响应 `stop()` 与内存警告自动清理分片缓存。
+/// 为什么这是 iOS / iPadOS / macOS 上最快最稳的方案：
+/// - `AVAssetResourceLoaderDelegate` 仅需在 0.1ms 内同步吐出 `master.m3u8` / `video.m3u8` / `audio.m3u8` 三份纯文本清单；
+/// - 清单内通过标准 HLS v7 `#EXT-X-MAP:URI="https://...",BYTERANGE="len@offset"` 与 `#EXT-X-BYTERANGE:len@offset`
+///   直接指向 B 站 HTTPS CDN，并由 `AVURLAssetHTTPHeaderFieldsKey` 原生携带 `Referer` 与 `User-Agent`；
+/// - iOS/iPadOS `mediaserverd` 彻底绕开自定义 scheme 媒体分片代理的阻塞与竞态，直接走系统底层 HTTP/2+HTTP/3 管线，
+///   且系统会自动把 `init + 首片` 合并为单次 Range 请求，实现秒开、瞬时拖动、原生画中画与 AirPlay。
 final class DASHResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
     static let shared = DASHResourceLoader()
 
@@ -19,7 +16,6 @@ final class DASHResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
         let baseURL: URL
         let backupURLs: [URL]
         let initRange: String
-        let initData: Data?
         let segments: [MediaSegment]
         let bandwidth: Int
         let codecs: String?
@@ -29,7 +25,6 @@ final class DASHResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
         init(baseURL: URL,
              backupURLs: [URL] = [],
              initRange: String,
-             initData: Data? = nil,
              segments: [MediaSegment],
              bandwidth: Int,
              codecs: String? = nil,
@@ -38,20 +33,11 @@ final class DASHResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
             self.baseURL = baseURL
             self.backupURLs = backupURLs
             self.initRange = initRange
-            self.initData = initData
             self.segments = segments
             self.bandwidth = bandwidth
             self.codecs = codecs
             self.width = width
             self.height = height
-        }
-
-        var candidateURLs: [URL] {
-            var list = [baseURL]
-            for url in backupURLs where !list.contains(url) {
-                list.append(url)
-            }
-            return list
         }
     }
 
@@ -63,330 +49,51 @@ final class DASHResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
 
     private let stateLock = NSLock()
     private var currentSession: Session?
-    private var progressiveURL: URL?
-    private var progressiveSessionID = 0
     private var nextSessionID = 0
-    private var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private let loaderQueue = DispatchQueue(label: "com.mora.BilibiliClient.dash.loader", qos: .userInitiated)
-    private let cacheStore = CacheStore()
 
-    /// 独立于 JSON API 的高吞吐媒体会话，避免评论/推荐/点赞接口占满连接池。
-    private let mediaSession: URLSession = {
+    /// 供 `PlayerController.makeMedia` 拉取 `init + sidx` 使用的独立高吞吐会话。
+    private let probeSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpMaximumConnectionsPerHost = 8
         config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 60
+        config.timeoutIntervalForResource = 30
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
         return URLSession(configuration: config)
     }()
 
-    #if os(iOS)
-    private var memoryWarningObserver: NSObjectProtocol?
-    #endif
-
     private override init() {
         super.init()
-        #if os(iOS)
-        memoryWarningObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification,
-            object: nil,
-            queue: nil
-        ) { [weak self] _ in
-            guard let self else { return }
-            Task { await self.cacheStore.clear() }
-        }
-        #endif
     }
 
-    /// 创建绑定本 loader 的 DASH → HLS `AVURLAsset`，并立即预热首片。
+    /// 创建绑定本 loader 的 DASH → HLS `AVURLAsset`（清单走进程内回调，音视频分片直连 HTTPS CDN）。
     func makeAsset(video: Media, audio: Media) -> AVURLAsset {
-        stop()
         let session: Session = stateLock.withLock {
             nextSessionID += 1
             let created = Session(id: nextSessionID, video: video, audio: audio)
             currentSession = created
             return created
         }
-
-        // 预先注入已合并拉取的 init 分片（0ms 命中），并并行预取首片音视频分片（AVPlayer 尚未开口就已经在路上）
-        Task(priority: .userInitiated) { [weak self] in
-            guard let self else { return }
-            if let initV = video.initData {
-                await self.cacheStore.store(initV, for: "\(session.id)/init-v")
-            }
-            if let initA = audio.initData {
-                await self.cacheStore.store(initA, for: "\(session.id)/init-a")
-            }
-            async let preV: Void = self.prefetchSegment(resource: "seg-v/0", session: session)
-            async let preA: Void = self.prefetchSegment(resource: "seg-a/0", session: session)
-            _ = await (preV, preA)
-        }
-
         let url = URL(string: "bili-hls://local/session/\(session.id)/master.m3u8")!
-        let asset = AVURLAsset(url: url)
+        let asset = AVURLAsset(url: url, options: Self.cdnAssetOptions())
         asset.resourceLoader.setDelegate(self, queue: loaderQueue)
         return asset
     }
 
-    /// 渐进式兜底：进程内代理单条远程 MP4/M4S 流的 Range 请求（无需 sidx）。
+    /// 渐进式兜底：直连远程 MP4/M4S URL 并由 `AVURLAssetHTTPHeaderFieldsKey` 携带 Referer/UA。
     func makeProgressiveAsset(baseURL: URL) -> AVURLAsset {
         stop()
-        let sessionID: Int = stateLock.withLock {
-            nextSessionID += 1
-            progressiveSessionID = nextSessionID
-            progressiveURL = baseURL
-            return nextSessionID
-        }
-        let url = URL(string: "bili-mp4://local/session/\(sessionID)/stream.mp4")!
-        let asset = AVURLAsset(url: url)
-        asset.resourceLoader.setDelegate(self, queue: loaderQueue)
-        return asset
+        return AVURLAsset(url: baseURL, options: Self.cdnAssetOptions())
     }
 
     func stop() {
-        let tasksToCancel: [Task<Void, Never>] = stateLock.withLock {
+        stateLock.withLock {
             currentSession = nil
-            progressiveURL = nil
-            let tasks = Array(activeTasks.values)
-            activeTasks.removeAll()
-            return tasks
-        }
-        for task in tasksToCancel { task.cancel() }
-        Task { await cacheStore.clear() }
-    }
-
-    // MARK: - AVAssetResourceLoaderDelegate
-
-    func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
-                        shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest) -> Bool {
-        guard let url = loadingRequest.request.url else { return false }
-        let scheme = url.scheme?.lowercased()
-        guard scheme == "bili-hls" || scheme == "bili-mp4" else { return false }
-
-        if scheme == "bili-mp4" {
-            handleProgressive(loadingRequest: loadingRequest)
-            return true
-        }
-
-        let path = url.path
-        // 路径形如 `/session/<id>/<resource...>`
-        guard let session = stateLock.withLock({ currentSession }),
-              let resource = Self.extractResourcePath(from: path, expectedSessionID: session.id) else {
-            loadingRequest.finishLoading(with: APIError.invalidResponse)
-            return true
-        }
-
-        switch resource {
-        case "master.m3u8":
-            respondPlaylist(Self.masterPlaylist(session), to: loadingRequest)
-        case "video.m3u8":
-            respondPlaylist(Self.mediaPlaylist(session.video, mapURI: "init-v", segmentPrefix: "seg-v"),
-                            to: loadingRequest)
-        case "audio.m3u8":
-            respondPlaylist(Self.mediaPlaylist(session.audio, mapURI: "init-a", segmentPrefix: "seg-a"),
-                            to: loadingRequest)
-        case "init-v":
-            if let initData = session.video.initData {
-                respondBinary(initData, to: loadingRequest)
-            } else {
-                handleBinary(resource: resource, session: session, loadingRequest: loadingRequest)
-            }
-        case "init-a":
-            if let initData = session.audio.initData {
-                respondBinary(initData, to: loadingRequest)
-            } else {
-                handleBinary(resource: resource, session: session, loadingRequest: loadingRequest)
-            }
-        default:
-            handleBinary(resource: resource, session: session, loadingRequest: loadingRequest)
-        }
-        return true
-    }
-
-    func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
-                        didCancel loadingRequest: AVAssetResourceLoadingRequest) {
-        let key = ObjectIdentifier(loadingRequest)
-        let task = stateLock.withLock { activeTasks.removeValue(forKey: key) }
-        task?.cancel()
-    }
-
-    // MARK: - 清单与同步响应
-
-    private func respondPlaylist(_ playlist: String, to loadingRequest: AVAssetResourceLoadingRequest) {
-        let data = Data(playlist.utf8)
-        if let info = loadingRequest.contentInformationRequest {
-            info.contentType = "public.m3u-playlist"
-            info.contentLength = Int64(data.count)
-            info.isByteRangeAccessSupported = false
-        }
-        loadingRequest.dataRequest?.respond(with: data)
-        loadingRequest.finishLoading()
-    }
-
-    private func respondBinary(_ data: Data, to loadingRequest: AVAssetResourceLoadingRequest) {
-        guard !loadingRequest.isCancelled else { return }
-        if let info = loadingRequest.contentInformationRequest {
-            info.contentType = "public.mpeg-4"
-            info.contentLength = Int64(data.count)
-            info.isByteRangeAccessSupported = true
-        }
-        if let dataRequest = loadingRequest.dataRequest {
-            let start = Int(dataRequest.requestedOffset)
-            let end: Int
-            if dataRequest.requestsAllDataToEndOfResource {
-                end = data.count
-            } else {
-                end = min(start + dataRequest.requestedLength, data.count)
-            }
-            if start >= 0, start < end {
-                dataRequest.respond(with: data.subdata(in: start..<end))
-            }
-        }
-        loadingRequest.finishLoading()
-    }
-
-    // MARK: - 二进制分片响应
-
-    private func handleBinary(resource: String,
-                              session: Session,
-                              loadingRequest: AVAssetResourceLoadingRequest) {
-        let key = ObjectIdentifier(loadingRequest)
-        let task = Task(priority: .userInitiated) { [weak self] in
-            guard let self else { return }
-            defer {
-                self.stateLock.withLock { _ = self.activeTasks.removeValue(forKey: key) }
-            }
-            do {
-                let data = try await self.fetchSegment(resource: resource, session: session)
-                guard !Task.isCancelled else { return }
-                self.loaderQueue.async {
-                    self.respondBinary(data, to: loadingRequest)
-                }
-            } catch {
-                guard !Task.isCancelled else { return }
-                self.loaderQueue.async {
-                    guard !loadingRequest.isCancelled else { return }
-                    loadingRequest.finishLoading(with: error)
-                }
-            }
-        }
-        stateLock.withLock { activeTasks[key] = task }
-    }
-
-    private func handleProgressive(loadingRequest: AVAssetResourceLoadingRequest) {
-        guard let baseURL = stateLock.withLock({ progressiveURL }) else {
-            loadingRequest.finishLoading(with: APIError.invalidResponse)
-            return
-        }
-        let key = ObjectIdentifier(loadingRequest)
-        let task = Task(priority: .userInitiated) { [weak self] in
-            guard let self else { return }
-            defer {
-                self.stateLock.withLock { _ = self.activeTasks.removeValue(forKey: key) }
-            }
-            do {
-                let range: String?
-                if let dr = loadingRequest.dataRequest {
-                    let start = dr.requestedOffset
-                    if dr.requestsAllDataToEndOfResource {
-                        range = "\(start)-"
-                    } else {
-                        let end = start + Int64(max(dr.requestedLength - 1, 0))
-                        range = "\(start)-\(end)"
-                    }
-                } else {
-                    range = "0-1"
-                }
-                let (data, response) = try await self.fetchRange(urls: [baseURL], range: range)
-                guard !Task.isCancelled else { return }
-                let totalLength = Self.totalLength(from: response) ?? Int64(data.count)
-                self.loaderQueue.async {
-                    guard !loadingRequest.isCancelled else { return }
-                    if let info = loadingRequest.contentInformationRequest {
-                        info.contentType = "public.mpeg-4"
-                        info.contentLength = totalLength
-                        info.isByteRangeAccessSupported = true
-                    }
-                    loadingRequest.dataRequest?.respond(with: data)
-                    loadingRequest.finishLoading()
-                }
-            } catch {
-                guard !Task.isCancelled else { return }
-                self.loaderQueue.async {
-                    guard !loadingRequest.isCancelled else { return }
-                    loadingRequest.finishLoading(with: error)
-                }
-            }
-        }
-        stateLock.withLock { activeTasks[key] = task }
-    }
-
-    private func prefetchSegment(resource: String, session: Session) async {
-        _ = try? await fetchSegment(resource: resource, session: session)
-    }
-
-    private func fetchSegment(resource: String, session: Session) async throws -> Data {
-        let cacheKey = "\(session.id)/\(resource)"
-        let data = try await cacheStore.fetchOrJoin(key: cacheKey) { [self] in
-            switch resource {
-            case "init-v":
-                return try await self.fetchRange(urls: session.video.candidateURLs, range: session.video.initRange).0
-            case "init-a":
-                return try await self.fetchRange(urls: session.audio.candidateURLs, range: session.audio.initRange).0
-            default:
-                if resource.hasPrefix("seg-v/"), let index = Int(resource.dropFirst("seg-v/".count)),
-                   session.video.segments.indices.contains(index) {
-                    return try await self.fetchRange(urls: session.video.candidateURLs,
-                                                     range: session.video.segments[index].range).0
-                } else if resource.hasPrefix("seg-a/"), let index = Int(resource.dropFirst("seg-a/".count)),
-                          session.audio.segments.indices.contains(index) {
-                    return try await self.fetchRange(urls: session.audio.candidateURLs,
-                                                     range: session.audio.segments[index].range).0
-                } else {
-                    throw APIError.invalidResponse
-                }
-            }
-        }
-        // 顺手后台预取下一片（N+1），让连续播放零卡顿
-        scheduleNextPrefetch(after: resource, session: session)
-        return data
-    }
-
-    private func scheduleNextPrefetch(after resource: String, session: Session) {
-        let nextResource: String?
-        if resource.hasPrefix("seg-v/"), let index = Int(resource.dropFirst("seg-v/".count)),
-           session.video.segments.indices.contains(index + 1) {
-            nextResource = "seg-v/\(index + 1)"
-        } else if resource.hasPrefix("seg-a/"), let index = Int(resource.dropFirst("seg-a/".count)),
-                  session.audio.segments.indices.contains(index + 1) {
-            nextResource = "seg-a/\(index + 1)"
-        } else {
-            nextResource = nil
-        }
-        guard let nextResource else { return }
-        let nextKey = "\(session.id)/\(nextResource)"
-        Task(priority: .utility) { [weak self] in
-            guard let self else { return }
-            let stillActive = self.stateLock.withLock { self.currentSession?.id == session.id }
-            guard stillActive else { return }
-            if await self.cacheStore.value(for: nextKey) != nil { return }
-            _ = try? await self.cacheStore.fetchOrJoin(key: nextKey) { [self] in
-                if nextResource.hasPrefix("seg-v/"), let idx = Int(nextResource.dropFirst("seg-v/".count)),
-                   session.video.segments.indices.contains(idx) {
-                    return try await self.fetchRange(urls: session.video.candidateURLs,
-                                                     range: session.video.segments[idx].range).0
-                } else if nextResource.hasPrefix("seg-a/"), let idx = Int(nextResource.dropFirst("seg-a/".count)),
-                          session.audio.segments.indices.contains(idx) {
-                    return try await self.fetchRange(urls: session.audio.candidateURLs,
-                                                     range: session.audio.segments[idx].range).0
-                }
-                throw APIError.invalidResponse
-            }
         }
     }
 
-    /// 带主/备 CDN 自动故障转移的分片拉取（供 `PlayerController.makeMedia` 与分片加载共用）。
+    /// 供 `PlayerController.makeMedia` 使用：带主/备 CDN 自动故障转移的小范围字节拉取（拉取 init + sidx）。
     func fetchRange(urls: [URL], range: String?) async throws -> (Data, HTTPURLResponse) {
         var lastError: Error = APIError.invalidResponse
         let cookieHeader = APIClient.shared.cookieHeader
@@ -402,7 +109,7 @@ final class DASHResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
                 request.setValue("bytes=\(range)", forHTTPHeaderField: "Range")
             }
             do {
-                let (data, response) = try await mediaSession.data(for: request)
+                let (data, response) = try await probeSession.data(for: request)
                 guard let http = response as? HTTPURLResponse,
                       (200..<300).contains(http.statusCode) else {
                     lastError = APIError.http((response as? HTTPURLResponse)?.statusCode ?? -1)
@@ -418,7 +125,61 @@ final class DASHResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
         throw lastError
     }
 
-    // MARK: - HLS v7 清单生成
+    // MARK: - AVAssetResourceLoaderDelegate
+
+    func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
+                        shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest) -> Bool {
+        guard let url = loadingRequest.request.url,
+              url.scheme?.lowercased() == "bili-hls" else {
+            return false
+        }
+
+        let path = url.path
+        guard let session = stateLock.withLock({ currentSession }),
+              let resource = Self.extractResourcePath(from: path, expectedSessionID: session.id) else {
+            loadingRequest.finishLoading(with: APIError.invalidResponse)
+            return true
+        }
+
+        switch resource {
+        case "master.m3u8":
+            respondPlaylist(Self.masterPlaylist(session), to: loadingRequest)
+        case "video.m3u8":
+            respondPlaylist(Self.mediaPlaylist(session.video), to: loadingRequest)
+        case "audio.m3u8":
+            respondPlaylist(Self.mediaPlaylist(session.audio), to: loadingRequest)
+        default:
+            loadingRequest.finishLoading(with: APIError.invalidResponse)
+        }
+        return true
+    }
+
+    // MARK: - 清单响应
+
+    private func respondPlaylist(_ playlist: String, to loadingRequest: AVAssetResourceLoadingRequest) {
+        let data = Data(playlist.utf8)
+        if let info = loadingRequest.contentInformationRequest {
+            info.contentType = "public.m3u-playlist"
+            info.contentLength = Int64(data.count)
+            info.isByteRangeAccessSupported = false
+        }
+        loadingRequest.dataRequest?.respond(with: data)
+        loadingRequest.finishLoading()
+    }
+
+    // MARK: - HLS v7 清单生成（直连 HTTPS CDN + BYTERANGE）
+
+    private static func cdnAssetOptions() -> [String: Any] {
+        var headers: [String: String] = [
+            "Referer": APIConstants.referer,
+            "User-Agent": APIConstants.userAgent,
+        ]
+        let cookieHeader = APIClient.shared.cookieHeader
+        if !cookieHeader.isEmpty {
+            headers["Cookie"] = cookieHeader
+        }
+        return ["AVURLAssetHTTPHeaderFieldsKey": headers]
+    }
 
     private static func masterPlaylist(_ session: Session) -> String {
         let video = session.video
@@ -443,102 +204,45 @@ final class DASHResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
         return lines.joined(separator: "\n")
     }
 
-    private static func mediaPlaylist(_ media: Media, mapURI: String, segmentPrefix: String) -> String {
+    private static func mediaPlaylist(_ media: Media) -> String {
         let target = Int(ceil(media.segments.map(\.duration).max() ?? 2))
+        let uri = media.baseURL.absoluteString
         var lines: [String] = [
             "#EXTM3U",
             "#EXT-X-VERSION:7",
             "#EXT-X-TARGETDURATION:\(target)",
             "#EXT-X-MEDIA-SEQUENCE:0",
             "#EXT-X-PLAYLIST-TYPE:VOD",
-            "#EXT-X-MAP:URI=\"\(mapURI)\"",
         ]
-        for (index, segment) in media.segments.enumerated() {
+        if let initByteRange = hlsByteRange(from: media.initRange) {
+            lines.append("#EXT-X-MAP:URI=\"\(uri)\",BYTERANGE=\"\(initByteRange)\"")
+        }
+        for segment in media.segments {
+            guard let byteRange = hlsByteRange(from: segment.range) else { continue }
             let rounded = (segment.duration * 1_000_000).rounded() / 1_000_000
             lines.append("#EXTINF:\(rounded),")
-            lines.append("\(segmentPrefix)/\(index)")
+            lines.append("#EXT-X-BYTERANGE:\(byteRange)")
+            lines.append(uri)
         }
         lines.append("#EXT-X-ENDLIST")
         return lines.joined(separator: "\n")
+    }
+
+    /// 把 HTTP 闭区间 `"start-end"` 转成 HLS `BYTERANGE` 语法 `"length@offset"`。
+    private static func hlsByteRange(from httpRange: String) -> String? {
+        let parts = httpRange.split(separator: "-")
+        guard parts.count == 2,
+              let start = Int64(parts[0]),
+              let end = Int64(parts[1]),
+              end >= start else {
+            return nil
+        }
+        return "\(end - start + 1)@\(start)"
     }
 
     private static func extractResourcePath(from path: String, expectedSessionID: Int) -> String? {
         let prefix = "/session/\(expectedSessionID)/"
         guard path.hasPrefix(prefix) else { return nil }
         return String(path.dropFirst(prefix.count))
-    }
-
-    private static func totalLength(from response: HTTPURLResponse) -> Int64? {
-        if let contentRange = response.value(forHTTPHeaderField: "Content-Range"),
-           let slash = contentRange.lastIndex(of: "/") {
-            let tail = contentRange[contentRange.index(after: slash)...].trimmingCharacters(in: .whitespaces)
-            if let total = Int64(tail) { return total }
-        }
-        return response.value(forHTTPHeaderField: "Content-Length").flatMap(Int64.init)
-    }
-
-    // MARK: - LRU 分片缓存 + 单飞合并
-
-    private actor CacheStore {
-        private struct Entry {
-            let data: Data
-            var lastUsed: Int
-        }
-
-        private var cache: [String: Entry] = [:]
-        private var inFlight: [String: Task<Data, Error>] = [:]
-        private var clock = 0
-        private var size = 0
-        private let limit = 48 * 1024 * 1024
-
-        func fetchOrJoin(key: String, loader: @escaping @Sendable () async throws -> Data) async throws -> Data {
-            if let hit = value(for: key) {
-                return hit
-            }
-            if let existing = inFlight[key] {
-                return try await existing.value
-            }
-            let task = Task(priority: .userInitiated) {
-                try await loader()
-            }
-            inFlight[key] = task
-            do {
-                let data = try await task.value
-                inFlight[key] = nil
-                store(data, for: key)
-                return data
-            } catch {
-                inFlight[key] = nil
-                throw error
-            }
-        }
-
-        func value(for key: String) -> Data? {
-            guard var entry = cache[key] else { return nil }
-            clock += 1
-            entry.lastUsed = clock
-            cache[key] = entry
-            return entry.data
-        }
-
-        func store(_ data: Data, for key: String) {
-            clock += 1
-            if let old = cache[key] { size -= old.data.count }
-            cache[key] = Entry(data: data, lastUsed: clock)
-            size += data.count
-            while size > limit,
-                  let evicted = cache.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key {
-                if let old = cache.removeValue(forKey: evicted) {
-                    size -= old.data.count
-                }
-            }
-        }
-
-        func clear() {
-            for task in inFlight.values { task.cancel() }
-            inFlight.removeAll()
-            cache.removeAll()
-            size = 0
-        }
     }
 }

@@ -66,10 +66,12 @@ final class PlayerController: ObservableObject {
     private(set) var cid = 0
     private var loadedKey: String?
     private var reportTask: Task<Void, Never>?
-    /// 播放监控：只为系统"正在播放"上报（控制中心/媒体键）服务的时间/状态观察者
+    /// 播放监控：只为系统"正在播放"上报（控制中心/媒体键）与失败自愈服务的时间/状态观察者
     private var playbackObserver: Any?
     private var statusObservation: NSKeyValueObservation?
+    private var itemStatusObservation: NSKeyValueObservation?
     private var durationObservation: NSKeyValueObservation?
+    private var hasAttemptedMP4Fallback = false
     /// F9 / 右方向键长按 2 倍速快进的状态（恢复按下前的播放状态用）
     private var holdActive = false
     private var rateBeforeHold: Float = 1
@@ -437,6 +439,7 @@ final class PlayerController: ObservableObject {
     private func teardownPlayer() {
         holdActive = false
         onlineText = nil
+        hasAttemptedMP4Fallback = false
         stopPlaybackMonitoring()
         player?.pause()
         player = nil
@@ -490,7 +493,44 @@ final class PlayerController: ObservableObject {
                 SystemMediaCenter.shared.syncNowPlaying(force: true)
             }
         }
+        itemStatusObservation = player.currentItem?.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            guard item.status == .failed else { return }
+            let errText = item.error?.localizedDescription ?? "播放器加载失败"
+            Task { @MainActor [weak self] in
+                await self?.handlePlayerItemFailed(errText)
+            }
+        }
         startSponsorMonitoring()
+    }
+
+    /// `AVPlayerItem` 异步加载失败时的兜底自愈：若尚未试过 html5 MP4 直链则自动无缝切换，
+    /// 否则如实切换到 `.failed` 展示错误与重试按钮，绝不让画面永久黑屏转圈。
+    private func handlePlayerItemFailed(_ reason: String) async {
+        AppLog.player.error("AVPlayerItem 加载失败：\(reason) bvid=\(bvid) cid=\(cid)")
+        if !hasAttemptedMP4Fallback, !bvid.isEmpty, cid > 0 {
+            hasAttemptedMP4Fallback = true
+            if let mp4 = try? await service.playURLMP4(bvid: bvid, cid: cid, qn: min(currentQualityId ?? 80, 80)),
+               let first = mp4.durl?.first,
+               let url = URL(string: first.url.replacingOccurrences(of: "http://", with: "https://")) {
+                let asset = AVURLAsset(url: url, options: httpAssetOptions())
+                if let granted = mp4.quality { currentQualityId = granted }
+                let item = AVPlayerItem(asset: asset)
+                item.preferredForwardBufferDuration = 2.0
+                let newPlayer = AVPlayer(playerItem: item)
+                newPlayer.automaticallyWaitsToMinimizeStalling = true
+                newPlayer.biliDefaultRate = speed
+                stopPlaybackMonitoring()
+                player?.pause()
+                player = newPlayer
+                newPlayer.play()
+                startPlaybackMonitoring()
+                state = .ready
+                AppLog.player.info("AVPlayerItem 失败后自动降级 MP4 直链成功 bvid=\(bvid) cid=\(cid)")
+                return
+            }
+        }
+        state = .failed
+        errorMessage = "播放失败：\(reason)"
     }
 
     private func stopPlaybackMonitoring() {
@@ -500,6 +540,8 @@ final class PlayerController: ObservableObject {
         playbackObserver = nil
         statusObservation?.invalidate()
         statusObservation = nil
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
         durationObservation?.invalidate()
         durationObservation = nil
         stopSponsorMonitoring()
@@ -874,7 +916,6 @@ final class PlayerController: ObservableObject {
             baseURL: url,
             backupURLs: backupURLs,
             initRange: "\(initStart)-\(initEnd)",
-            initData: initData,
             segments: segments,
             bandwidth: stream.bandwidth,
             codecs: stream.codecs,
