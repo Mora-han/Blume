@@ -91,7 +91,7 @@ struct WatchLaterView: View {
                     EmptyStateView(title: "稍后再看是空的", systemImage: "clock.badge.checkmark")
                         .frame(maxWidth: .infinity, minHeight: 160)
                 } else {
-                    VideoFeedLayout(mode: displayMode, forceSingleColumnCards: isEditing) {
+                    VideoFeedLayout(mode: displayMode, forceSingleColumnCards: isEditing, usesHomeCustomColumns: true) {
                         ForEach(usableItems) { item in
                             EditableFeedItem(isEditing: isEditing) {
                                 remove(item)
@@ -141,6 +141,7 @@ struct WatchLaterView: View {
             .padding(20)
         }
         .feedRefreshable { await load() }
+        .homeFeedPinchZoom(enabled: displayMode == .card && !isEditing)
     }
 
     private func row(_ item: ToViewItem) -> some View {

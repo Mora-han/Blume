@@ -7,6 +7,24 @@ struct DynamicFeedView: View {
     @EnvironmentObject private var session: SessionStore
     @AppStorage("videoDisplayMode") private var displayMode = VideoDisplayMode.card
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    private enum FeedFilter: Int, CaseIterable, Identifiable {
+        case all = 0
+        case video = 1
+        case post = 2
+
+        var id: Int { rawValue }
+        var title: String {
+            switch self {
+            case .all: return "全部"
+            case .video: return "视频"
+            case .post: return "图文"
+            }
+        }
+    }
+
+    @State private var filter: FeedFilter = .all
+    @State private var containerWidth: CGFloat = 0
     @State private var items: [DynamicItem] = []
     @State private var offset: String?
     @State private var hasMore = true
@@ -21,6 +39,25 @@ struct DynamicFeedView: View {
     /// 上一次 `prepare()` 时的登录状态：用来区分「登录态变了要重拉」和
     /// 「标签切回来 task 又跑了一遍」，后者绝不能重新请求。
     @State private var preparedLoginState: Bool?
+
+    private var filteredItems: [DynamicItem] {
+        switch filter {
+        case .all:
+            return items
+        case .video:
+            return items.filter { $0.modules.moduleDynamic?.major?.type == "MAJOR_TYPE_ARCHIVE" }
+        case .post:
+            return items.filter { $0.modules.moduleDynamic?.major?.type != "MAJOR_TYPE_ARCHIVE" }
+        }
+    }
+
+    /// 宽屏自适应瀑布流列数：充分利用 iPad / Mac 屏幕宽度，消除单列 780pt 的大片两侧留白。
+    private var columnCount: Int {
+        if horizontalSizeClass == .compact { return 1 }
+        if containerWidth >= 1180 { return 3 }
+        if containerWidth >= 740 { return 2 }
+        return 1
+    }
 
     var body: some View {
         feedContent
@@ -62,29 +99,42 @@ struct DynamicFeedView: View {
         }
     }
 
-    /// 动态内容列表（含下拉刷新与滚动自动加载）
+    /// 动态内容列表（含顶部分类筛选、自适应多列瀑布流、下拉刷新与滚动自动加载）
     private var feedContent: some View {
         ScrollView {
-            VStack(spacing: 0) {
+            VStack(spacing: 14) {
+                filterBar
+
                 if isLoading && items.isEmpty {
                     // 首屏先铺与真实卡片同构的空白占位，接口返回后原地替换
                     DynamicFeedSkeleton(mode: displayMode)
-                } else if displayMode == .list2, horizontalSizeClass != .compact {
-                    // 两列列表：动态卡片双列排布，与其他页面保持一致。
-                    // iPhone 紧凑宽度下同样降级成单列（原因见 `VideoFeedLayout`）。
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
-                                        GridItem(.flexible(), spacing: 12)],
-                              spacing: 12) {
-                        ForEach(items) { item in
-                            DynamicCardView(item: item)
+                } else if filteredItems.isEmpty && !items.isEmpty {
+                    ContentUnavailableView(
+                        filter == .video ? "当前页暂无视频动态" : "当前页暂无图文动态",
+                        systemImage: filter == .video ? "film" : "text.below.photo",
+                        description: Text("下滑加载更多或切换回「全部」查看")
+                    )
+                    .padding(.vertical, 48)
+                } else if columnCount > 1 {
+                    let columns = distributeIntoColumns(filteredItems, count: columnCount)
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(0..<columnCount, id: \.self) { colIndex in
+                            LazyVStack(spacing: 14) {
+                                ForEach(columns[colIndex]) { item in
+                                    DynamicCardView(item: item)
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
                         }
                     }
                 } else {
                     LazyVStack(spacing: 12) {
-                        ForEach(items) { item in
+                        ForEach(filteredItems) { item in
                             DynamicCardView(item: item)
                         }
                     }
+                    .frame(maxWidth: 680)
+                    .frame(maxWidth: .infinity)
                 }
 
                 if !items.isEmpty {
@@ -93,17 +143,85 @@ struct DynamicFeedView: View {
                     }
                 }
             }
-            .frame(maxWidth: 780)
+            .frame(maxWidth: 1440)
             .frame(maxWidth: .infinity)
             #if os(iOS)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, columnCount > 1 ? 20 : 16)
             .padding(.vertical, 12)
             #else
             .padding(20)
             #endif
         }
+        #if os(iOS)
+        .background(Color(uiColor: .systemGroupedBackground))
+        #endif
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+            containerWidth = newWidth
+        }
         .feedRefreshable { await load() }
         .autoLoadMore { await loadMore() }
+    }
+
+    private var filterBar: some View {
+        HStack {
+            Picker("动态筛选", selection: $filter) {
+                ForEach(FeedFilter.allCases) { tab in
+                    Text(tab.title).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: 320)
+            #if os(iOS)
+            .sensoryFeedback(.selection, trigger: filter)
+            #endif
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// 预估高度平衡分列：把每条动态放进当前最矮的那一列，既消除网格空洞又保持列底齐整。
+    private func distributeIntoColumns(_ list: [DynamicItem], count: Int) -> [[DynamicItem]] {
+        guard count > 1 else { return [list] }
+        var cols = Array(repeating: [DynamicItem](), count: count)
+        var heights = Array(repeating: 0, count: count)
+        for item in list {
+            var shortest = 0
+            for idx in 1..<count where heights[idx] < heights[shortest] {
+                shortest = idx
+            }
+            cols[shortest].append(item)
+            heights[shortest] += estimatedCardWeight(for: item)
+        }
+        return cols
+    }
+
+    private func estimatedCardWeight(for item: DynamicItem) -> Int {
+        var weight = 96
+        let descCount = item.modules.moduleDynamic?.desc?.text?.count
+            ?? item.modules.moduleDynamic?.major?.opus?.summary?.text?.count
+            ?? 0
+        weight += min(descCount / 18, 5) * 20
+
+        if let major = item.modules.moduleDynamic?.major {
+            switch major.type {
+            case "MAJOR_TYPE_ARCHIVE":
+                weight += 108
+            case "MAJOR_TYPE_DRAW":
+                let count = major.draw?.items?.count ?? 0
+                weight += count == 1 ? 190 : (count <= 3 ? 130 : 220)
+            case "MAJOR_TYPE_OPUS":
+                let count = major.opus?.pics?.count ?? 0
+                if count > 0 {
+                    weight += count == 1 ? 190 : (count <= 3 ? 130 : 220)
+                }
+            default:
+                break
+            }
+        }
+        if item.orig != nil {
+            weight += 145
+        }
+        return weight
     }
 
     private func prepare() async {
@@ -178,16 +296,39 @@ struct DynamicCardView: View {
                 .buttonStyle(.plain)
             }
 
+            Divider().opacity(0.35)
+
             footer
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .contentCard(cornerRadius: 14)
+        #if os(iOS)
+        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+                .allowsHitTesting(false)
+        }
+        .shadow(color: .black.opacity(0.04), radius: 8, y: 2)
+        #else
+        .contentCard(cornerRadius: 16)
+        #endif
     }
 
     /// 是否属于“视频投稿”动态（点击目标为播放视频）。
     private var isVideoPost: Bool {
         item.modules.moduleDynamic?.major?.type == "MAJOR_TYPE_ARCHIVE"
+    }
+
+    private var kindBadge: String? {
+        if isVideoPost { return "视频" }
+        if item.orig != nil { return "转发" }
+        if let major = item.modules.moduleDynamic?.major,
+           major.type == "MAJOR_TYPE_DRAW" || major.type == "MAJOR_TYPE_OPUS" {
+            return "图文"
+        }
+        return nil
     }
 
     // MARK: - 头部
@@ -198,26 +339,38 @@ struct DynamicCardView: View {
                 if let mid = item.modules.moduleAuthor?.mid {
                     BiliLink(value: UpRoute(mid: mid)) {
                         RemoteImage(url: Formatters.https(item.modules.moduleAuthor?.face ?? ""), variant: .avatar)
-                            .frame(width: 36, height: 36)
+                            .frame(width: 34, height: 34)
                             .clipShape(Circle())
                     }
                     .buttonStyle(.plain)
                 } else {
                     RemoteImage(url: Formatters.https(item.modules.moduleAuthor?.face ?? ""), variant: .avatar)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 34, height: 34)
                         .clipShape(Circle())
                 }
             }
+
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.modules.moduleAuthor?.name ?? "未知用户")
-                    .font(.callout.weight(.semibold))
-                if let time = item.modules.moduleAuthor?.pubTime {
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                if let time = item.modules.moduleAuthor?.pubTime, !time.isEmpty {
                     Text(time)
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
             }
-            Spacer()
+
+            Spacer(minLength: 4)
+
+            if let kindBadge {
+                Text(kindBadge)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.primary.opacity(0.06), in: Capsule(style: .continuous))
+            }
         }
     }
 
@@ -226,7 +379,8 @@ struct DynamicCardView: View {
     private var cardBody: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let text = dynamicText, !text.isEmpty {
-                RichText(text: text, font: .callout, lineSpacing: 2)
+                RichText(text: text, font: .callout, lineSpacing: 3, selectable: false)
+                    .lineLimit(5)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -281,8 +435,18 @@ struct DynamicCardView: View {
             Label(Formatters.count(stat?.comment?.count ?? 0), systemImage: "bubble.right")
             Label(Formatters.count(stat?.forward?.count ?? 0), systemImage: "arrowshape.turn.up.right")
             Spacer()
+            if !isVideoPost {
+                BiliLink(value: DynamicRoute(id: item.idStr)) {
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("查看动态详情")
+            }
         }
         .font(.caption)
+        .monospacedDigit()
         .foregroundStyle(.secondary)
     }
 
@@ -291,8 +455,7 @@ struct DynamicCardView: View {
     }
 }
 
-/// 转发动态中的引用内容块：动态流内仅展示（外层已是转发详情链接）；
-/// 详情页中开启 opensOrigin 后，整块可点跳转到原动态自己的详情页。
+/// 转发动态中的引用内容块：采用苹果原生 Mail/Notes 风格的左侧竖条引用容器。
 struct DynamicQuoteView: View {
     let origin: DynamicOrigin
     var opensOrigin = false
@@ -311,35 +474,35 @@ struct DynamicQuoteView: View {
     }
 
     private var quoteBox: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                RemoteImage(url: Formatters.https(origin.modules?.moduleAuthor?.face ?? ""), variant: .avatar)
-                    .frame(width: 22, height: 22)
-                    .clipShape(Circle())
-                Text(origin.modules?.moduleAuthor?.name ?? "未知用户")
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-            }
+        HStack(alignment: .top, spacing: 10) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(Color.accentColor.opacity(0.45))
+                .frame(width: 3)
 
-            if let text = quotedText, !text.isEmpty {
-                RichText(text: text, font: .callout, selectable: false)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(6)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    RemoteImage(url: Formatters.https(origin.modules?.moduleAuthor?.face ?? ""), variant: .avatar)
+                        .frame(width: 20, height: 20)
+                        .clipShape(Circle())
+                    Text(origin.modules?.moduleAuthor?.name ?? "未知用户")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                }
 
-            quotedContent
+                if let text = quotedText, !text.isEmpty {
+                    RichText(text: text, font: .subheadline, lineSpacing: 2, selectable: false)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                quotedContent
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            RoundedRectangle(cornerRadius: 10)
-                .fill(.white.opacity(0.04))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(.primary.opacity(0.08), lineWidth: 1)
-                )
-        }
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var quotedText: String? {
@@ -358,14 +521,14 @@ struct DynamicQuoteView: View {
         if let archive = major?.archive {
             DynamicArchiveRow(archive: archive, linked: false)
         } else if let draw = major?.draw {
-            DynamicImageGridView(urls: draw.imageURLs, maxWidth: 220)
+            DynamicImageGridView(urls: draw.imageURLs, maxWidth: 240, maxPreviewCount: 3)
         } else if let opus = major?.opus {
-            DynamicImageGridView(urls: opus.picsURLs, maxWidth: 220)
+            DynamicImageGridView(urls: opus.picsURLs, maxWidth: 240, maxPreviewCount: 3)
         }
     }
 }
 
-/// 视频动态的封面信息行：点击进入播放。
+/// 视频动态的封面信息行：16:9 封面带右下角半透明时长胶囊，点击直接播放。
 struct DynamicArchiveRow: View {
     let archive: DynamicItem.ModuleDynamic.Major.Archive
     var linked = true
@@ -384,53 +547,86 @@ struct DynamicArchiveRow: View {
 
     private var rowContent: some View {
         HStack(spacing: 10) {
-            // 封面放大突出内容（产品要求）：160×90 仍是 16:9，iPhone 上卡片内容区
-            // 334pt，封面 + 10 间距后文字列还剩 164pt，两行标题不拥挤。
-            RemoteImage(url: Formatters.https(archive.cover ?? ""), variant: .card)
-                .frame(width: 160, height: 90)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            ZStack(alignment: .bottomTrailing) {
+                RemoteImage(url: Formatters.https(archive.cover ?? ""), variant: .card)
+                    .frame(width: 148, height: 83)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-            VStack(alignment: .leading, spacing: 4) {
+                if let duration = archive.durationText, !duration.isEmpty {
+                    Text(duration)
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .foregroundStyle(.white)
+                        .padding(5)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
                 Text(archive.title ?? "")
-                    .font(.callout.weight(.medium))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
                     .lineLimit(2)
+                    .multilineTextAlignment(.leading)
                 if let desc = archive.desc, !desc.isEmpty {
                     Text(desc)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                if let duration = archive.durationText {
-                    Text(duration)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .lineLimit(2)
                 }
             }
-            Spacer()
+            Spacer(minLength: 0)
         }
         .padding(8)
-        .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
-/// 统一的动态图片网格（兼容带图 draw 与图文 opus.pics）。
+/// 统一的动态图片网格（兼容带图 draw 与图文 opus.pics）：
+/// 单图限高 16:10 横幅防霸屏，双图 4:3 并排，三图及以上 3 列网格且超 6 张显示 `+N` 角标。
 struct DynamicImageGridView: View {
     let urls: [URL?]
     var maxWidth: CGFloat = .infinity
     var spacing: CGFloat = 6
-    var cornerRadius: CGFloat = 8
+    var cornerRadius: CGFloat = 10
+    var maxPreviewCount: Int = 6
 
     private var validURLs: [URL] {
         urls.compactMap { $0 }
     }
 
     var body: some View {
-        if !validURLs.isEmpty {
-            let columns = Array(repeating: GridItem(.flexible(), spacing: 6),
-                                count: min(max(validURLs.count, 1), 3))
-            LazyVGrid(columns: columns, spacing: 6) {
+        if validURLs.count == 1, let single = validURLs.first {
+            DynamicImageTile(url: single, cornerRadius: cornerRadius, aspectRatio: 16 / 10)
+                .frame(maxWidth: maxWidth, maxHeight: 240, alignment: .leading)
+        } else if validURLs.count == 2 {
+            HStack(spacing: spacing) {
                 ForEach(Array(validURLs.enumerated()), id: \.offset) { _, url in
-                    DynamicImageTile(url: url, cornerRadius: cornerRadius)
+                    DynamicImageTile(url: url, cornerRadius: cornerRadius, aspectRatio: 4 / 3)
+                }
+            }
+            .frame(maxWidth: maxWidth, alignment: .leading)
+        } else if !validURLs.isEmpty {
+            let visible = Array(validURLs.prefix(maxPreviewCount))
+            let overflow = validURLs.count - visible.count
+            let columns = Array(repeating: GridItem(.flexible(), spacing: spacing), count: 3)
+            LazyVGrid(columns: columns, spacing: spacing) {
+                ForEach(Array(visible.enumerated()), id: \.offset) { index, url in
+                    ZStack {
+                        DynamicImageTile(url: url, cornerRadius: cornerRadius, aspectRatio: 1)
+                        if overflow > 0 && index == visible.count - 1 {
+                            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                                .fill(.black.opacity(0.48))
+                                .overlay {
+                                    Text("+\(overflow)")
+                                        .font(.title3.weight(.bold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.white)
+                                }
+                        }
+                    }
                 }
             }
             .frame(maxWidth: maxWidth, alignment: .leading)
@@ -438,15 +634,15 @@ struct DynamicImageGridView: View {
     }
 }
 
-/// 动态图片块：以所在宽度为基准强制 1:1 正方形并裁剪铺满。
-/// 不给原图尺寸参与布局的机会，避免图片把卡片/容器撑宽造成错位。
+/// 动态图片块：按指定比例裁剪铺满，不给原图尺寸参与布局的机会，避免错位。
 struct DynamicImageTile: View {
     let url: URL
-    var cornerRadius: CGFloat = 8
+    var cornerRadius: CGFloat = 10
+    var aspectRatio: CGFloat = 1
 
     var body: some View {
         Color.clear
-            .aspectRatio(1, contentMode: .fit)
+            .aspectRatio(aspectRatio, contentMode: .fit)
             .overlay {
                 RemoteImage(url: url, variant: .keepAspect)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

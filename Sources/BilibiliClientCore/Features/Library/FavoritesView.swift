@@ -102,7 +102,7 @@ struct FavoritesView: View {
                     EmptyStateView(title: "这个收藏夹里还没有视频", systemImage: "bookmark")
                         .frame(maxWidth: .infinity, minHeight: 160)
                 } else {
-                    VideoFeedLayout(mode: displayMode, forceSingleColumnCards: isEditing) {
+                    VideoFeedLayout(mode: displayMode, forceSingleColumnCards: isEditing, usesHomeCustomColumns: true) {
                         ForEach(usableMedias) { media in
                             EditableFeedItem(isEditing: isEditing) {
                                 remove(media)
@@ -163,6 +163,7 @@ struct FavoritesView: View {
         }
         .feedRefreshable { await load() }
         .autoLoadMore { await loadMore() }
+        .homeFeedPinchZoom(enabled: displayMode == .card && !isEditing)
     }
 
     private var folderChips: some View {

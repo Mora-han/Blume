@@ -11,7 +11,7 @@ struct VideoFeedSkeleton: View {
     var count: Int = 12
 
     var body: some View {
-        VideoFeedLayout(mode: mode) {
+        VideoFeedLayout(mode: mode, usesHomeCustomColumns: true) {
             ForEach(0..<count, id: \.self) { _ in
                 VideoCardSkeleton()
             }

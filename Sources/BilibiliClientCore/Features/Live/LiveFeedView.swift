@@ -30,7 +30,7 @@ struct LiveFeedView: View {
                 if isLoading && rooms.isEmpty {
                     VideoFeedSkeleton(mode: displayMode)
                 } else {
-                    VideoFeedLayout(mode: displayMode) {
+                    VideoFeedLayout(mode: displayMode, usesHomeCustomColumns: true) {
                         ForEach(usableRooms) { room in
                             BiliLink(value: LiveRoute(room: room)) {
                                 LiveCardView(room: room)
@@ -67,6 +67,7 @@ struct LiveFeedView: View {
         #endif
         .autoLoadMore { await loadMore() }
         .feedRefreshable { await load() }
+        .homeFeedPinchZoom(enabled: displayMode == .card)
         #if os(macOS)
         // 独立刷新按钮只留 macOS；iOS 用下拉刷新（见 RecommendView 同处说明）
         .toolbar {

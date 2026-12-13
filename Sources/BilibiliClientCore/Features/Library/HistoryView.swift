@@ -97,7 +97,7 @@ struct HistoryView: View {
                     EmptyStateView(title: "暂无观看历史", systemImage: "clock.arrow.circlepath")
                         .frame(maxWidth: .infinity, minHeight: 160)
                 } else {
-                    VideoFeedLayout(mode: displayMode, forceSingleColumnCards: isEditing) {
+                    VideoFeedLayout(mode: displayMode, forceSingleColumnCards: isEditing, usesHomeCustomColumns: true) {
                         ForEach(usableItems) { item in
                             EditableFeedItem(isEditing: isEditing) {
                                 remove(item)
@@ -152,6 +152,7 @@ struct HistoryView: View {
         }
         .feedRefreshable { await load() }
         .autoLoadMore { await loadMore() }
+        .homeFeedPinchZoom(enabled: displayMode == .card && !isEditing)
     }
 
     private func row(_ item: HistoryItem) -> some View {
