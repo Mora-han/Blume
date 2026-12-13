@@ -69,6 +69,8 @@ final class IOSPlayerBarModel: ObservableObject {
     @Published private(set) var scrubPreview: Double?
     @Published private(set) var isBarVisible = true
     @Published private(set) var isFullscreen = false
+    /// 全屏进出缩放动画进行中：隐藏控制栏，等画面落定后再柔和淡入（与 Safari / AVKit 原生全屏一致）。
+    @Published private(set) var isTransitioning = false
     /// 系统当前「可以」起画中画（KVO 自 `isPictureInPicturePossible`）
     @Published var isPictureInPicturePossible = false
     /// 当前这一条流有视频轨（refresh 节拍里从 `presentationSize` 得出）
@@ -229,6 +231,7 @@ final class IOSPlayerBarModel: ObservableObject {
     /// 全屏缩放动画期间也不画——栏是播放视图的子层，会被一起缩放成一小坨糊，
     /// 原生播放器同样是「先放大落定、再淡入控件」。
     var isBarShown: Bool {
+        if isTransitioning { return false }
         #if DEBUG
         if Self.debugKeepBar && !isPictureInPictureActive {
             return true
@@ -281,6 +284,13 @@ final class IOSPlayerBarModel: ObservableObject {
             isLocked = false
         }
         pokeActivity()
+    }
+
+    func setTransitioning(_ transitioning: Bool) {
+        isTransitioning = transitioning
+        if !transitioning {
+            pokeActivity()
+        }
     }
 
     private func startTicking() {

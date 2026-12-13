@@ -309,7 +309,9 @@ final class IOSPlayerViewController: UIViewController {
 
         isFullscreen = true
         PlayerPresentationState.shared.setFullscreen(true)
-        model.setFullscreen(true)
+        // Safari / AVKit 同款节奏：缩放动画开始前先藏起控制栏与弹幕，等落定后再切换全屏态并柔和淡入
+        model.setTransitioning(true)
+        danmakuOverlay?.alpha = 0
         lightHaptic.impactOccurred()
 
         // 关键修复：搬运 stageView 前必须先将子控制器 controlsHost 从本控制器解绑，
@@ -325,11 +327,21 @@ final class IOSPlayerViewController: UIViewController {
             stageView: stageView,
             controlsHost: controlsHost,
             sourceContainer: view,
-            sourceFrameInWindow: sourceFrame
-        ) { [weak self] in
-            self?.finishExitFullscreen()
-        }
-        target.modalPresentationStyle = .fullScreen
+            sourceFrameInWindow: sourceFrame,
+            onEnterComplete: { [weak self] in
+                guard let self else { return }
+                self.model.setFullscreen(true)
+                self.model.setTransitioning(false)
+                UIView.animate(withDuration: 0.18) {
+                    self.danmakuOverlay?.alpha = 1
+                }
+            },
+            onDismissComplete: { [weak self] in
+                self?.finishExitFullscreen()
+            }
+        )
+        // `.overFullScreen` 让底层视频详情页在全屏期间保持存活，退出全屏时背景渐透、画面丝滑缩回原位（与 Safari 一致）
+        target.modalPresentationStyle = .overFullScreen
         target.modalPresentationCapturesStatusBarAppearance = true
         target.transitioningDelegate = target
         fullscreenVC = target
@@ -347,12 +359,10 @@ final class IOSPlayerViewController: UIViewController {
         guard isFullscreen, let target = fullscreenVC else { return }
         IOSNativeCardPresenter.shared.dismissNow()
         model.closeCard()
+        model.setTransitioning(true)
+        danmakuOverlay?.alpha = 0
         lightHaptic.impactOccurred()
         target.detachControlsHost()
-        if UIDevice.current.userInterfaceIdiom == .phone,
-           let scene = view.window?.windowScene {
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
-        }
         target.dismiss(animated: true)
     }
 
@@ -360,7 +370,6 @@ final class IOSPlayerViewController: UIViewController {
         isFullscreen = false
         fullscreenVC = nil
         PlayerPresentationState.shared.setFullscreen(false)
-        model.setFullscreen(false)
 
         if stageView.superview !== view {
             stageView.removeFromSuperview()
@@ -373,6 +382,15 @@ final class IOSPlayerViewController: UIViewController {
             host.removeFromParent()
             addChild(host)
             host.didMove(toParent: self)
+        }
+        model.setFullscreen(false)
+        model.setTransitioning(false)
+        UIView.animate(withDuration: 0.18) {
+            self.danmakuOverlay?.alpha = 1
+        }
+        if UIDevice.current.userInterfaceIdiom == .phone,
+           let scene = view.window?.windowScene {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
         }
     }
 
@@ -686,17 +704,20 @@ private final class FullscreenPlayerViewController: UIViewController, UIViewCont
     weak var controlsHost: UIViewController?
     weak var sourceContainer: UIView?
     let sourceFrameInWindow: CGRect
+    let onEnterComplete: () -> Void
     let onDismissComplete: () -> Void
 
     init(stageView: UIView,
          controlsHost: UIViewController?,
          sourceContainer: UIView,
          sourceFrameInWindow: CGRect,
+         onEnterComplete: @escaping () -> Void,
          onDismissComplete: @escaping () -> Void) {
         self.stageView = stageView
         self.controlsHost = controlsHost
         self.sourceContainer = sourceContainer
         self.sourceFrameInWindow = sourceFrameInWindow
+        self.onEnterComplete = onEnterComplete
         self.onDismissComplete = onDismissComplete
         super.init(nibName: nil, bundle: nil)
     }
@@ -723,6 +744,7 @@ private final class FullscreenPlayerViewController: UIViewController, UIViewCont
             stageView.topAnchor.constraint(equalTo: view.topAnchor),
             stageView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
+        view.layoutIfNeeded()
         if let host = controlsHost, host.parent !== self {
             host.willMove(toParent: nil)
             host.removeFromParent()
@@ -759,7 +781,7 @@ private final class FullscreenZoomAnimator: NSObject, UIViewControllerAnimatedTr
     }
 
     func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
-        UIAccessibility.isReduceMotionEnabled ? 0.16 : 0.34
+        UIAccessibility.isReduceMotionEnabled ? 0.16 : 0.36
     }
 
     func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
@@ -776,23 +798,35 @@ private final class FullscreenZoomAnimator: NSObject, UIViewControllerAnimatedTr
                 return
             }
             toView.frame = container.bounds
+            toView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             toView.alpha = 0
             container.addSubview(toView)
+
+            // Safari 同款渐暗黑底：随着画面从页内放大平滑淡入纯黑背景
+            let backdrop = UIView(frame: container.bounds)
+            backdrop.backgroundColor = .black
+            backdrop.alpha = 0
+            container.addSubview(backdrop)
 
             let stage = owner.stageView
             let startFrame = container.convert(owner.sourceFrameInWindow, from: nil)
             stage.removeFromSuperview()
             stage.translatesAutoresizingMaskIntoConstraints = true
             stage.frame = startFrame
+            stage.layoutIfNeeded()
             container.addSubview(stage)
 
-            let animator = UIViewPropertyAnimator(duration: duration, dampingRatio: 0.92) {
-                toView.alpha = 1
+            // 临界阻尼弹簧（dampingRatio = 1.0）：与 Safari / AVKit 全屏一致，零回弹抖动、丝滑减速落位
+            let animator = UIViewPropertyAnimator(duration: duration, dampingRatio: 1.0) {
+                backdrop.alpha = 1
                 stage.frame = container.bounds
                 stage.layoutIfNeeded()
             }
             animator.addCompletion { _ in
+                toView.alpha = 1
+                backdrop.removeFromSuperview()
                 owner.attachStageFullBounds()
+                owner.onEnterComplete()
                 transitionContext.completeTransition(!transitionContext.transitionWasCancelled)
             }
             animator.startAnimation()
@@ -809,19 +843,28 @@ private final class FullscreenZoomAnimator: NSObject, UIViewControllerAnimatedTr
                 return container.convert(owner.sourceFrameInWindow, from: nil)
             }()
 
+            // 先铺一层纯黑渐隐底，隐藏 fromView，画面从全屏平滑缩回底层详情页里的精确落点
+            let backdrop = UIView(frame: container.bounds)
+            backdrop.backgroundColor = .black
+            backdrop.alpha = 1
+            container.addSubview(backdrop)
+
             let stage = owner.stageView
             let currentFrame = stage.convert(stage.bounds, to: container)
             stage.removeFromSuperview()
             stage.translatesAutoresizingMaskIntoConstraints = true
             stage.frame = currentFrame
+            stage.layoutIfNeeded()
             container.addSubview(stage)
+            fromView.alpha = 0
 
-            let animator = UIViewPropertyAnimator(duration: duration, dampingRatio: 0.92) {
-                fromView.alpha = 0
+            let animator = UIViewPropertyAnimator(duration: duration, dampingRatio: 1.0) {
+                backdrop.alpha = 0
                 stage.frame = targetFrame
                 stage.layoutIfNeeded()
             }
             animator.addCompletion { _ in
+                backdrop.removeFromSuperview()
                 fromView.removeFromSuperview()
                 owner.onDismissComplete()
                 transitionContext.completeTransition(!transitionContext.transitionWasCancelled)
