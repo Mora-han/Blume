@@ -455,62 +455,48 @@ struct VideoDetailView: View {
     /// 左列的同一层，换档只改上级给它的宽度，于是它逐帧插值到新尺寸；
     /// 也不会像以前那样在换档瞬间重建 `AVPlayerView`（黑闪 + 弹幕层重挂）。
     private var playerBlock: some View {
-        // 紧凑宽度下 24pt 的左右留白对 390pt 的屏来说太多，画面会明显窄一圈；
-        // iOS 画面通栏（顶到内容区左右边缘）、macOS 保留左右留白避免贴窗口边。
         #if os(iOS)
-        let horizontalPadding: CGFloat = 0
-        // 画面紧贴顶栏下沿：留 16pt 会在导航栏与画面之间空出一条白带，而播放页
-        // 用户要的是「画面尽快出现、尽量大」。顶栏本身已经占了状态栏下的高度。
-        let topPadding: CGFloat = 0
-        #else
-        let horizontalPadding: CGFloat = 24
-        let topPadding: CGFloat = 24
-        #endif
+        // iPad 两栏采用 20pt 连续圆角 + 悬浮投影，与右侧浮动评论面板形成同心圆角层次；
+        // iPhone 竖屏保持全宽贴边（最大化小屏可视面积）。
+        let cornerRadius: CGFloat = isWideLayout ? 20 : 0
         return playerSection
-            // iOS 用「整屏宽度 + 按可用高度封顶」而不是「内容区 980 上限」：
-            // 手机竖屏只有 393~430pt 宽，`contentWidth()` 会把画面按 16:9 压到
-            // 221~242pt 高，正好在状态栏/导航栏下面留出一大片黑边，同时左右还各
-            // 缩进一截——用户看到的就是「两侧被挡住、顶部一大块空白」。
-            #if os(iOS)
-            // iOS：横幅铺满（不留 980 上限），高度由 16:9 推出来；
-            // 竖屏时 16:9 只占约 243pt，剩下的高度留给信息区滚动。
             .frame(maxWidth: .infinity)
-            #else
-            .contentWidth()
-            #endif
-            .padding(.horizontal, horizontalPadding)
-            .padding(.top, topPadding)
-            #if os(iOS)
-            // 高度由宽度推导（16:9），不接受竖向压缩：否则竖向预算不足时 `.fit`
-            // 会把画面缩小、按 VStack 默认对齐居中，左右各留一条白边。
-            // 上限由 `PlayerWidthConstraint` 按可用高度给出（见该类型说明）。
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay {
+                if isWideLayout {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(.white.opacity(0.10), lineWidth: 0.75)
+                        .allowsHitTesting(false)
+                }
+            }
+            .shadow(color: isWideLayout ? .black.opacity(0.16) : .clear, radius: 18, y: 8)
+            .padding(.leading, isWideLayout ? 20 : 0)
+            .padding(.trailing, isWideLayout ? 8 : 0)
+            .padding(.top, isWideLayout ? 12 : 0)
             .fixedSize(horizontal: false, vertical: true)
-            #endif
+        #else
+        return playerSection
+            .contentWidth()
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(.horizontal, 24)
+            .padding(.top, 24)
+        #endif
     }
 
-    /// 评论栏宽度 = 分隔线位置：越宽分隔线越靠左、左栏画面越小。
-    /// 0.38/460 那版画面几乎占到 2/3 屏、和评论栏比例失衡；放宽到 0.44（上限 560）
-    /// 后 1408pt 横屏下画面 848pt、评论 560pt，两侧更接近、看起来更和谐。
+    /// 评论栏宽度：iPadOS 26 侧边检视器比例（38%，350–440pt），让左侧视频画面占 ~62% 主导视野。
     private static func commentColumnWidth(for width: CGFloat) -> CGFloat {
-        min(max(width * 0.44, 340), 560)
+        #if os(iOS)
+        return min(max(width * 0.38, 350), 440)
+        #else
+        return min(max(width * 0.40, 340), 500)
+        #endif
     }
 
     /// 非紧凑高度下的版式：单栏与两栏是**同一棵视图树**，档位只决定右栏宽度。
-    ///
-    /// - `wide == false`：右栏宽度 0（内容不渲染），评论挂在左栏信息区下面，即原来的单栏。
-    /// - `wide == true`：右栏宽度 = `commentColumnWidth`，左栏被挤窄、评论移到右侧一列。
-    ///
-    /// 之所以合成一棵树：单栏与两栏原本是两棵结构完全不同的子树，换档只能整棵替换，
-    /// 画面会瞬间从 707pt 跳到 472pt（同一窗口高度下）、评论从下方消失再从右侧冒出来，
-    /// 怎么看都是硬切——淡入淡出只能把这道接缝糊一下，糊不掉那段位移。
-    /// 现在右栏宽度是个普通可动画量（0 ↔ 560），在 `withAnimation` 事务里改档位，
-    /// 画面与信息区就真的会滑过去/缩过去。只有评论列表本身换了父级（下方 ↔ 右侧），
-    /// 那部分靠淡入淡出——它周围本来就是留白，看不出接缝。
     private func adaptiveContent(_ view: VideoDetailData.VideoView,
                                  size: CGSize,
                                  wide: Bool) -> some View {
         let commentWidth = wide ? Self.commentColumnWidth(for: size.width) : 0
-        // 信息区左右内缩：单栏沿用 24（与画面同宽对齐）；两栏沿用原来的 20。
         let infoPadding: CGFloat = wide ? 20 : (horizontalSizeClass == .compact ? 16 : 24)
         return HStack(alignment: .top, spacing: 0) {
             // 左栏：画面固定在顶部，下面的视频信息自己滚动
@@ -559,21 +545,19 @@ struct VideoDetailView: View {
                         }
                     }
                 } else {
-                    Color.clear
-                        .frame(height: 18)
-
+                    // iPad 宽屏左栏信息区：柔和间距 + 圆角分组面板，彻底告别直角硬分割
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 18) {
-                            videoInfoSection(view)
-                            Spacer(minLength: 40)
+                        VStack(alignment: .leading, spacing: 16) {
+                            iPadInfoSections(view)
+                            Spacer(minLength: 32)
                         }
-                        .contentWidth(alignment: .leading)
-                        .padding(.horizontal, infoPadding)
+                        .padding(.leading, 20)
+                        .padding(.trailing, 8)
+                        .padding(.top, 16)
                         .padding(.bottom, 24)
                     }
                 }
                 #else
-                // 固定空隙：不属于滚动内容，滚动时始终保留在视频与内容之间
                 Color.clear
                     .frame(height: 18)
 
@@ -600,11 +584,16 @@ struct VideoDetailView: View {
             }
             .frame(maxWidth: .infinity)
 
-            // 分隔线：单栏时只有 1pt 宽、透明。让它一直占着位置，免得动画中途才插进来
+            #if os(macOS)
             Divider()
                 .opacity(wide ? 1 : 0)
+            #else
+            // iPad 用 8pt 呼吸槽替代 1pt 硬竖线，两侧以同心圆角悬浮面板自然分区
+            Color.clear
+                .frame(width: wide ? 8 : 0)
+            #endif
 
-            // 右栏：宽度是动画量。单栏时放透明占位，免得多出一份 0 宽的排版
+            // 右栏：iPad 悬浮圆角评论检视器 / macOS 独立评论列
             VStack(spacing: 0) {
                 if wide {
                     commentColumn(view)
@@ -615,29 +604,92 @@ struct VideoDetailView: View {
             .frame(width: commentWidth)
             .clipped()
         }
+        #if os(iOS)
+        .background(wide ? Color(uiColor: .systemGroupedBackground) : Color(uiColor: .systemBackground))
+        #endif
     }
 
-    private var commentTabTitle: String {
-        if let commentTotal, commentTotal > 0 {
-            return "评论 \(Formatters.count(commentTotal))"
-        }
-        return "评论"
-    }
-
-    /// 视频信息：工具行、标题、UP 主与数据、操作栏、分P、合集、简介、TAG、相关推荐。
+    #if os(iOS)
+    /// iPad 宽屏左栏卡片化信息组：标题/UP 主/操作栏/发弹幕归为主卡片，简介/选集/相关推荐各成柔和同心圆角面板。
     @ViewBuilder
-    private func videoInfoSection(_ view: VideoDetailData.VideoView) -> some View {
-        playbackToolbar
+    private func iPadInfoSections(_ view: VideoDetailData.VideoView) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(view.title)
+                .font(.title2.bold())
+                .textSelection(.enabled)
 
-        Text(view.title)
-            .font(.title3.bold())
-            .textSelection(.enabled)
+            infoRow(view)
 
-        infoRow(view)
+            actionBar(view)
 
-        actionBar(view)
+            danmakuQuickBar
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
 
-        // 发弹幕快捷入口（点按弹出原生弹幕发送面板，发送后立即注入当前画面）
+        if let pages = view.pages, pages.count > 1 {
+            partSelector(pages)
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(uiColor: .secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+
+        if let season = view.ugcSeason {
+            ugcSeasonSection(season, currentBvid: view.bvid)
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(uiColor: .secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("简介").font(.headline)
+                Spacer()
+                if view.desc.count > 70 || view.desc.contains("\n") {
+                    Button(isDescExpanded ? "收起" : "展开") {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            isDescExpanded.toggle()
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                }
+            }
+            RichText(text: view.desc.isEmpty ? "该视频没有简介" : view.desc,
+                     font: .callout, lineSpacing: 4)
+                .foregroundStyle(.secondary)
+                .lineLimit(isDescExpanded ? nil : 3)
+
+            if !tags.isEmpty {
+                FlowLayout(spacing: 8) {
+                    ForEach(tags) { tag in
+                        tagButton(tag)
+                    }
+                }
+                .padding(.top, 4)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+        if let related = detail?.related, !related.isEmpty {
+            relatedVideosSection(related)
+                .padding(18)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(uiColor: .secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+    }
+    #endif
+
+    private var danmakuQuickBar: some View {
         Button {
             if requireLogin() {
                 showDanmakuComposer = true
@@ -665,6 +717,29 @@ struct VideoDetailView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("发送弹幕")
+    }
+
+    private var commentTabTitle: String {
+        if let commentTotal, commentTotal > 0 {
+            return "评论 \(Formatters.count(commentTotal))"
+        }
+        return "评论"
+    }
+
+    /// 视频信息：工具行、标题、UP 主与数据、操作栏、分P、合集、简介、TAG、相关推荐。
+    @ViewBuilder
+    private func videoInfoSection(_ view: VideoDetailData.VideoView) -> some View {
+        playbackToolbar
+
+        Text(view.title)
+            .font(.title3.bold())
+            .textSelection(.enabled)
+
+        infoRow(view)
+
+        actionBar(view)
+
+        danmakuQuickBar
 
         if let pages = view.pages, pages.count > 1 {
             partSelector(pages)
@@ -798,8 +873,41 @@ struct VideoDetailView: View {
         }
     }
 
-    /// 右栏：评论区独立一列。标题固定，评论自己滚动，与左栏互不影响。
+    /// 右栏：iPadOS 26 浮动圆角评论检视器 / macOS 独立评论列。
     private func commentColumn(_ view: VideoDetailData.VideoView) -> some View {
+        #if os(iOS)
+        VStack(spacing: 0) {
+            commentHeader(aid: view.aid)
+                .padding(.horizontal, 18)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
+
+            Divider().opacity(0.45)
+
+            ScrollView {
+                commentSection(view)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+            }
+            .autoLoadMore { await loadMoreComments(aid: view.aid) }
+
+            Divider().opacity(0.45)
+            commentComposerBar(view)
+                .padding(.bottom, 4)
+        }
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+                .allowsHitTesting(false)
+        }
+        .shadow(color: .black.opacity(0.06), radius: 12, y: 4)
+        .padding(.top, 12)
+        .padding(.trailing, 20)
+        .padding(.bottom, 16)
+        #else
         VStack(spacing: 0) {
             commentHeader(aid: view.aid)
                 .padding(.horizontal, 20)
@@ -814,12 +922,12 @@ struct VideoDetailView: View {
                     .padding(.horizontal, 20)
                     .padding(.vertical, 12)
             }
-            // 两栏（iPad / 宽窗）时评论在右栏：同样滚到底自动补页
             .autoLoadMore { await loadMoreComments(aid: view.aid) }
 
             Divider()
             commentComposerBar(view)
         }
+        #endif
     }
 
     // MARK: - 分P选集

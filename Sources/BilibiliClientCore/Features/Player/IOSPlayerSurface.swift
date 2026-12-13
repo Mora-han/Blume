@@ -810,16 +810,20 @@ private final class FullscreenZoomAnimator: NSObject, UIViewControllerAnimatedTr
 
             let stage = owner.stageView
             let startFrame = container.convert(owner.sourceFrameInWindow, from: nil)
+            let isIPadWide = UIDevice.current.userInterfaceIdiom == .pad && container.bounds.width >= 820
             stage.removeFromSuperview()
             stage.translatesAutoresizingMaskIntoConstraints = true
             stage.frame = startFrame
+            stage.layer.cornerCurve = .continuous
+            stage.layer.cornerRadius = isIPadWide ? 20 : 0
             stage.layoutIfNeeded()
             container.addSubview(stage)
 
-            // 临界阻尼弹簧（dampingRatio = 1.0）：与 Safari / AVKit 全屏一致，零回弹抖动、丝滑减速落位
+            // 临界阻尼弹簧（dampingRatio = 1.0）：与 Safari / AVKit 全屏一致，圆角 20→0 平滑展开
             let animator = UIViewPropertyAnimator(duration: duration, dampingRatio: 1.0) {
                 backdrop.alpha = 1
                 stage.frame = container.bounds
+                stage.layer.cornerRadius = 0
                 stage.layoutIfNeeded()
             }
             animator.addCompletion { _ in
@@ -851,9 +855,12 @@ private final class FullscreenZoomAnimator: NSObject, UIViewControllerAnimatedTr
 
             let stage = owner.stageView
             let currentFrame = stage.convert(stage.bounds, to: container)
+            let isIPadWide = UIDevice.current.userInterfaceIdiom == .pad && container.bounds.width >= 820
             stage.removeFromSuperview()
             stage.translatesAutoresizingMaskIntoConstraints = true
             stage.frame = currentFrame
+            stage.layer.cornerCurve = .continuous
+            stage.layer.cornerRadius = 0
             stage.layoutIfNeeded()
             container.addSubview(stage)
             fromView.alpha = 0
@@ -861,9 +868,11 @@ private final class FullscreenZoomAnimator: NSObject, UIViewControllerAnimatedTr
             let animator = UIViewPropertyAnimator(duration: duration, dampingRatio: 1.0) {
                 backdrop.alpha = 0
                 stage.frame = targetFrame
+                stage.layer.cornerRadius = isIPadWide ? 20 : 0
                 stage.layoutIfNeeded()
             }
             animator.addCompletion { _ in
+                stage.layer.cornerRadius = 0
                 backdrop.removeFromSuperview()
                 fromView.removeFromSuperview()
                 owner.onDismissComplete()
