@@ -32,7 +32,7 @@ struct PartitionVideosView: View {
                     EmptyStateView(title: "该分区暂无排行数据", systemImage: "chart.bar")
                         .frame(maxWidth: .infinity, minHeight: 160)
                 } else {
-                    VideoFeedLayout(mode: displayMode) {
+                    VideoFeedLayout(mode: displayMode, usesHomeCustomColumns: true) {
                         ForEach(usableVideos.indices, id: \.self) { index in
                             let video = usableVideos[index]
                             BiliLink(value: video.bvid ?? "") {
@@ -103,6 +103,7 @@ struct PartitionVideosView: View {
         // iOS 15 默认会按大标题排版，标题区吃掉近百 pt；压成 inline
         .modifier(InlineNavTitle())
         .feedRefreshable { await load() }
+        .homeFeedPinchZoom(enabled: displayMode == .card)
         .task {
             guard !hasLoaded else { return }
             await load()

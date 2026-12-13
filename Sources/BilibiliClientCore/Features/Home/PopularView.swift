@@ -26,7 +26,7 @@ struct PopularView: View {
                 if isLoading && videos.isEmpty {
                     VideoFeedSkeleton(mode: displayMode)
                 } else {
-                    VideoFeedLayout(mode: displayMode) {
+                    VideoFeedLayout(mode: displayMode, usesHomeCustomColumns: true) {
                         ForEach(usableVideos.indices, id: \.self) { index in
                             let video = usableVideos[index]
                             BiliLink(value: video.bvid ?? "") {
@@ -90,6 +90,7 @@ struct PopularView: View {
         #endif
         .autoLoadMore { await loadMore() }
         .feedRefreshable { await load() }
+        .homeFeedPinchZoom(enabled: displayMode == .card)
         #if os(macOS)
         // 独立刷新按钮只留 macOS；iOS 用下拉刷新（见 RecommendView 同处说明）
         .toolbar {

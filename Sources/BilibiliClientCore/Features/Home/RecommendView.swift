@@ -26,7 +26,7 @@ struct RecommendView: View {
                     // 首屏先用空白占位铺出卡片网格，接口返回后再原地替换成真实内容
                     VideoFeedSkeleton(mode: displayMode)
                 } else {
-                    VideoFeedLayout(mode: displayMode) {
+                    VideoFeedLayout(mode: displayMode, usesHomeCustomColumns: true) {
                         ForEach(items) { item in
                             BiliLink(value: item.bvid) {
                                 VideoCardView(
@@ -91,6 +91,7 @@ struct RecommendView: View {
         #endif
         .autoLoadMore { await loadMore() }
         .feedRefreshable { await refresh() }
+        .homeFeedPinchZoom(enabled: displayMode == .card)
         #if os(macOS)
         // 独立刷新按钮只留 macOS（没有下拉手势）；iOS 用下拉刷新（feedRefreshable），
         // 右上角让位给统一的搜索/头像（见 RootTopBar）。

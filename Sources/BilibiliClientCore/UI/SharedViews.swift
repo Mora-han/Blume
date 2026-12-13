@@ -156,6 +156,179 @@ enum VideoDisplayMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// 首页卡片流双指捏合缩放工具：统一计算当前屏幕视觉极限列数与持久化键。
+enum HomeFeedGridMetrics {
+    static let customColumnsKey = "homeFeedCustomColumns"
+    static let minColumns = 1
+
+    /// 根据容器可用宽度计算视觉上能容纳的最大列数极限：
+    /// 单卡最小约 112pt + 10pt 间距（保证 16:9 封面、时长角标与 2 行标题清晰可读），
+    /// iPhone 竖屏最多 3 列，iPad 竖屏最多 6 列，iPad 横屏 / Mac 封顶 8 列。
+    static func maxColumns(for width: CGFloat, isCompactSizeClass: Bool) -> Int {
+        guard width > 0 else { return isCompactSizeClass ? 3 : 6 }
+        return min(8, max(2, Int(floor((width + 10) / 122))))
+    }
+
+    /// 未自定义时的默认列数（与原 `adaptive(minimum: 230)` / 紧凑两列开关完全一致）。
+    static func defaultColumns(for width: CGFloat, isCompactSizeClass: Bool, twoColumnCards: Bool) -> Int {
+        if isCompactSizeClass && twoColumnCards { return 2 }
+        guard width > 0 else { return isCompactSizeClass ? 1 : 3 }
+        return max(1, Int(floor((width + 16) / (230 + 16))))
+    }
+}
+
+/// 首页双指捏合缩放手势 + 顶部液态玻璃列数提示胶囊（支持 iOS 触屏与 macOS 触控板）。
+private struct HomeFeedPinchZoomModifier: ViewModifier {
+    var enabled: Bool
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @AppStorage(HomeFeedGridMetrics.customColumnsKey) private var customColumns = 0
+    @AppStorage(SettingsShared.cardTwoColumnKey) private var twoColumnCards = false
+
+    @State private var viewportWidth: CGFloat = 0
+    @State private var pinchAnchorScale: CGFloat = 1.0
+    @State private var pinchVisualScale: CGFloat = 1.0
+    @State private var hudText: String?
+    @State private var hudHideTask: Task<Void, Never>?
+    @State private var stepFeedbackCount = 0
+    @State private var boundFeedbackCount = 0
+    @State private var hitBoundInCurrentStep = false
+
+    private var isCompact: Bool { horizontalSizeClass == .compact }
+
+    private var maxCols: Int {
+        let contentWidth = max(0, viewportWidth - horizontalPaddingTotal)
+        return HomeFeedGridMetrics.maxColumns(for: contentWidth, isCompactSizeClass: isCompact)
+    }
+
+    private var horizontalPaddingTotal: CGFloat {
+        #if os(iOS)
+        return 32
+        #else
+        return 40
+        #endif
+    }
+
+    private var currentColumns: Int {
+        let contentWidth = max(0, viewportWidth - horizontalPaddingTotal)
+        if customColumns > 0 {
+            return min(max(customColumns, HomeFeedGridMetrics.minColumns), maxCols)
+        }
+        return HomeFeedGridMetrics.defaultColumns(for: contentWidth,
+                                                  isCompactSizeClass: isCompact,
+                                                  twoColumnCards: twoColumnCards)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(pinchVisualScale, anchor: .center)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+                viewportWidth = newWidth
+            }
+            .simultaneousGesture(
+                MagnifyGesture(minimumScaleDelta: 0.02)
+                    .onChanged { value in
+                        guard enabled else { return }
+                        let ratio = value.magnification / max(pinchAnchorScale, 0.01)
+                        // 未触发步进前提供极轻微阻尼缩放反馈（±3.5%），一碰即有跟手感
+                        let damped = 1.0 + max(-0.035, min(0.035, (ratio - 1.0) * 0.18))
+                        pinchVisualScale = damped
+
+                        let current = currentColumns
+                        if ratio >= 1.22 {
+                            // 双指张开：卡片放大 → 列数减 1
+                            let next = max(HomeFeedGridMetrics.minColumns, current - 1)
+                            pinchAnchorScale = value.magnification
+                            applyColumnChange(from: current, to: next)
+                        } else if ratio <= 0.82 {
+                            // 双指捏合：卡片缩小 → 列数加 1
+                            let next = min(maxCols, current + 1)
+                            pinchAnchorScale = value.magnification
+                            applyColumnChange(from: current, to: next)
+                        }
+                    }
+                    .onEnded { _ in
+                        pinchAnchorScale = 1.0
+                        hitBoundInCurrentStep = false
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                            pinchVisualScale = 1.0
+                        }
+                    }
+            )
+            .overlay(alignment: .top) {
+                if let hudText {
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.grid.2x2")
+                            .font(.caption.weight(.semibold))
+                        Text(hudText)
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: Capsule(style: .continuous))
+                    .overlay {
+                        Capsule(style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                    }
+                    .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
+                    .padding(.top, 12)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    .allowsHitTesting(false)
+                }
+            }
+            #if os(iOS)
+            .sensoryFeedback(.selection, trigger: stepFeedbackCount)
+            .sensoryFeedback(.impact(flexibility: .rigid, intensity: 0.5), trigger: boundFeedbackCount)
+            #endif
+    }
+
+    private func applyColumnChange(from current: Int, to next: Int) {
+        if next != current {
+            hitBoundInCurrentStep = false
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+                customColumns = next
+                pinchVisualScale = 1.0
+            }
+            stepFeedbackCount += 1
+            showHUD(for: next)
+        } else if !hitBoundInCurrentStep {
+            hitBoundInCurrentStep = true
+            boundFeedbackCount += 1
+            showHUD(for: current)
+        }
+    }
+
+    private func showHUD(for count: Int) {
+        let label: String
+        if count <= HomeFeedGridMetrics.minColumns {
+            label = "每行 \(count) 个 · 最大卡片"
+        } else if count >= maxCols {
+            label = "每行 \(count) 个 · 已达最多"
+        } else {
+            label = "每行 \(count) 个"
+        }
+        withAnimation(.easeOut(duration: 0.16)) {
+            hudText = label
+        }
+        hudHideTask?.cancel()
+        hudHideTask = Task {
+            try? await Task.sleep(for: .milliseconds(1100))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.22)) {
+                hudText = nil
+            }
+        }
+    }
+}
+
+extension View {
+    /// 为首页视频卡片流启用双指捏合缩放列数手势（最少 1 列，最多自动适配当前屏幕视觉极限）。
+    func homeFeedPinchZoom(enabled: Bool) -> some View {
+        modifier(HomeFeedPinchZoomModifier(enabled: enabled))
+    }
+}
+
 /// 按全局显示模式统一布局：卡片网格 / 单列列表 / 两列列表。
 /// 各页面只需提供卡片与行两种内容，容器与切换逻辑统一由这里处理。
 struct VideoFeedLayout<CardContent: View, RowContent: View>: View {
@@ -163,18 +336,25 @@ struct VideoFeedLayout<CardContent: View, RowContent: View>: View {
     /// 强制单列卡片（编辑态用）：收藏 / 历史 / 稍后再看的「编辑」会在每项左侧插一个
     /// 44pt 删除按钮，双列下卡片只剩 ~117pt，标题会被压成竖条。编辑时先退回单列。
     var forceSingleColumnCards: Bool
+    /// 是否响应首页双指捏合自定义的卡片列数（仅在首页推荐/热门/分区开启）。
+    var usesHomeCustomColumns: Bool
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     /// 卡片一行一个 / 一行两个（设置项，见 `IOSSettingsView`）。
     @AppStorage(SettingsShared.cardTwoColumnKey) private var twoColumnCards = false
+    /// 首页双指捏合自定义的列数（0 = 自动，1...maxCols = 自定义）。
+    @AppStorage(HomeFeedGridMetrics.customColumnsKey) private var homeCustomColumns = 0
+    @State private var containerWidth: CGFloat = 0
     @ViewBuilder var cardContent: CardContent
     @ViewBuilder var rowContent: RowContent
 
     init(mode: VideoDisplayMode,
          forceSingleColumnCards: Bool = false,
+         usesHomeCustomColumns: Bool = false,
          @ViewBuilder cardContent: () -> CardContent,
          @ViewBuilder rowContent: () -> RowContent) {
         self.mode = mode
         self.forceSingleColumnCards = forceSingleColumnCards
+        self.usesHomeCustomColumns = usesHomeCustomColumns
         self.cardContent = cardContent()
         self.rowContent = rowContent()
     }
@@ -188,17 +368,49 @@ struct VideoFeedLayout<CardContent: View, RowContent: View>: View {
         return mode
     }
 
-    /// 是否按「一行两个」排卡片。
-    ///
-    /// 只在紧凑宽度生效：iPad / Mac 的 `adaptive` 网格本来就随窗口宽度给出 2~4 列，
-    /// 锁成两列会让 980pt 的内容区只铺一半。iPhone 竖屏单列每张卡 ~335pt 宽、
-    /// 一屏只放得下一张半，换成两列后每张 ~161pt，同样是 16:9 封面，一屏能看到 3~4 个。
+    /// 是否按「一行两个」排卡片（未启用首页自定义捏合列数时的默认紧凑双列开关）。
     private var usesTwoColumnCards: Bool {
         !forceSingleColumnCards && twoColumnCards && horizontalSizeClass == .compact
     }
 
-    /// 卡片网格列定义：两列时两张等宽卡，否则沿用按宽度自适应的原逻辑。
+    /// 首页捏合自定义生效时的实际列数（受限于当前容器宽度的视觉极限）。
+    private var activeCustomColumnCount: Int? {
+        guard usesHomeCustomColumns, !forceSingleColumnCards, homeCustomColumns > 0 else {
+            return nil
+        }
+        let maxCols = HomeFeedGridMetrics.maxColumns(for: containerWidth,
+                                                     isCompactSizeClass: horizontalSizeClass == .compact)
+        return min(max(homeCustomColumns, HomeFeedGridMetrics.minColumns), maxCols)
+    }
+
+    /// 卡片间距：列数越多越紧凑，单列大卡留出更充裕呼吸感。
+    private var cardSpacing: CGFloat {
+        if let count = activeCustomColumnCount {
+            if count == 1 { return 16 }
+            if count >= 5 { return 10 }
+            return 12
+        }
+        return usesTwoColumnCards ? 12 : 16
+    }
+
+    /// 单卡宽度低于 205pt 时自动启用紧凑字号与小圆角，避免窄卡标题换行过于局促。
+    private var usesCompactCardStyle: Bool {
+        if let count = activeCustomColumnCount {
+            guard count > 1 else { return false }
+            if containerWidth > 0 {
+                let approxCardWidth = (containerWidth - cardSpacing * CGFloat(count - 1)) / CGFloat(count)
+                return approxCardWidth < 205
+            }
+            return count >= 2
+        }
+        return usesTwoColumnCards
+    }
+
+    /// 卡片网格列定义：优先响应首页手势自定义列数，否则沿用原自适应/双列逻辑。
     private var cardColumns: [GridItem] {
+        if let count = activeCustomColumnCount {
+            return Array(repeating: GridItem(.flexible(), spacing: cardSpacing), count: count)
+        }
         guard usesTwoColumnCards else {
             return [GridItem(.adaptive(minimum: 230), spacing: 16)]
         }
@@ -209,22 +421,15 @@ struct VideoFeedLayout<CardContent: View, RowContent: View>: View {
     var body: some View {
         switch effectiveMode {
         case .card:
-            // 网格必须显式占满可用宽度：`GridItem(.adaptive)` 是按**提议宽度**算列数的，
-            // 父容器若只给出「子视图自己想要的宽度」（比如 `VStack(alignment: .leading)`
-            // 里放了横向 chips 的收藏页），列数就会比首页少一列——同一套卡片网格在
-            // 「我的」比首页每行少几个，就是这么来的。首页的容器是 `VStack(spacing: 0)`
-            // 能把全宽传下来，收藏/历史/稍后再看传不下来。
-            // 另外原先 `maximum: 320` 把单列压到 320pt：iPhone 可用宽 362pt 时
-            // 一行放不下两列（2×230+16 > 362），单列又被 320 封顶，于是右边空 42pt、
-            // 一行「没铺满」。去掉上限后单列直接铺满整行；多列时列数仍由
-            // `minimum: 230` 决定，宽度不受影响。
-            LazyVGrid(columns: cardColumns, spacing: usesTwoColumnCards ? 12 : 16) {
+            LazyVGrid(columns: cardColumns, spacing: cardSpacing) {
                 cardContent
             }
             .frame(maxWidth: .infinity)
-            // 卡片据此收小字号与内边距（见 `VideoCardView`）：两列下只有 ~161pt 宽，
-            // 沿用单列的 16pt 标题会把每行压到 6~7 个字。
-            .environment(\.videoCardCompact, usesTwoColumnCards)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+                containerWidth = newWidth
+            }
+            .animation(.spring(response: 0.30, dampingFraction: 0.86), value: activeCustomColumnCount)
+            .environment(\.videoCardCompact, usesCompactCardStyle)
         case .list:
             LazyVStack(spacing: 12) {
                 rowContent
