@@ -299,16 +299,31 @@ final class IOSPlayerViewController: UIViewController {
 
     private func enterFullscreen() {
         guard !isFullscreen, fullscreenVC == nil else { return }
-        guard let presenter = topMostPresenter() else { return }
+        // 进全屏前先收起可能打开的倍速/画质/弹幕 popover，防止与全屏模态冲突
+        IOSNativeCardPresenter.shared.dismissNow()
+        model.closeCard()
+
+        guard let presenter = topMostPresenter(),
+              presenter.presentedViewController == nil,
+              !presenter.isBeingDismissed else { return }
 
         isFullscreen = true
         PlayerPresentationState.shared.setFullscreen(true)
         model.setFullscreen(true)
         lightHaptic.impactOccurred()
 
+        // 关键修复：搬运 stageView 前必须先将子控制器 controlsHost 从本控制器解绑，
+        // 否则 UIHostingController 视图进入 FullscreenPlayerViewController 而父控制器仍是本对象，
+        // 会直接触发 UIKit UIViewControllerHierarchyInconsistency 闪退。
+        if let host = controlsHost, host.parent === self {
+            host.willMove(toParent: nil)
+            host.removeFromParent()
+        }
+
         let sourceFrame = view.convert(view.bounds, to: nil)
         let target = FullscreenPlayerViewController(
             stageView: stageView,
+            controlsHost: controlsHost,
             sourceContainer: view,
             sourceFrameInWindow: sourceFrame
         ) { [weak self] in
@@ -330,7 +345,10 @@ final class IOSPlayerViewController: UIViewController {
 
     private func exitFullscreen() {
         guard isFullscreen, let target = fullscreenVC else { return }
+        IOSNativeCardPresenter.shared.dismissNow()
+        model.closeCard()
         lightHaptic.impactOccurred()
+        target.detachControlsHost()
         if UIDevice.current.userInterfaceIdiom == .phone,
            let scene = view.window?.windowScene {
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
@@ -349,6 +367,12 @@ final class IOSPlayerViewController: UIViewController {
             stageView.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(stageView)
             pin(stageView, to: view)
+        }
+        if let host = controlsHost, host.parent !== self {
+            host.willMove(toParent: nil)
+            host.removeFromParent()
+            addChild(host)
+            host.didMove(toParent: self)
         }
     }
 
@@ -659,15 +683,18 @@ extension IOSPlayerViewController: @preconcurrency AVPictureInPictureControllerD
 @MainActor
 private final class FullscreenPlayerViewController: UIViewController, UIViewControllerTransitioningDelegate {
     let stageView: UIView
+    weak var controlsHost: UIViewController?
     weak var sourceContainer: UIView?
     let sourceFrameInWindow: CGRect
     let onDismissComplete: () -> Void
 
     init(stageView: UIView,
+         controlsHost: UIViewController?,
          sourceContainer: UIView,
          sourceFrameInWindow: CGRect,
          onDismissComplete: @escaping () -> Void) {
         self.stageView = stageView
+        self.controlsHost = controlsHost
         self.sourceContainer = sourceContainer
         self.sourceFrameInWindow = sourceFrameInWindow
         self.onDismissComplete = onDismissComplete
@@ -696,6 +723,19 @@ private final class FullscreenPlayerViewController: UIViewController, UIViewCont
             stageView.topAnchor.constraint(equalTo: view.topAnchor),
             stageView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
+        if let host = controlsHost, host.parent !== self {
+            host.willMove(toParent: nil)
+            host.removeFromParent()
+            addChild(host)
+            host.didMove(toParent: self)
+        }
+    }
+
+    func detachControlsHost() {
+        if let host = controlsHost, host.parent === self {
+            host.willMove(toParent: nil)
+            host.removeFromParent()
+        }
     }
 
     func animationController(forPresented presented: UIViewController,

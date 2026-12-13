@@ -21,9 +21,6 @@ struct DynamicFeedView: View {
     /// 上一次 `prepare()` 时的登录状态：用来区分「登录态变了要重拉」和
     /// 「标签切回来 task 又跑了一遍」，后者绝不能重新请求。
     @State private var preparedLoginState: Bool?
-    #if os(iOS)
-    @State private var todayExpandRequest: TodayExpandRequest?
-    #endif
 
     var body: some View {
         feedContent
@@ -63,40 +60,6 @@ struct DynamicFeedView: View {
             await prepare()
             preparedLoginState = session.loggedIn
         }
-        #if os(iOS)
-        .fullScreenCover(item: $todayExpandRequest) { req in
-            DynamicTodayHeroOverlay(request: req) {
-                var tx = Transaction()
-                tx.disablesAnimations = true
-                withTransaction(tx) {
-                    todayExpandRequest = nil
-                }
-            }
-            .presentationBackground(.clear)
-        }
-        #endif
-    }
-
-    @ViewBuilder
-    private func dynamicRow(_ item: DynamicItem) -> some View {
-        #if os(iOS)
-        if item.isPureTextImagePost {
-            DynamicTodayFeedCard(
-                item: item,
-                isHiddenForExpansion: todayExpandRequest?.id == item.idStr
-            ) { tapped, frame in
-                var tx = Transaction()
-                tx.disablesAnimations = true
-                withTransaction(tx) {
-                    todayExpandRequest = TodayExpandRequest(item: tapped, sourceFrame: frame)
-                }
-            }
-        } else {
-            DynamicCardView(item: item)
-        }
-        #else
-        DynamicCardView(item: item)
-        #endif
     }
 
     /// 动态内容列表（含下拉刷新与滚动自动加载）
@@ -109,27 +72,19 @@ struct DynamicFeedView: View {
                 } else if displayMode == .list2, horizontalSizeClass != .compact {
                     // 两列列表：动态卡片双列排布，与其他页面保持一致。
                     // iPhone 紧凑宽度下同样降级成单列（原因见 `VideoFeedLayout`）。
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 14),
-                                        GridItem(.flexible(), spacing: 14)],
-                              spacing: 16) {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
+                                        GridItem(.flexible(), spacing: 12)],
+                              spacing: 12) {
                         ForEach(items) { item in
-                            dynamicRow(item)
+                            DynamicCardView(item: item)
                         }
                     }
                 } else {
-                    #if os(iOS)
-                    LazyVStack(spacing: 18) {
-                        ForEach(items) { item in
-                            dynamicRow(item)
-                        }
-                    }
-                    #else
                     LazyVStack(spacing: 12) {
                         ForEach(items) { item in
-                            dynamicRow(item)
+                            DynamicCardView(item: item)
                         }
                     }
-                    #endif
                 }
 
                 if !items.isEmpty {

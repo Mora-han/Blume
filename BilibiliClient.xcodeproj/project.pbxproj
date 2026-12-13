@@ -23,7 +23,7 @@
 		58A2CAB117EAF480F1556E00 /* LaunchScreen.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = LaunchScreen.xcassets; sourceTree = "<group>"; };
 		6B4838F70C57CA600C3C2C0B /* BuildInfo.generated.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuildInfo.generated.swift; sourceTree = "<group>"; };
 		B8208803DD786236B3154DD3 /* BilibiliClient */ = {isa = PBXFileReference; lastKnownFileType = folder; name = BilibiliClient; path = .; sourceTree = SOURCE_ROOT; };
-		F195D083E36F51B7A606BC96 /* BilibiliClient.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = BilibiliClient.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F195D083E36F51B7A606BC96 /* BilibiliClient.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BilibiliClient.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		FC19C91BFDAEC521C2088E6E /* splash-art.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "splash-art.png"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -158,7 +158,6 @@
 				LastUpgradeCheck = 1430;
 				TargetAttributes = {
 					3A879B83C604DC1E3D024B9F = {
-						DevelopmentTeam = WTANQ3L4S3;
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -281,8 +280,8 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = Bilibiliclient;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 279;
-				DEVELOPMENT_TEAM = WTANQ3L4S3;
+				CURRENT_PROJECT_VERSION = 280;
+				DEVELOPMENT_TEAM = W8XC874X4A;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Xcode/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
@@ -290,7 +289,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.12.14;
+				MARKETING_VERSION = 1.12.15;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mora.BilibiliClient;
 				PRODUCT_NAME = BilibiliClient;
 				SDKROOT = iphoneos;
@@ -307,8 +306,8 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = Bilibiliclient;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 279;
-				DEVELOPMENT_TEAM = WTANQ3L4S3;
+				CURRENT_PROJECT_VERSION = 280;
+				DEVELOPMENT_TEAM = W8XC874X4A;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Xcode/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
@@ -316,7 +315,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.12.14;
+				MARKETING_VERSION = 1.12.15;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mora.BilibiliClient;
 				PRODUCT_NAME = BilibiliClient;
 				SDKROOT = iphoneos;
