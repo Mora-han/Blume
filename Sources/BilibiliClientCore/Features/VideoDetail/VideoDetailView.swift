@@ -97,10 +97,18 @@ struct VideoDetailView: View {
     @State private var showUnfollowConfirm = false
     @State private var showDanmakuComposer = false
 
+    private enum SidePanelTab: Int, CaseIterable, Identifiable {
+        case comments = 0
+        case related = 1
+        var id: Int { rawValue }
+    }
+    @State private var sidePanelTab: SidePanelTab = .comments
+
     #if os(iOS)
     private enum PortraitTab: Int, CaseIterable, Identifiable {
         case info = 0
         case comments = 1
+        case related = 2
         var id: Int { rawValue }
     }
     @State private var portraitTab: PortraitTab = .info
@@ -437,8 +445,14 @@ struct VideoDetailView: View {
 
                 Divider()
 
-                commentHeader(aid: view.aid)
-                commentSection(view)
+                sidePanelPicker
+
+                if sidePanelTab == .comments {
+                    commentHeader(aid: view.aid)
+                    commentSection(view)
+                } else {
+                    relatedVideosList()
+                }
 
                 Spacer(minLength: 40)
             }
@@ -446,7 +460,7 @@ struct VideoDetailView: View {
             .padding(.bottom, 24)
         }
         // 评论区同样走自动翻页：滚到接近底部即补下一页，不再等用户点按钮
-        .autoLoadMore { await loadMoreComments(aid: view.aid) }
+        .autoLoadMore(enabled: sidePanelTab == .comments) { await loadMoreComments(aid: view.aid) }
     }
 
     /// 画面块：单栏与两栏共用**同一份**修饰链。
@@ -505,10 +519,11 @@ struct VideoDetailView: View {
 
                 #if os(iOS)
                 if !wide {
-                    // iPhone 竖屏经典双分段：吸顶「简介 / 评论（总数）」
+                    // iPhone 竖屏三段原生切换：吸顶「简介 / 评论（总数）/ 相关推荐」
                     Picker("详情分区", selection: $portraitTab) {
                         Text("简介").tag(PortraitTab.info)
                         Text(commentTabTitle).tag(PortraitTab.comments)
+                        Text("相关推荐").tag(PortraitTab.related)
                     }
                     .pickerStyle(.segmented)
                     .padding(.horizontal, 16)
@@ -517,7 +532,8 @@ struct VideoDetailView: View {
 
                     Divider()
 
-                    if portraitTab == .info {
+                    switch portraitTab {
+                    case .info:
                         ScrollView {
                             VStack(alignment: .leading, spacing: 16) {
                                 videoInfoSection(view)
@@ -527,7 +543,7 @@ struct VideoDetailView: View {
                             .padding(.top, 12)
                             .padding(.bottom, 24)
                         }
-                    } else {
+                    case .comments:
                         VStack(spacing: 0) {
                             ScrollView {
                                 VStack(alignment: .leading, spacing: 12) {
@@ -542,6 +558,15 @@ struct VideoDetailView: View {
 
                             Divider()
                             commentComposerBar(view)
+                        }
+                    case .related:
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 12) {
+                                relatedVideosList()
+                                Spacer(minLength: 24)
+                            }
+                            .padding(.horizontal, infoPadding)
+                            .padding(.top, 12)
                         }
                     }
                 } else {
@@ -568,9 +593,15 @@ struct VideoDetailView: View {
                         if !wide {
                             Divider()
 
-                            commentHeader(aid: view.aid)
-                            commentComposerBar(view)
-                            commentSection(view)
+                            sidePanelPicker
+
+                            if sidePanelTab == .comments {
+                                commentHeader(aid: view.aid)
+                                commentComposerBar(view)
+                                commentSection(view)
+                            } else {
+                                relatedVideosList()
+                            }
                         }
 
                         Spacer(minLength: 40)
@@ -579,7 +610,7 @@ struct VideoDetailView: View {
                     .padding(.horizontal, infoPadding)
                     .padding(.bottom, 24)
                 }
-                .autoLoadMore(enabled: !wide) { await loadMoreComments(aid: view.aid) }
+                .autoLoadMore(enabled: !wide && sidePanelTab == .comments) { await loadMoreComments(aid: view.aid) }
                 #endif
             }
             .frame(maxWidth: .infinity)
@@ -678,14 +709,6 @@ struct VideoDetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(uiColor: .secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-
-        if let related = detail?.related, !related.isEmpty {
-            relatedVideosSection(related)
-                .padding(18)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color(uiColor: .secondarySystemGroupedBackground),
-                            in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        }
     }
     #endif
 
@@ -780,11 +803,6 @@ struct VideoDetailView: View {
             }
             .padding(.top, 8)
         }
-
-        if let related = detail?.related, !related.isEmpty {
-            Divider()
-            relatedVideosSection(related)
-        }
     }
 
     /// 合集选集（`ugc_season`）
@@ -841,14 +859,30 @@ struct VideoDetailView: View {
         }
     }
 
-    /// 相关视频推荐列表
-    private func relatedVideosSection(_ items: [VideoDetailData.RelatedVideo]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("相关推荐")
-                .font(.headline)
+    /// 评论 / 相关推荐 原生分段切换控件
+    private var sidePanelPicker: some View {
+        Picker("侧栏分区", selection: $sidePanelTab) {
+            Text(commentTabTitle).tag(SidePanelTab.comments)
+            Text("相关推荐").tag(SidePanelTab.related)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        #if os(iOS)
+        .sensoryFeedback(.selection, trigger: sidePanelTab)
+        #endif
+    }
 
-            LazyVStack(spacing: 10) {
-                ForEach(items.prefix(15)) { item in
+    /// 相关视频推荐列表（用于标签页内，不重复显示大标题）
+    @ViewBuilder
+    private func relatedVideosList() -> some View {
+        let items = detail?.related ?? []
+        if items.isEmpty {
+            ContentUnavailableView("暂无相关推荐", systemImage: "film.stack")
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 36)
+        } else {
+            LazyVStack(spacing: 12) {
+                ForEach(items.prefix(20)) { item in
                     let statsText: String = {
                         guard let stat = item.stat else { return "" }
                         return "\(Formatters.count(stat.view)) 播放 · \(Formatters.count(stat.danmaku)) 弹幕"
@@ -873,28 +907,40 @@ struct VideoDetailView: View {
         }
     }
 
-    /// 右栏：iPadOS 26 浮动圆角评论检视器 / macOS 独立评论列。
+    /// 右栏：iPadOS 26 浮动圆角检视器 / macOS 独立侧栏（顶部标签切换「评论 / 相关推荐」）。
     private func commentColumn(_ view: VideoDetailData.VideoView) -> some View {
         #if os(iOS)
         VStack(spacing: 0) {
-            commentHeader(aid: view.aid)
-                .padding(.horizontal, 18)
-                .padding(.top, 16)
+            sidePanelPicker
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
                 .padding(.bottom, 12)
 
             Divider().opacity(0.45)
 
-            ScrollView {
-                commentSection(view)
+            if sidePanelTab == .comments {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        commentHeader(aid: view.aid)
+                        commentSection(view)
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 12)
-            }
-            .autoLoadMore { await loadMoreComments(aid: view.aid) }
+                }
+                .autoLoadMore { await loadMoreComments(aid: view.aid) }
 
-            Divider().opacity(0.45)
-            commentComposerBar(view)
-                .padding(.bottom, 4)
+                Divider().opacity(0.45)
+                commentComposerBar(view)
+                    .padding(.bottom, 4)
+            } else {
+                ScrollView {
+                    relatedVideosList()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                }
+            }
         }
         .background(Color(uiColor: .secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -909,23 +955,35 @@ struct VideoDetailView: View {
         .padding(.bottom, 16)
         #else
         VStack(spacing: 0) {
-            commentHeader(aid: view.aid)
+            sidePanelPicker
                 .padding(.horizontal, 20)
-                .padding(.top, 16)
+                .padding(.top, 14)
                 .padding(.bottom, 12)
 
             Divider()
 
-            ScrollView {
-                commentSection(view)
+            if sidePanelTab == .comments {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        commentHeader(aid: view.aid)
+                        commentSection(view)
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 12)
-            }
-            .autoLoadMore { await loadMoreComments(aid: view.aid) }
+                }
+                .autoLoadMore { await loadMoreComments(aid: view.aid) }
 
-            Divider()
-            commentComposerBar(view)
+                Divider()
+                commentComposerBar(view)
+            } else {
+                ScrollView {
+                    relatedVideosList()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
+                }
+            }
         }
         #endif
     }
@@ -1593,21 +1651,28 @@ struct VideoDetailView: View {
 
     private func commentHeader(aid: Int) -> some View {
         HStack {
-            Text("评论").font(.headline)
             if let commentTotal, commentTotal > 0 {
-                Text(Formatters.count(commentTotal))
-                    .font(.caption)
+                Text("共 \(Formatters.count(commentTotal)) 条评论")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("全部评论")
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Picker("排序", selection: $commentSort) {
-                ForEach(CommentService.Sort.allCases) { sort in
-                    Text(sort.title).tag(sort)
+            Menu {
+                Picker("排序", selection: $commentSort) {
+                    ForEach(CommentService.Sort.allCases) { sort in
+                        Text(sort.title).tag(sort)
+                    }
                 }
+            } label: {
+                Label(commentSort.title, systemImage: "arrow.up.arrow.down")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 144)
+            .buttonStyle(.plain)
             .onChange(of: commentSort) { _, _ in
                 Task { await loadComments(aid: aid, force: true) }
             }
