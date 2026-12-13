@@ -18,6 +18,7 @@ struct SegmentedPages: View {
     @Binding var selection: Int
     /// 各板块页面（用 AnyView 擦除类型：三个子页是不同类型，数组要一个统一元素类型）
     let pages: [AnyView]
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     /// 已访问过的板块（keep-alive 名单）。初始值必须包含 `selection`：
     /// 启动参数可能直接指定某个板块，而 `onChange` 不会为初始值触发，
     /// 只写 `[0]` 会让初始板块根本没有实例（内容全空）。
@@ -45,7 +46,10 @@ struct SegmentedPages: View {
             visited.insert(newValue)
         }
         .toolbar {
-            ToolbarItem(placement: .principal) {
+            // iPad（regular 宽度）：顶栏正中央是系统悬浮 Tab Bar，将二级分段放在左上角
+            // `.topBarLeading`，与顶部 Tab Bar 和右上角头像处于同一水平高度，最大化垂直屏幕利用率；
+            // iPhone（compact 宽度）：Tab Bar 在底部，二级分段保持 `.principal` 居中。
+            ToolbarItem(placement: horizontalSizeClass == .regular ? .topBarLeading : .principal) {
                 TopSegmentBar(titles: titles, selection: $selection)
             }
         }
@@ -88,7 +92,6 @@ struct HomeView: View {
         SegmentedPages(titles: Self.segmentTitles,
                        selection: $selection,
                        pages: [AnyView(RecommendView()), AnyView(PopularView()), AnyView(LiveFeedView())])
-            .navigationTitle("首页")
             .navigationBarTitleDisplayMode(.inline)
     }
 }

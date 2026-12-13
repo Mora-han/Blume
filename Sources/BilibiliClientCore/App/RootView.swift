@@ -471,7 +471,6 @@ private struct MineView: View {
         SegmentedPages(titles: ["收藏", "历史", "稍后再看"],
                        selection: $selection,
                        pages: [AnyView(FavoritesView()), AnyView(HistoryView()), AnyView(WatchLaterView())])
-            .navigationTitle("我的")
             .navigationBarTitleDisplayMode(.inline)
     }
 }
