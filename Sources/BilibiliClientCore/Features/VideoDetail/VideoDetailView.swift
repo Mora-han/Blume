@@ -104,6 +104,21 @@ struct VideoDetailView: View {
     }
     @State private var sidePanelTab: SidePanelTab = .comments
 
+    /// 用户自定义右栏宽度比例（0 = 使用默认黄金比例，跨视频持久化记住）
+    @AppStorage("videoDetailRightColumnRatio") private var savedRightColumnRatio: Double = 0
+    /// 拖动分栏边界期间的实时右栏宽度（非 nil 时绕过动画直接 1:1 跟手）
+    @State private var liveRightColumnWidth: CGFloat?
+    /// 本次拖动手势起点时的右栏宽度
+    @State private var dragStartRightWidth: CGFloat?
+    /// 是否正在拖动中间分栏抓手
+    @State private var isDraggingSplitDivider = false
+    /// 拖动触碰最小/最大边界时的触感触发计数
+    @State private var splitBoundHitCount = 0
+    @State private var wasAtSplitBound = false
+    #if os(macOS)
+    @State private var isHoveringSplitDivider = false
+    #endif
+
     #if os(iOS)
     private enum PortraitTab: Int, CaseIterable, Identifiable {
         case info = 0
@@ -485,7 +500,7 @@ struct VideoDetailView: View {
             }
             .shadow(color: isWideLayout ? .black.opacity(0.16) : .clear, radius: 18, y: 8)
             .padding(.leading, isWideLayout ? 20 : 0)
-            .padding(.trailing, isWideLayout ? 8 : 0)
+            .padding(.trailing, isWideLayout ? 2 : 0)
             .padding(.top, isWideLayout ? 12 : 0)
             .fixedSize(horizontal: false, vertical: true)
         #else
@@ -497,7 +512,7 @@ struct VideoDetailView: View {
         #endif
     }
 
-    /// 评论栏宽度：iPadOS 26 侧边检视器比例（38%，350–440pt），让左侧视频画面占 ~62% 主导视野。
+    /// 评论栏默认黄金比例宽度：iPadOS 26 侧边检视器（38%，350–440pt），让左侧视频画面占 ~62% 主导视野。
     private static func commentColumnWidth(for width: CGFloat) -> CGFloat {
         #if os(iOS)
         return min(max(width * 0.38, 350), 440)
@@ -506,11 +521,125 @@ struct VideoDetailView: View {
         #endif
     }
 
+    /// 右栏允许拖动的合法宽度区间：既保证右栏分段/评论/相关推荐完整可读，又保证左栏视频与三连栏不被挤爆。
+    private func commentColumnBounds(for totalWidth: CGFloat) -> ClosedRange<CGFloat> {
+        let minRight: CGFloat = 280
+        let minLeft: CGFloat = 420
+        let maxByLeft = max(minRight, totalWidth - minLeft)
+        let maxByRatio = max(minRight, totalWidth * 0.58)
+        return minRight...min(maxByLeft, maxByRatio)
+    }
+
+    /// 计算当前应呈现的右栏实际宽度：拖动中优先用实时值，其次用用户保存的比例，否则回退默认比例。
+    private func resolvedCommentColumnWidth(for totalWidth: CGFloat) -> CGFloat {
+        let bounds = commentColumnBounds(for: totalWidth)
+        if let live = liveRightColumnWidth {
+            return min(max(live, bounds.lowerBound), bounds.upperBound)
+        }
+        if savedRightColumnRatio > 0 {
+            let preferred = totalWidth * CGFloat(savedRightColumnRatio)
+            return min(max(preferred, bounds.lowerBound), bounds.upperBound)
+        }
+        let fallback = Self.commentColumnWidth(for: totalWidth)
+        return min(max(fallback, bounds.lowerBound), bounds.upperBound)
+    }
+
+    /// 宽屏分栏中央可拖动抓手：支持 1:1 实时缩放平移左右栏、限位触感与双击恢复默认比例。
+    private func splitResizeHandle(totalWidth: CGFloat, currentRightWidth: CGFloat) -> some View {
+        let isActive: Bool = {
+            #if os(macOS)
+            return isDraggingSplitDivider || isHoveringSplitDivider
+            #else
+            return isDraggingSplitDivider
+            #endif
+        }()
+        let bounds = commentColumnBounds(for: totalWidth)
+        return ZStack {
+            #if os(macOS)
+            Rectangle()
+                .fill(isActive ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.10))
+                .frame(width: isActive ? 2 : 1)
+            #endif
+            Capsule(style: .continuous)
+                .fill(isActive ? Color.accentColor.opacity(0.85) : Color.primary.opacity(0.20))
+                .frame(width: isActive ? 5 : 4, height: isActive ? 54 : 38)
+                .animation(.snappy(duration: 0.18), value: isActive)
+        }
+        #if os(iOS)
+        .frame(width: 18)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle().inset(by: -4))
+        .sensoryFeedback(.selection, trigger: isDraggingSplitDivider)
+        .sensoryFeedback(.impact(flexibility: .rigid, intensity: 0.5), trigger: splitBoundHitCount)
+        #else
+        .frame(width: 12)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHoveringSplitDivider = hovering
+            if hovering {
+                NSCursor.resizeLeftRight.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
+        .onDisappear {
+            if isHoveringSplitDivider {
+                isHoveringSplitDivider = false
+                NSCursor.pop()
+            }
+        }
+        #endif
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .named("videoDetailSplit"))
+                .onChanged { value in
+                    if dragStartRightWidth == nil {
+                        dragStartRightWidth = currentRightWidth
+                        isDraggingSplitDivider = true
+                        wasAtSplitBound = false
+                    }
+                    let start = dragStartRightWidth ?? currentRightWidth
+                    // 向左拖（translation < 0）右栏变宽、视频缩小；向右拖右栏变窄、视频放大
+                    let raw = start - value.translation.width
+                    let clamped = min(max(raw, bounds.lowerBound), bounds.upperBound)
+                    liveRightColumnWidth = clamped
+
+                    let hitBound = (raw <= bounds.lowerBound || raw >= bounds.upperBound)
+                    if hitBound && !wasAtSplitBound {
+                        wasAtSplitBound = true
+                        splitBoundHitCount += 1
+                    } else if !hitBound {
+                        wasAtSplitBound = false
+                    }
+                }
+                .onEnded { value in
+                    let start = dragStartRightWidth ?? currentRightWidth
+                    let raw = start - value.translation.width
+                    let clamped = min(max(raw, bounds.lowerBound), bounds.upperBound)
+                    if totalWidth > 0 {
+                        savedRightColumnRatio = Double(clamped / totalWidth)
+                    }
+                    liveRightColumnWidth = nil
+                    dragStartRightWidth = nil
+                    isDraggingSplitDivider = false
+                    wasAtSplitBound = false
+                }
+        )
+        .onTapGesture(count: 2) {
+            withAnimation(layoutAnimation) {
+                savedRightColumnRatio = 0
+                liveRightColumnWidth = nil
+            }
+        }
+        .accessibilityLabel("调整视频与评论区宽度")
+        .accessibilityHint("左右拖动调整分栏比例，双击恢复默认比例")
+    }
+
     /// 非紧凑高度下的版式：单栏与两栏是**同一棵视图树**，档位只决定右栏宽度。
     private func adaptiveContent(_ view: VideoDetailData.VideoView,
                                  size: CGSize,
                                  wide: Bool) -> some View {
-        let commentWidth = wide ? Self.commentColumnWidth(for: size.width) : 0
+        let commentWidth = wide ? resolvedCommentColumnWidth(for: size.width) : 0
         let infoPadding: CGFloat = wide ? 20 : (horizontalSizeClass == .compact ? 16 : 24)
         return HStack(alignment: .top, spacing: 0) {
             // 左栏：画面固定在顶部，下面的视频信息自己滚动
@@ -577,7 +706,7 @@ struct VideoDetailView: View {
                             Spacer(minLength: 32)
                         }
                         .padding(.leading, 20)
-                        .padding(.trailing, 8)
+                        .padding(.trailing, 2)
                         .padding(.top, 16)
                         .padding(.bottom, 24)
                     }
@@ -615,14 +744,9 @@ struct VideoDetailView: View {
             }
             .frame(maxWidth: .infinity)
 
-            #if os(macOS)
-            Divider()
-                .opacity(wide ? 1 : 0)
-            #else
-            // iPad 用 8pt 呼吸槽替代 1pt 硬竖线，两侧以同心圆角悬浮面板自然分区
-            Color.clear
-                .frame(width: wide ? 8 : 0)
-            #endif
+            if wide {
+                splitResizeHandle(totalWidth: size.width, currentRightWidth: commentWidth)
+            }
 
             // 右栏：iPad 悬浮圆角评论检视器 / macOS 独立评论列
             VStack(spacing: 0) {
@@ -635,6 +759,7 @@ struct VideoDetailView: View {
             .frame(width: commentWidth)
             .clipped()
         }
+        .coordinateSpace(name: "videoDetailSplit")
         #if os(iOS)
         .background(wide ? Color(uiColor: .systemGroupedBackground) : Color(uiColor: .systemBackground))
         #endif
