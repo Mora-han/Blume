@@ -44,12 +44,12 @@ public enum BiliImages {
     private actor Loader {
         private var inFlight: [URL: Task<PlatformImage?, Never>] = [:]
 
-        func image(for url: URL) async -> PlatformImage? {
+        func image(for url: URL, maxPixelSize: Int) async -> PlatformImage? {
             if let existing = inFlight[url] {
                 return await existing.value
             }
             let task = Task<PlatformImage?, Never>(priority: .userInitiated) {
-                await BiliImages.fetchAndDecode(url: url)
+                await BiliImages.fetchAndDecode(url: url, maxPixelSize: maxPixelSize)
             }
             inFlight[url] = task
             let result = await task.value
@@ -57,18 +57,18 @@ public enum BiliImages {
             return result
         }
 
-        func prefetch(_ urls: [URL]) {
-            for url in urls {
-                if BiliImages.cachedImage(for: url) != nil || inFlight[url] != nil {
+        func prefetch(_ items: [(url: URL, maxPixelSize: Int)]) {
+            for item in items {
+                if BiliImages.cachedImage(for: item.url) != nil || inFlight[item.url] != nil {
                     continue
                 }
                 let task = Task<PlatformImage?, Never>(priority: .utility) {
-                    await BiliImages.fetchAndDecode(url: url)
+                    await BiliImages.fetchAndDecode(url: item.url, maxPixelSize: item.maxPixelSize)
                 }
-                inFlight[url] = task
+                inFlight[item.url] = task
                 Task(priority: .utility) {
                     _ = await task.value
-                    self.clearInFlight(url: url, matching: task)
+                    self.clearInFlight(url: item.url, matching: task)
                 }
             }
         }
@@ -82,6 +82,16 @@ public enum BiliImages {
 
     private static let loader = Loader()
 
+    /// 按显示场景映射最大解码边长（像素），避免大图全尺寸解码拖慢 GPU 纹理上传与撑爆内存。
+    static func maxPixelSize(for variant: Formatters.ImageVariant) -> Int {
+        switch variant {
+        case .avatar: return 256
+        case .card: return 960
+        case .keepAspect: return 1440
+        case .detail: return 1600
+        }
+    }
+
     /// App 启动时调用一次（兼容既有入口；内部惰性初始化已就绪）。
     public static func install() {
         _ = session
@@ -92,49 +102,57 @@ public enum BiliImages {
         memoryCache.object(forKey: url as NSURL)
     }
 
-    /// 异步加载并后台解码图片（内存命中 → 合并在途请求 → 磁盘缓存/网络 + ImageIO 后台预解码）。
-    static func loadImage(url: URL) async -> PlatformImage? {
+    /// 异步加载并后台降采样解码图片（内存命中 → 合并在途请求 → 磁盘缓存/网络 + ImageIO 后台预解码）。
+    static func loadImage(url: URL, maxPixelSize: Int = 960) async -> PlatformImage? {
         if let hit = cachedImage(for: url) {
             return hit
         }
-        return await loader.image(for: url)
+        return await loader.image(for: url, maxPixelSize: maxPixelSize)
     }
 
     // MARK: - 预取
 
-    static func prefetch(_ urls: [URL?]) {
+    static func prefetch(_ urls: [URL?], maxPixelSize: Int = 960) {
         let list = urls.compactMap { $0 }
         guard !list.isEmpty else { return }
-        let batch = Array(list.prefix(12))
+        let batch = Array(list.prefix(8)).map { ($0, maxPixelSize) }
         Task(priority: .utility) {
             await loader.prefetch(batch)
         }
     }
 
     static func prefetch(_ rawURLs: [String?], variant: Formatters.ImageVariant) {
-        prefetch(rawURLs.compactMap { $0 }.map { Formatters.sized(Formatters.https($0), variant) })
+        let px = maxPixelSize(for: variant)
+        prefetch(rawURLs.compactMap { $0 }.map { Formatters.sized(Formatters.https($0), variant) },
+                 maxPixelSize: px)
     }
 
     static func prefetchDynamic(_ items: [DynamicItem]) {
-        var urls: [URL?] = []
-        for item in items {
-            urls.append(Formatters.sized(Formatters.https(item.modules.moduleAuthor?.face ?? ""), .avatar))
+        var batch: [(URL, Int)] = []
+        for item in items.prefix(6) {
+            if let face = Formatters.sized(Formatters.https(item.modules.moduleAuthor?.face ?? ""), .avatar) {
+                batch.append((face, 256))
+            }
+            if let cover = item.modules.moduleDynamic?.major?.archive?.cover,
+               let url = Formatters.sized(Formatters.https(cover), .card) {
+                batch.append((url, 960))
+            }
             if let draw = item.modules.moduleDynamic?.major?.draw {
-                urls.append(contentsOf: draw.imageURLs.map { Formatters.sized($0, .keepAspect) })
+                for url in draw.imageURLs.prefix(3).compactMap({ Formatters.sized($0, .keepAspect) }) {
+                    batch.append((url, 1280))
+                }
             }
             if let opus = item.modules.moduleDynamic?.major?.opus {
-                urls.append(contentsOf: opus.picsURLs.map { Formatters.sized($0, .keepAspect) })
-            }
-            if let origin = item.orig {
-                if let draw = origin.modules?.moduleDynamic?.major?.draw {
-                    urls.append(contentsOf: draw.imageURLs.map { Formatters.sized($0, .keepAspect) })
-                }
-                if let opus = origin.modules?.moduleDynamic?.major?.opus {
-                    urls.append(contentsOf: opus.picsURLs.map { Formatters.sized($0, .keepAspect) })
+                for url in opus.picsURLs.prefix(3).compactMap({ Formatters.sized($0, .keepAspect) }) {
+                    batch.append((url, 1280))
                 }
             }
         }
-        prefetch(urls)
+        guard !batch.isEmpty else { return }
+        let limited = Array(batch.prefix(10))
+        Task(priority: .utility) {
+            await loader.prefetch(limited)
+        }
     }
 
     // MARK: - 缓存清理与占用统计
@@ -148,9 +166,9 @@ public enum BiliImages {
         diskCache.removeAllCachedResponses()
     }
 
-    // MARK: - 后台下载与 ImageIO 解码
+    // MARK: - 后台下载与 ImageIO 降采样解码
 
-    private static func fetchAndDecode(url: URL) async -> PlatformImage? {
+    private static func fetchAndDecode(url: URL, maxPixelSize: Int) async -> PlatformImage? {
         var request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 20)
         request.setValue(APIConstants.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(APIConstants.referer, forHTTPHeaderField: "Referer")
@@ -162,21 +180,32 @@ public enum BiliImages {
             return nil
         }
         guard !Task.isCancelled else { return nil }
-        guard let decoded = decodeBitmap(from: data) else { return nil }
+        guard let decoded = decodeBitmap(from: data, maxPixelSize: maxPixelSize) else { return nil }
         memoryCache.setObject(decoded.image, forKey: url as NSURL, cost: decoded.cost)
         return decoded.image
     }
 
-    /// 使用 Apple 原生 ImageIO 在后台线程完成完整位图解码（支持 JPEG/PNG/HEIC/WebP）。
-    private static func decodeBitmap(from data: Data) -> (image: PlatformImage, cost: Int)? {
+    /// 使用 Apple 原生 ImageIO 降采样缩略图管线在后台线程直接完成精确尺寸预解码（支持 JPEG/PNG/HEIC/WebP）。
+    /// 彻底杜绝 4K 原图解码占用数十 MB 显存导致的滚动掉帧与内存峰值。
+    private static func decodeBitmap(from data: Data, maxPixelSize: Int) -> (image: PlatformImage, cost: Int)? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceShouldCache: true,
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(maxPixelSize, 64),
         ]
-        guard let cgImage = CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary) else {
-            return nil
+        let cgImage: CGImage?
+        if let downsampled = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) {
+            cgImage = downsampled
+        } else {
+            let fallbackOptions: [CFString: Any] = [
+                kCGImageSourceShouldCache: true,
+                kCGImageSourceShouldCacheImmediately: true,
+            ]
+            cgImage = CGImageSourceCreateImageAtIndex(source, 0, fallbackOptions as CFDictionary)
         }
+        guard let cgImage else { return nil }
         let cost = max(cgImage.bytesPerRow * cgImage.height, 1)
         #if os(iOS)
         return (UIImage(cgImage: cgImage), cost)

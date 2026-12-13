@@ -498,7 +498,7 @@ struct VideoDetailView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .shadow(color: isWideLayout ? .black.opacity(0.16) : .clear, radius: 18, y: 8)
+            .shadow(color: (isWideLayout && !isDraggingSplitDivider) ? .black.opacity(0.12) : .clear, radius: 10, y: 4)
             .padding(.leading, isWideLayout ? 20 : 0)
             .padding(.trailing, isWideLayout ? 2 : 0)
             .padding(.top, isWideLayout ? 12 : 0)
@@ -1074,7 +1074,6 @@ struct VideoDetailView: View {
                 .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
                 .allowsHitTesting(false)
         }
-        .shadow(color: .black.opacity(0.06), radius: 12, y: 4)
         .padding(.top, 12)
         .padding(.trailing, 20)
         .padding(.bottom, 16)

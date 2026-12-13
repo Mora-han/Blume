@@ -156,7 +156,9 @@ struct DynamicFeedView: View {
         .background(Color(uiColor: .systemGroupedBackground))
         #endif
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
-            containerWidth = newWidth
+            if abs(newWidth - containerWidth) > 2 {
+                containerWidth = newWidth
+            }
         }
         .feedRefreshable { await load() }
         .autoLoadMore { await loadMore() }
@@ -310,7 +312,6 @@ struct DynamicCardView: View {
                 .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
                 .allowsHitTesting(false)
         }
-        .shadow(color: .black.opacity(0.04), radius: 8, y: 2)
         #else
         .contentCard(cornerRadius: 16)
         #endif

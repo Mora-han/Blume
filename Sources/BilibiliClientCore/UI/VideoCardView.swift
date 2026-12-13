@@ -58,28 +58,21 @@ struct VideoCardView: View, Equatable {
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
 
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) {
-                    Text(ownerName.isEmpty ? "未知UP主" : ownerName)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if viewCount > 0 {
-                        HStack(spacing: 3) {
-                            Image(systemName: "play.fill")
-                            Text(Formatters.count(viewCount))
-                        }
-                        .fixedSize()
+            // 确定性单次水平布局：彻底替代会触发双重测量的 `ViewThatFits`，
+            // 确保双指捏合切换列数与 120Hz 快速滚动时每张卡片布局零额外试探开销。
+            HStack(spacing: 4) {
+                Text(ownerName.isEmpty ? "未知UP主" : ownerName)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                if viewCount > 0 {
+                    HStack(spacing: 2) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: compact ? 8 : 9))
+                        Text(Formatters.count(viewCount))
+                            .monospacedDigit()
                     }
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(ownerName.isEmpty ? "未知UP主" : ownerName)
-                        .lineLimit(1)
-                    if viewCount > 0 {
-                        HStack(spacing: 3) {
-                            Image(systemName: "play.fill")
-                            Text(Formatters.count(viewCount))
-                        }
-                    }
+                    .fixedSize()
                 }
             }
             .font(metaFont)

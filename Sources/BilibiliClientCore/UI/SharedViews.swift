@@ -177,6 +177,14 @@ enum HomeFeedGridMetrics {
     }
 }
 
+/// 非响应式手势追踪器：双指捏合期间 0 次触发 SwiftUI `body` 重算，
+/// 仅在真正跨过列数阈值时才驱动一次网格动画，彻底消除 120Hz 掉帧。
+private final class PinchGestureTracker {
+    var viewportWidth: CGFloat = 0
+    var anchorScale: CGFloat = 1.0
+    var hitBoundInCurrentStep = false
+}
+
 /// 首页双指捏合缩放手势 + 顶部液态玻璃列数提示胶囊（支持 iOS 触屏与 macOS 触控板）。
 private struct HomeFeedPinchZoomModifier: ViewModifier {
     var enabled: Bool
@@ -184,21 +192,13 @@ private struct HomeFeedPinchZoomModifier: ViewModifier {
     @AppStorage(HomeFeedGridMetrics.customColumnsKey) private var customColumns = 0
     @AppStorage(SettingsShared.cardTwoColumnKey) private var twoColumnCards = false
 
-    @State private var viewportWidth: CGFloat = 0
-    @State private var pinchAnchorScale: CGFloat = 1.0
-    @State private var pinchVisualScale: CGFloat = 1.0
+    @State private var tracker = PinchGestureTracker()
     @State private var hudText: String?
     @State private var hudHideTask: Task<Void, Never>?
     @State private var stepFeedbackCount = 0
     @State private var boundFeedbackCount = 0
-    @State private var hitBoundInCurrentStep = false
 
     private var isCompact: Bool { horizontalSizeClass == .compact }
-
-    private var maxCols: Int {
-        let contentWidth = max(0, viewportWidth - horizontalPaddingTotal)
-        return HomeFeedGridMetrics.maxColumns(for: contentWidth, isCompactSizeClass: isCompact)
-    }
 
     private var horizontalPaddingTotal: CGFloat {
         #if os(iOS)
@@ -208,8 +208,13 @@ private struct HomeFeedPinchZoomModifier: ViewModifier {
         #endif
     }
 
+    private var maxCols: Int {
+        let contentWidth = max(0, tracker.viewportWidth - horizontalPaddingTotal)
+        return HomeFeedGridMetrics.maxColumns(for: contentWidth, isCompactSizeClass: isCompact)
+    }
+
     private var currentColumns: Int {
-        let contentWidth = max(0, viewportWidth - horizontalPaddingTotal)
+        let contentWidth = max(0, tracker.viewportWidth - horizontalPaddingTotal)
         if customColumns > 0 {
             return min(max(customColumns, HomeFeedGridMetrics.minColumns), maxCols)
         }
@@ -220,38 +225,30 @@ private struct HomeFeedPinchZoomModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .scaleEffect(pinchVisualScale, anchor: .center)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
-                viewportWidth = newWidth
+                tracker.viewportWidth = newWidth
             }
             .simultaneousGesture(
-                MagnifyGesture(minimumScaleDelta: 0.02)
+                MagnifyGesture(minimumScaleDelta: 0.03)
                     .onChanged { value in
                         guard enabled else { return }
-                        let ratio = value.magnification / max(pinchAnchorScale, 0.01)
-                        // 未触发步进前提供极轻微阻尼缩放反馈（±3.5%），一碰即有跟手感
-                        let damped = 1.0 + max(-0.035, min(0.035, (ratio - 1.0) * 0.18))
-                        pinchVisualScale = damped
-
+                        let ratio = value.magnification / max(tracker.anchorScale, 0.01)
                         let current = currentColumns
-                        if ratio >= 1.22 {
+                        if ratio >= 1.18 {
                             // 双指张开：卡片放大 → 列数减 1
                             let next = max(HomeFeedGridMetrics.minColumns, current - 1)
-                            pinchAnchorScale = value.magnification
+                            tracker.anchorScale = value.magnification
                             applyColumnChange(from: current, to: next)
-                        } else if ratio <= 0.82 {
+                        } else if ratio <= 0.84 {
                             // 双指捏合：卡片缩小 → 列数加 1
                             let next = min(maxCols, current + 1)
-                            pinchAnchorScale = value.magnification
+                            tracker.anchorScale = value.magnification
                             applyColumnChange(from: current, to: next)
                         }
                     }
                     .onEnded { _ in
-                        pinchAnchorScale = 1.0
-                        hitBoundInCurrentStep = false
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                            pinchVisualScale = 1.0
-                        }
+                        tracker.anchorScale = 1.0
+                        tracker.hitBoundInCurrentStep = false
                     }
             )
             .overlay(alignment: .top) {
@@ -269,11 +266,10 @@ private struct HomeFeedPinchZoomModifier: ViewModifier {
                     .background(.ultraThinMaterial, in: Capsule(style: .continuous))
                     .overlay {
                         Capsule(style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
                     }
-                    .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
                     .padding(.top, 12)
-                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
                     .allowsHitTesting(false)
                 }
             }
@@ -285,15 +281,14 @@ private struct HomeFeedPinchZoomModifier: ViewModifier {
 
     private func applyColumnChange(from current: Int, to next: Int) {
         if next != current {
-            hitBoundInCurrentStep = false
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+            tracker.hitBoundInCurrentStep = false
+            withAnimation(.snappy(duration: 0.24, extraBounce: 0.0)) {
                 customColumns = next
-                pinchVisualScale = 1.0
             }
             stepFeedbackCount += 1
             showHUD(for: next)
-        } else if !hitBoundInCurrentStep {
-            hitBoundInCurrentStep = true
+        } else if !tracker.hitBoundInCurrentStep {
+            tracker.hitBoundInCurrentStep = true
             boundFeedbackCount += 1
             showHUD(for: current)
         }
@@ -426,9 +421,10 @@ struct VideoFeedLayout<CardContent: View, RowContent: View>: View {
             }
             .frame(maxWidth: .infinity)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
-                containerWidth = newWidth
+                if abs(newWidth - containerWidth) > 2 {
+                    containerWidth = newWidth
+                }
             }
-            .animation(.spring(response: 0.30, dampingFraction: 0.86), value: activeCustomColumnCount)
             .environment(\.videoCardCompact, usesCompactCardStyle)
         case .list:
             LazyVStack(spacing: 12) {

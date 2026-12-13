@@ -8,16 +8,24 @@ import SwiftUI
 /// - 彻底移除旧版 `ShownImages.keys` 永久内存泄漏与切标签 `.id(revealGeneration)` 重建 Hack。
 struct RemoteImage: View {
     let url: URL?
-    var variant: Formatters.ImageVariant = .card
-    var contentMode: ContentMode = .fill
+    let variant: Formatters.ImageVariant
+    let contentMode: ContentMode
+    private let requestURL: URL?
+    private let maxPixelSize: Int
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var loadedImage: PlatformImage?
     @State private var loadedURL: URL?
     @State private var shouldFadeIn = false
 
-    private var requestURL: URL? {
-        Formatters.sized(url, variant)
+    init(url: URL?,
+         variant: Formatters.ImageVariant = .card,
+         contentMode: ContentMode = .fill) {
+        self.url = url
+        self.variant = variant
+        self.contentMode = contentMode
+        self.requestURL = Formatters.sized(url, variant)
+        self.maxPixelSize = BiliImages.maxPixelSize(for: variant)
     }
 
     var body: some View {
@@ -56,7 +64,7 @@ struct RemoteImage: View {
                     loadedImage = cached
                     return
                 }
-                let fetched = await BiliImages.loadImage(url: target)
+                let fetched = await BiliImages.loadImage(url: target, maxPixelSize: maxPixelSize)
                 guard !Task.isCancelled, let fetched else { return }
                 if reduceMotion {
                     shouldFadeIn = false
