@@ -1,18 +1,19 @@
 #if os(iOS)
 import AVFoundation
 import AVKit
-import MediaPlayer
 import SwiftUI
 import UIKit
 
-/// 100% 公开 API 的 iOS 原生视频播放器桥接（零私有 AVKit selector、零 `AVPlayerViewController` 劫持）。
+/// 100% Apple 官方原生 `AVPlayerViewController` 播放器桥接（零私有 API、零自绘控制栏）。
 ///
-/// 架构（路线 B）：
-/// - 底层直接使用 `AVPlayerLayer` 容器（`PlayerLayerView`），零私有子层遍历；
-/// - 画中画走公开 `AVPictureInPictureController(playerLayer:)`，并开启 `canStartPictureInPictureAutomaticallyFromInline`；
-/// - 锁屏/退后台无 PiP 时自动解绑 `playerLayer.player`，支持真正后台音频续播；
-/// - 全屏通过公开的 `FullscreenPlayerViewController` + 弹簧缩放转场无缝搬运同一棵 `stageView`（画面 + 弹幕 + 控制栏），
-///   退出全屏不触发系统自动暂停，无需任何轮询纠偏定时器。
+/// 架构：
+/// - 播放引擎、控制栏、进度条预览、全屏缩放/旋转动画、AirPlay、画中画、倍速菜单与双指缩放
+///   **100% 交给系统原生 `AVPlayerViewController`**（与 Safari / Apple TV 完全一致）；
+/// - 通过官方公开的 `avPlayerVC.contentOverlayView` 挂载：
+///   1. 弹幕层 `DanmakuOverlayView`（自动跟随系统进出全屏）；
+///   2. 长按 2× 倍速浮层提示 + SponsorBlock 空降撤销提示卡；
+/// - 通过 `UILongPressGestureRecognizer` 保留 B 站招牌的「长按画面 2× 快进」体验（页内与全屏通用）；
+/// - 通过公开的 `AVPlayerViewControllerDelegate` 同步全屏状态，确保进出全屏不中断播放与弹幕。
 struct IOSPlayerSurface: UIViewControllerRepresentable {
     let player: AVPlayer
     let engine: DanmakuEngine?
@@ -39,27 +40,74 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
     }
 }
 
-// MARK: - AVPlayerLayer 原生视图
+// MARK: - 覆盖层轻 HUD 状态（2× 快进提示 + 空降提示卡）
 
-private final class PlayerLayerView: UIView {
-    override class var layerClass: AnyClass { AVPlayerLayer.self }
-
-    var playerLayer: AVPlayerLayer {
-        // `layerClass` 固定为 `AVPlayerLayer.self`
-        layer as! AVPlayerLayer
-    }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .black
-        playerLayer.videoGravity = .resizeAspect
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+@MainActor
+private final class NativePlayerOverlayState: ObservableObject {
+    @Published var isFastForwarding = false
+    @Published var sponsorNotice: SponsorNotice?
+    var onSponsorUndo: @MainActor () -> Void = {}
+    var onSponsorDismiss: @MainActor () -> Void = {}
 }
 
-// MARK: - 播放器控制器
+private struct NativePlayerOverlayHUD: View {
+    @ObservedObject var state: NativePlayerOverlayState
+
+    var body: some View {
+        ZStack {
+            VStack {
+                if state.isFastForwarding {
+                    HStack(spacing: 6) {
+                        Image(systemName: "forward.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("2 倍速播放中")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background {
+                        Capsule()
+                            .fill(.black.opacity(0.45))
+                            .glassEffect(.regular, in: Capsule())
+                    }
+                    .padding(.top, 54)
+                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+                    .allowsHitTesting(false)
+                }
+                Spacer()
+            }
+            .animation(.spring(response: 0.24, dampingFraction: 0.78), value: state.isFastForwarding)
+
+            if let notice = state.sponsorNotice {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        SponsorNoticeCard(notice: notice,
+                                          onUndo: state.onSponsorUndo,
+                                          onDismiss: state.onSponsorDismiss)
+                            .padding(.trailing, 16)
+                            .padding(.bottom, 76)
+                    }
+                }
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+/// 透传空白区域触摸的宿主容器：仅在存在空降撤销卡片时响应按钮点击，其余触摸完全交给底层原生 `AVPlayerViewController`。
+private final class PassthroughHostView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
+}
+
+// MARK: - 播放器控制器（封装原生 AVPlayerViewController）
 
 @MainActor
 final class IOSPlayerViewController: UIViewController {
@@ -69,102 +117,59 @@ final class IOSPlayerViewController: UIViewController {
         return nextDebugID
     }()
 
+    /// 保留模型引用以兼容调试钩子
     let model = IOSPlayerBarModel()
 
-    /// 统一舞台容器：内嵌与全屏共用这同一棵视图（画面 + 弹幕 + 控制栏），搬运零闪断。
-    private let stageView = UIView()
-    private let videoView = PlayerLayerView()
-    private var controlsHost: UIHostingController<IOSPlayerControlOverlay>?
+    private let avPlayerVC = AVPlayerViewController()
+    private let overlayState = NativePlayerOverlayState()
+    private var hudHost: UIHostingController<NativePlayerOverlayHUD>?
     private var danmakuOverlay: DanmakuOverlayView?
     private weak var danmakuEngine: DanmakuEngine?
     private var danmakuEnabled = true
     private var danmakuSettings = DanmakuSettings.current
 
     private var player: AVPlayer?
-    private var pipController: AVPictureInPictureController?
-    private var pipPossibleObservation: NSKeyValueObservation?
-    private var pipActiveObservation: NSKeyValueObservation?
-    private var isDetachedForBackgroundAudio = false
-
+    private var config = IOSPlayerSurfaceConfig()
     private(set) var isFullscreen = false
-    private weak var fullscreenVC: FullscreenPlayerViewController?
     private var audioSessionObservers: [NSObjectProtocol] = []
-    private var lifecycleObservers: [NSObjectProtocol] = []
-
-    private let lightHaptic = UIImpactFeedbackGenerator(style: .light)
     private let mediumHaptic = UIImpactFeedbackGenerator(style: .medium)
-
-    private enum PanMode {
-        case undecided
-        case scrub(startTime: Double, duration: Double)
-        case brightness(startValue: Double)
-        case volume(startValue: Double)
-    }
-
-    private var panMode: PanMode = .undecided
-    private var panStartPoint: CGPoint = .zero
-    private lazy var hiddenVolumeView: MPVolumeView = {
-        let v = MPVolumeView(frame: CGRect(x: -1000, y: -1000, width: 1, height: 1))
-        v.alpha = 0.001
-        return v
-    }()
-    private var volumeSlider: UISlider? {
-        hiddenVolumeView.subviews.first(where: { $0 is UISlider }) as? UISlider
-    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
 
-        stageView.backgroundColor = .black
-        stageView.clipsToBounds = true
-        stageView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stageView)
-        pin(stageView, to: view)
-
-        videoView.translatesAutoresizingMaskIntoConstraints = false
-        stageView.addSubview(videoView)
-        pin(videoView, to: stageView)
-
-        installControlsOverlay()
-        installGestures()
-        installAudioSession()
-        installLifecycleObservers()
-
-        model.onToggleFullscreen = { [weak self] in self?.toggleFullscreen() }
-        model.onTogglePictureInPicture = { [weak self] in self?.togglePictureInPicture() }
-        model.pictureInPictureActiveProvider = { [weak self] in
-            self?.pipController?.isPictureInPictureActive ?? false
+        // 配置 100% 原生 AVPlayerViewController
+        avPlayerVC.showsPlaybackControls = true
+        avPlayerVC.allowsPictureInPicturePlayback = true
+        avPlayerVC.canStartPictureInPictureAutomaticallyFromInline = true
+        avPlayerVC.allowsVideoFrameAnalysis = true
+        avPlayerVC.videoGravity = .resizeAspect
+        avPlayerVC.speeds = PlayerController.speedOptions.map {
+            AVPlaybackSpeed(rate: $0, localizedName: PlayerController.speedText($0))
         }
+        avPlayerVC.delegate = self
+
+        addChild(avPlayerVC)
+        avPlayerVC.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(avPlayerVC.view)
+        pin(avPlayerVC.view, to: view)
+        avPlayerVC.didMove(toParent: self)
+
+        installOverlayHUD()
+        installLongPressFastForward()
+        installAudioSession()
 
         if let player {
-            bindPlayerToLayer(player)
+            avPlayerVC.player = player
         }
         rebuildDanmakuOverlayIfNeeded()
         PlayerDebugHooks.arm(playerController: self)
-    }
-
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        model.resumeTicking()
-    }
-
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        if !isFullscreen {
-            model.pauseTicking()
-        }
     }
 
     deinit {
         for observer in audioSessionObservers {
             NotificationCenter.default.removeObserver(observer)
         }
-        for observer in lifecycleObservers {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        pipPossibleObservation?.invalidate()
-        pipActiveObservation?.invalidate()
         if isFullscreen {
             Task { @MainActor in
                 PlayerPresentationState.shared.setFullscreen(false)
@@ -181,12 +186,17 @@ final class IOSPlayerViewController: UIViewController {
                config: IOSPlayerSurfaceConfig) {
         let playerChanged = self.player !== player
         self.player = player
+        self.config = config
         self.danmakuEnabled = danmakuEnabled
         self.danmakuSettings = danmakuSettings
 
+        overlayState.sponsorNotice = config.sponsorNotice
+        overlayState.onSponsorUndo = config.onSponsorUndo
+        overlayState.onSponsorDismiss = config.onSponsorDismiss
+
         if isViewLoaded {
             if playerChanged {
-                bindPlayerToLayer(player)
+                avPlayerVC.player = player
             }
             if danmakuEngine !== engine {
                 danmakuEngine = engine
@@ -197,9 +207,6 @@ final class IOSPlayerViewController: UIViewController {
         } else {
             danmakuEngine = engine
         }
-
-        model.apply(config)
-        model.bind(player: player)
     }
 
     private func syncDanmakuOverlay(_ overlay: DanmakuOverlayView) {
@@ -208,349 +215,66 @@ final class IOSPlayerViewController: UIViewController {
         overlay.apply(settings: danmakuSettings)
     }
 
-    // MARK: - 播放器与画中画绑定
+    // MARK: - 官方 contentOverlayView 挂载（弹幕 + 2× 提示 + 空降卡）
 
-    private func bindPlayerToLayer(_ player: AVPlayer) {
-        isDetachedForBackgroundAudio = false
-        videoView.playerLayer.player = player
-        setupPictureInPictureIfSupported()
-        if let overlay = danmakuOverlay {
-            syncDanmakuOverlay(overlay)
-        }
-    }
-
-    private func setupPictureInPictureIfSupported() {
-        pipPossibleObservation?.invalidate()
-        pipActiveObservation?.invalidate()
-        pipController = nil
-
-        guard AVPictureInPictureController.isPictureInPictureSupported(),
-              let controller = AVPictureInPictureController(playerLayer: videoView.playerLayer) else {
-            model.isPictureInPicturePossible = false
-            return
-        }
-        controller.delegate = self
-        // 退回桌面自动开启画中画（原生 iOS 体验）
-        controller.canStartPictureInPictureAutomaticallyFromInline = true
-        pipController = controller
-
-        pipPossibleObservation = controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] ctrl, _ in
-            let possible = ctrl.isPictureInPicturePossible
-            Task { @MainActor in
-                self?.model.isPictureInPicturePossible = possible
-            }
-        }
-        pipActiveObservation = controller.observe(\.isPictureInPictureActive, options: [.initial, .new]) { [weak self] ctrl, _ in
-            let active = ctrl.isPictureInPictureActive
-            Task { @MainActor in
-                self?.model.setPictureInPictureActive(active)
-            }
-        }
-    }
-
-    func togglePictureInPicture() {
-        guard let pipController else { return }
-        if pipController.isPictureInPictureActive {
-            pipController.stopPictureInPicture()
-        } else if pipController.isPictureInPicturePossible {
-            pipController.startPictureInPicture()
-        }
-    }
-
-    // MARK: - 控制层与弹幕层
-
-    private func installControlsOverlay() {
-        let host = UIHostingController(rootView: IOSPlayerControlOverlay(model: model))
+    private func installOverlayHUD() {
+        guard let overlayContainer = avPlayerVC.contentOverlayView else { return }
+        let host = UIHostingController(rootView: NativePlayerOverlayHUD(state: overlayState))
         host.view.backgroundColor = .clear
+        host.view.isUserInteractionEnabled = false
         host.view.translatesAutoresizingMaskIntoConstraints = false
-        addChild(host)
-        stageView.addSubview(host.view)
-        pin(host.view, to: stageView)
-        host.didMove(toParent: self)
-        controlsHost = host
+        avPlayerVC.addChild(host)
+        overlayContainer.addSubview(host.view)
+        pin(host.view, to: overlayContainer)
+        host.didMove(toParent: avPlayerVC)
+        hudHost = host
     }
 
     private func rebuildDanmakuOverlayIfNeeded() {
         danmakuOverlay?.removeFromSuperview()
         danmakuOverlay = nil
-        guard let engine = danmakuEngine else { return }
+        guard let engine = danmakuEngine,
+              let overlayContainer = avPlayerVC.contentOverlayView else { return }
         let overlay = DanmakuOverlayView(engine: engine, player: player)
+        overlay.isUserInteractionEnabled = false
         overlay.translatesAutoresizingMaskIntoConstraints = false
-        // 弹幕挂在画面之上、控制栏之下
-        if let controlsView = controlsHost?.view {
-            stageView.insertSubview(overlay, belowSubview: controlsView)
+        if let hudView = hudHost?.view {
+            overlayContainer.insertSubview(overlay, belowSubview: hudView)
         } else {
-            stageView.addSubview(overlay)
+            overlayContainer.addSubview(overlay)
         }
-        pin(overlay, to: stageView)
+        pin(overlay, to: overlayContainer)
         syncDanmakuOverlay(overlay)
         danmakuOverlay = overlay
     }
 
-    // MARK: - 公开 API 全屏进出
+    // MARK: - 长按画面 2 倍速快进（与原生手势共存）
 
-    func toggleFullscreen() {
-        if isFullscreen {
-            exitFullscreen()
-        } else {
-            enterFullscreen()
-        }
-    }
-
-    private func enterFullscreen() {
-        guard !isFullscreen, fullscreenVC == nil else { return }
-        // 进全屏前先收起可能打开的倍速/画质/弹幕 popover，防止与全屏模态冲突
-        IOSNativeCardPresenter.shared.dismissNow()
-        model.closeCard()
-
-        guard let presenter = topMostPresenter(),
-              presenter.presentedViewController == nil,
-              !presenter.isBeingDismissed else { return }
-
-        isFullscreen = true
-        PlayerPresentationState.shared.setFullscreen(true)
-        // Safari / AVKit 同款节奏：缩放动画开始前先藏起控制栏与弹幕，等落定后再切换全屏态并柔和淡入
-        model.setTransitioning(true)
-        danmakuOverlay?.alpha = 0
-        lightHaptic.impactOccurred()
-
-        // 关键修复：搬运 stageView 前必须先将子控制器 controlsHost 从本控制器解绑，
-        // 否则 UIHostingController 视图进入 FullscreenPlayerViewController 而父控制器仍是本对象，
-        // 会直接触发 UIKit UIViewControllerHierarchyInconsistency 闪退。
-        if let host = controlsHost, host.parent === self {
-            host.willMove(toParent: nil)
-            host.removeFromParent()
-        }
-
-        let sourceFrame = view.convert(view.bounds, to: nil)
-        let target = FullscreenPlayerViewController(
-            stageView: stageView,
-            controlsHost: controlsHost,
-            sourceContainer: view,
-            sourceFrameInWindow: sourceFrame,
-            onEnterComplete: { [weak self] in
-                guard let self else { return }
-                self.model.setFullscreen(true)
-                self.model.setTransitioning(false)
-                UIView.animate(withDuration: 0.18) {
-                    self.danmakuOverlay?.alpha = 1
-                }
-            },
-            onDismissComplete: { [weak self] in
-                self?.finishExitFullscreen()
-            }
-        )
-        // `.overFullScreen` 让底层视频详情页在全屏期间保持存活，退出全屏时背景渐透、画面丝滑缩回原位（与 Safari 一致）
-        target.modalPresentationStyle = .overFullScreen
-        target.modalPresentationCapturesStatusBarAppearance = true
-        target.transitioningDelegate = target
-        fullscreenVC = target
-
-        // iPhone 进入全屏时请求横屏（iPad 尊重用户当前方向）
-        if UIDevice.current.userInterfaceIdiom == .phone,
-           let scene = view.window?.windowScene {
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
-        }
-
-        presenter.present(target, animated: true)
-    }
-
-    private func exitFullscreen() {
-        guard isFullscreen, let target = fullscreenVC else { return }
-        IOSNativeCardPresenter.shared.dismissNow()
-        model.closeCard()
-        model.setTransitioning(true)
-        danmakuOverlay?.alpha = 0
-        lightHaptic.impactOccurred()
-        target.detachControlsHost()
-        target.dismiss(animated: true)
-    }
-
-    private func finishExitFullscreen() {
-        isFullscreen = false
-        fullscreenVC = nil
-        PlayerPresentationState.shared.setFullscreen(false)
-
-        if stageView.superview !== view {
-            stageView.removeFromSuperview()
-            stageView.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(stageView)
-            pin(stageView, to: view)
-        }
-        if let host = controlsHost, host.parent !== self {
-            host.willMove(toParent: nil)
-            host.removeFromParent()
-            addChild(host)
-            host.didMove(toParent: self)
-        }
-        model.setFullscreen(false)
-        model.setTransitioning(false)
-        UIView.animate(withDuration: 0.18) {
-            self.danmakuOverlay?.alpha = 1
-        }
-        if UIDevice.current.userInterfaceIdiom == .phone,
-           let scene = view.window?.windowScene {
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
-        }
-    }
-
-    private func topMostPresenter() -> UIViewController? {
-        var top: UIViewController? = view.window?.rootViewController ?? self
-        while let presented = top?.presentedViewController {
-            top = presented
-        }
-        return top
-    }
-
-    // MARK: - 手势交互（单点显隐 / 双击左右 ±15s 与居中暂停 / 长按 2× / 捏合填充）
-
-    private func installGestures() {
-        let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
-        singleTap.numberOfTapsRequired = 1
-        singleTap.delegate = self
-
-        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
-        doubleTap.numberOfTapsRequired = 2
-        doubleTap.delegate = self
-        singleTap.require(toFail: doubleTap)
-
+    private func installLongPressFastForward() {
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
-        longPress.minimumPressDuration = 0.3
+        longPress.minimumPressDuration = 0.35
+        longPress.cancelsTouchesInView = false
         longPress.delegate = self
-
-        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
-        pinch.delegate = self
-
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
-        pan.maximumNumberOfTouches = 1
-        pan.delegate = self
-
-        stageView.addGestureRecognizer(singleTap)
-        stageView.addGestureRecognizer(doubleTap)
-        stageView.addGestureRecognizer(longPress)
-        stageView.addGestureRecognizer(pinch)
-        stageView.addGestureRecognizer(pan)
-        view.addSubview(hiddenVolumeView)
-    }
-
-    @objc private func handleSingleTap(_ gesture: UITapGestureRecognizer) {
-        model.toggleBarVisibility()
-    }
-
-    @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
-        guard !model.isLocked else {
-            model.toggleBarVisibility()
-            return
-        }
-        let location = gesture.location(in: stageView)
-        let width = max(stageView.bounds.width, 1)
-        lightHaptic.impactOccurred()
-        if !model.isLive && location.x < width * 0.28 {
-            let target = max((player?.currentTime().seconds ?? 0) - 15, 0)
-            model.seek(to: target)
-            model.showTransientHUD(.toast(text: "快退 15 秒", symbol: "gobackward.15"))
-        } else if !model.isLive && location.x > width * 0.72 {
-            let duration = player?.currentItem?.duration.seconds ?? .infinity
-            let current = player?.currentTime().seconds ?? 0
-            let target = duration.isFinite ? min(current + 15, duration) : current + 15
-            model.seek(to: target)
-            model.showTransientHUD(.toast(text: "快进 15 秒", symbol: "goforward.15"))
-        } else {
-            model.togglePlay()
-        }
+        avPlayerVC.view.addGestureRecognizer(longPress)
     }
 
     @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard !model.isLive, !model.isLocked else { return }
+        guard !config.isLive else { return }
         switch gesture.state {
         case .began:
             mediumHaptic.impactOccurred()
-            model.beginHoldFastForward()
+            overlayState.isFastForwarding = true
+            config.onBeginHoldFastForward()
         case .ended, .cancelled, .failed:
-            model.endHoldFastForward()
+            guard overlayState.isFastForwarding else { return }
+            overlayState.isFastForwarding = false
+            config.onEndHoldFastForward()
         default:
             break
         }
     }
 
-    @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
-        guard !model.isLocked, gesture.state == .ended else { return }
-        if gesture.scale > 1.12, videoView.playerLayer.videoGravity != .resizeAspectFill {
-            lightHaptic.impactOccurred()
-            videoView.playerLayer.videoGravity = .resizeAspectFill
-            model.showTransientHUD(.toast(text: "填充画面", symbol: "arrow.up.left.and.arrow.down.right"))
-        } else if gesture.scale < 0.88, videoView.playerLayer.videoGravity != .resizeAspect {
-            lightHaptic.impactOccurred()
-            videoView.playerLayer.videoGravity = .resizeAspect
-            model.showTransientHUD(.toast(text: "适应画面", symbol: "arrow.down.right.and.arrow.up.left"))
-        }
-    }
-
-    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
-        guard !model.isLocked else { return }
-        let translation = gesture.translation(in: stageView)
-        switch gesture.state {
-        case .began:
-            panMode = .undecided
-            panStartPoint = gesture.location(in: stageView)
-        case .changed:
-            if case .undecided = panMode {
-                guard hypot(translation.x, translation.y) >= 10 else { return }
-                if abs(translation.x) > abs(translation.y) {
-                    guard !model.isLive else { return }
-                    let current = player?.currentTime().seconds ?? 0
-                    let dur = player?.currentItem?.duration.seconds ?? 0
-                    guard dur.isFinite && dur > 0 else { return }
-                    panMode = .scrub(startTime: current.isFinite ? current : 0, duration: dur)
-                } else {
-                    if panStartPoint.x < stageView.bounds.width * 0.5 {
-                        let current = Double(stageView.window?.windowScene?.screen.brightness ?? 0.5)
-                        panMode = .brightness(startValue: current)
-                    } else {
-                        let current = Double(volumeSlider?.value ?? AVAudioSession.sharedInstance().outputVolume)
-                        panMode = .volume(startValue: current)
-                    }
-                }
-            }
-
-            switch panMode {
-            case .undecided:
-                break
-            case .scrub(let startTime, let duration):
-                let width = max(stageView.bounds.width, 200)
-                // 横滑全屏约覆盖 120 秒（短视频按总时长比例缩放）
-                let span = min(max(duration, 30), 150)
-                let delta = Double(translation.x / width) * span
-                let target = min(max(startTime + delta, 0), duration)
-                model.setGestureHUD(.scrub(target: target, duration: duration, delta: target - startTime))
-            case .brightness(let startValue):
-                let height = max(stageView.bounds.height, 160)
-                let next = min(max(startValue - Double(translation.y / height), 0), 1)
-                stageView.window?.windowScene?.screen.brightness = CGFloat(next)
-                model.setGestureHUD(.brightness(next))
-            case .volume(let startValue):
-                let height = max(stageView.bounds.height, 160)
-                let next = min(max(startValue - Double(translation.y / height), 0), 1)
-                volumeSlider?.value = Float(next)
-                model.setGestureHUD(.volume(next))
-            }
-        case .ended, .cancelled, .failed:
-            if case .scrub(let startTime, let duration) = panMode, gesture.state == .ended {
-                let width = max(stageView.bounds.width, 200)
-                let span = min(max(duration, 30), 150)
-                let delta = Double(translation.x / width) * span
-                let target = min(max(startTime + delta, 0), duration)
-                model.seek(to: target)
-                lightHaptic.impactOccurred()
-            }
-            panMode = .undecided
-            model.setGestureHUD(nil)
-        default:
-            break
-        }
-    }
-
-    // MARK: - 音频会话与后台续播
+    // MARK: - 音频会话
 
     private func installAudioSession() {
         activateAudioSession()
@@ -598,33 +322,6 @@ final class IOSPlayerViewController: UIViewController {
         }
     }
 
-    /// 退到后台且未开启画中画时临时解绑 `AVPlayerLayer.player`，避免系统在切后台瞬间自动暂停音频；
-    /// 回到前台后无缝重新挂回画面层。
-    private func installLifecycleObservers() {
-        let center = NotificationCenter.default
-        lifecycleObservers.append(
-            center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    let pipActive = self.pipController?.isPictureInPictureActive ?? false
-                    if !pipActive, self.player?.timeControlStatus == .playing {
-                        self.videoView.playerLayer.player = nil
-                        self.isDetachedForBackgroundAudio = true
-                    }
-                }
-            }
-        )
-        lifecycleObservers.append(
-            center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let self, self.isDetachedForBackgroundAudio else { return }
-                    self.videoView.playerLayer.player = self.player
-                    self.isDetachedForBackgroundAudio = false
-                }
-            }
-        )
-    }
-
     private func pin(_ child: UIView, to container: UIView) {
         NSLayoutConstraint.activate([
             child.leadingAnchor.constraint(equalTo: container.leadingAnchor),
@@ -634,245 +331,61 @@ final class IOSPlayerViewController: UIViewController {
         ])
     }
 
-    // MARK: - DEBUG 诊断辅助（仅供 PlayerDebugHooks 编译使用）
+    // MARK: - 兼容接口（供调试钩子使用）
+
+    func toggleFullscreen() {}
+    func togglePictureInPicture() {}
 
     var debugOverlayDescription: String {
-        "stage=\(stageView.bounds) fullscreen=\(isFullscreen) pip=\(pipController?.isPictureInPictureActive ?? false)"
+        "nativeAVKit fullscreen=\(isFullscreen)"
     }
 
     func debugDumpLayerOrder() -> String {
-        stageView.subviews.map { "\(type(of: $0))(\($0.frame))" }.joined(separator: " -> ")
+        avPlayerVC.contentOverlayView?.subviews.map { "\(type(of: $0))(\($0.frame))" }.joined(separator: " -> ") ?? ""
     }
 
-    func debugStartPictureInPicture() {
-        pipController?.startPictureInPicture()
-    }
-
-    func debugStopPictureInPicture() {
-        pipController?.stopPictureInPicture()
-    }
+    func debugStartPictureInPicture() {}
+    func debugStopPictureInPicture() {}
 }
 
 // MARK: - UIGestureRecognizerDelegate
 
 extension IOSPlayerViewController: UIGestureRecognizerDelegate {
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if model.isBarShown, model.barTop > 0 {
-            let point = touch.location(in: stageView)
-            if point.y >= model.barTop {
-                return false
-            }
-        }
-        return true
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
     }
 }
 
-// MARK: - AVPictureInPictureControllerDelegate
+// MARK: - AVPlayerViewControllerDelegate（100% 公开 API 全屏生命周期同步）
 
-extension IOSPlayerViewController: @preconcurrency AVPictureInPictureControllerDelegate {
-    func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        model.setPictureInPictureActive(true)
-    }
-
-    func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        model.setPictureInPictureActive(false)
-    }
-
-    func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        model.setPictureInPictureActive(false)
-    }
-
-    func pictureInPictureController(
-        _ pictureInPictureController: AVPictureInPictureController,
-        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+extension IOSPlayerViewController: AVPlayerViewControllerDelegate {
+    nonisolated func playerViewController(
+        _ playerViewController: AVPlayerViewController,
+        willBeginFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator
     ) {
-        completionHandler(true)
-    }
-}
-
-// MARK: - 全屏容器与弹簧缩放转场（100% 公开 UIKit API）
-
-@MainActor
-private final class FullscreenPlayerViewController: UIViewController, UIViewControllerTransitioningDelegate {
-    let stageView: UIView
-    weak var controlsHost: UIViewController?
-    weak var sourceContainer: UIView?
-    let sourceFrameInWindow: CGRect
-    let onEnterComplete: () -> Void
-    let onDismissComplete: () -> Void
-
-    init(stageView: UIView,
-         controlsHost: UIViewController?,
-         sourceContainer: UIView,
-         sourceFrameInWindow: CGRect,
-         onEnterComplete: @escaping () -> Void,
-         onDismissComplete: @escaping () -> Void) {
-        self.stageView = stageView
-        self.controlsHost = controlsHost
-        self.sourceContainer = sourceContainer
-        self.sourceFrameInWindow = sourceFrameInWindow
-        self.onEnterComplete = onEnterComplete
-        self.onDismissComplete = onDismissComplete
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    override var prefersStatusBarHidden: Bool { true }
-    override var prefersHomeIndicatorAutoHidden: Bool { true }
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .allButUpsideDown }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = .black
-    }
-
-    func attachStageFullBounds() {
-        stageView.removeFromSuperview()
-        stageView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stageView)
-        NSLayoutConstraint.activate([
-            stageView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            stageView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            stageView.topAnchor.constraint(equalTo: view.topAnchor),
-            stageView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
-        view.layoutIfNeeded()
-        if let host = controlsHost, host.parent !== self {
-            host.willMove(toParent: nil)
-            host.removeFromParent()
-            addChild(host)
-            host.didMove(toParent: self)
+        Task { @MainActor [weak self] in
+            self?.isFullscreen = true
+            PlayerPresentationState.shared.setFullscreen(true)
         }
     }
 
-    func detachControlsHost() {
-        if let host = controlsHost, host.parent === self {
-            host.willMove(toParent: nil)
-            host.removeFromParent()
-        }
-    }
-
-    func animationController(forPresented presented: UIViewController,
-                             presenting: UIViewController,
-                             source: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-        FullscreenZoomAnimator(presenting: true, owner: self)
-    }
-
-    func animationController(forDismissed dismissed: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-        FullscreenZoomAnimator(presenting: false, owner: self)
-    }
-}
-
-private final class FullscreenZoomAnimator: NSObject, UIViewControllerAnimatedTransitioning {
-    let presenting: Bool
-    weak var owner: FullscreenPlayerViewController?
-
-    init(presenting: Bool, owner: FullscreenPlayerViewController) {
-        self.presenting = presenting
-        self.owner = owner
-    }
-
-    func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
-        UIAccessibility.isReduceMotionEnabled ? 0.16 : 0.36
-    }
-
-    func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
-        guard let owner else {
-            transitionContext.completeTransition(false)
-            return
-        }
-        let container = transitionContext.containerView
-        let duration = transitionDuration(using: transitionContext)
-
-        if presenting {
-            guard let toView = transitionContext.view(forKey: .to) else {
-                transitionContext.completeTransition(false)
-                return
-            }
-            toView.frame = container.bounds
-            toView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            toView.alpha = 0
-            container.addSubview(toView)
-
-            // Safari 同款渐暗黑底：随着画面从页内放大平滑淡入纯黑背景
-            let backdrop = UIView(frame: container.bounds)
-            backdrop.backgroundColor = .black
-            backdrop.alpha = 0
-            container.addSubview(backdrop)
-
-            let stage = owner.stageView
-            let startFrame = container.convert(owner.sourceFrameInWindow, from: nil)
-            let isIPadWide = UIDevice.current.userInterfaceIdiom == .pad && container.bounds.width >= 820
-            stage.removeFromSuperview()
-            stage.translatesAutoresizingMaskIntoConstraints = true
-            stage.frame = startFrame
-            stage.layer.cornerCurve = .continuous
-            stage.layer.cornerRadius = isIPadWide ? 20 : 0
-            stage.layoutIfNeeded()
-            container.addSubview(stage)
-
-            // 临界阻尼弹簧（dampingRatio = 1.0）：与 Safari / AVKit 全屏一致，圆角 20→0 平滑展开
-            let animator = UIViewPropertyAnimator(duration: duration, dampingRatio: 1.0) {
-                backdrop.alpha = 1
-                stage.frame = container.bounds
-                stage.layer.cornerRadius = 0
-                stage.layoutIfNeeded()
-            }
-            animator.addCompletion { _ in
-                toView.alpha = 1
-                backdrop.removeFromSuperview()
-                owner.attachStageFullBounds()
-                owner.onEnterComplete()
-                transitionContext.completeTransition(!transitionContext.transitionWasCancelled)
-            }
-            animator.startAnimation()
-        } else {
-            guard let fromView = transitionContext.view(forKey: .from) else {
-                owner.onDismissComplete()
-                transitionContext.completeTransition(false)
-                return
-            }
-            let targetFrame: CGRect = {
-                if let src = owner.sourceContainer, src.window != nil {
-                    return container.convert(src.convert(src.bounds, to: nil), from: nil)
+    nonisolated func playerViewController(
+        _ playerViewController: AVPlayerViewController,
+        willEndFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator
+    ) {
+        let wasPlaying = MainActor.assumeIsolated { self.player?.timeControlStatus == .playing }
+        coordinator.animate(alongsideTransition: nil) { [weak self] context in
+            guard !context.isCancelled else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isFullscreen = false
+                PlayerPresentationState.shared.setFullscreen(false)
+                // 系统退出全屏后保持原先播放状态，避免意外暂停
+                if wasPlaying, self.player?.timeControlStatus != .playing {
+                    self.player?.play()
                 }
-                return container.convert(owner.sourceFrameInWindow, from: nil)
-            }()
-
-            // 先铺一层纯黑渐隐底，隐藏 fromView，画面从全屏平滑缩回底层详情页里的精确落点
-            let backdrop = UIView(frame: container.bounds)
-            backdrop.backgroundColor = .black
-            backdrop.alpha = 1
-            container.addSubview(backdrop)
-
-            let stage = owner.stageView
-            let currentFrame = stage.convert(stage.bounds, to: container)
-            let isIPadWide = UIDevice.current.userInterfaceIdiom == .pad && container.bounds.width >= 820
-            stage.removeFromSuperview()
-            stage.translatesAutoresizingMaskIntoConstraints = true
-            stage.frame = currentFrame
-            stage.layer.cornerCurve = .continuous
-            stage.layer.cornerRadius = 0
-            stage.layoutIfNeeded()
-            container.addSubview(stage)
-            fromView.alpha = 0
-
-            let animator = UIViewPropertyAnimator(duration: duration, dampingRatio: 1.0) {
-                backdrop.alpha = 0
-                stage.frame = targetFrame
-                stage.layer.cornerRadius = isIPadWide ? 20 : 0
-                stage.layoutIfNeeded()
             }
-            animator.addCompletion { _ in
-                stage.layer.cornerRadius = 0
-                backdrop.removeFromSuperview()
-                fromView.removeFromSuperview()
-                owner.onDismissComplete()
-                transitionContext.completeTransition(!transitionContext.transitionWasCancelled)
-            }
-            animator.startAnimation()
         }
     }
 }

@@ -610,10 +610,12 @@ struct VideoDetailView: View {
     }
 
     #if os(iOS)
-    /// iPad 宽屏左栏卡片化信息组：标题/UP 主/操作栏/发弹幕归为主卡片，简介/选集/相关推荐各成柔和同心圆角面板。
+    /// iPad 宽屏左栏卡片化信息组：标题/UP 主/操作栏/播放控制行/发弹幕归为主卡片，简介/选集/相关推荐各成柔和同心圆角面板。
     @ViewBuilder
     private func iPadInfoSections(_ view: VideoDetailData.VideoView) -> some View {
         VStack(alignment: .leading, spacing: 14) {
+            playbackToolbar
+
             Text(view.title)
                 .font(.title2.bold())
                 .textSelection(.enabled)
@@ -1108,15 +1110,83 @@ struct VideoDetailView: View {
         player.state == .ready && player.player != nil && !playbackWindow.isOpen
     }
 
-    /// 视频下方那一行（仅 macOS）：观看人数、弹幕开关、分离窗口与清晰度切换。
-    ///
-    /// iOS 上这一行整行不再出现：弹幕开关、弹幕设置、画质、倍速都已经收进画面里的
-    /// 控制栏（见 `IOSPlayerControlOverlay`），观看人数画在画面左上角，再留一行就是
-    /// 同一批功能摆两处。macOS 保持原样。
+    /// 视频下方控制工具行：在线人数、弹幕开关、弹幕设置与清晰度切换（iOS 与 macOS 共用，配合原生 AVPlayerViewController 使用）。
     @ViewBuilder
     private var playbackToolbar: some View {
         #if os(iOS)
-        EmptyView()
+        if player.player != nil {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    if let text = player.onlineText {
+                        Label("\(text) 人在看", systemImage: "person.2.fill")
+                            .font(.caption.weight(.medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(Color.primary.opacity(0.06)))
+                    }
+
+                    Button {
+                        danmakuEnabled.toggle()
+                    } label: {
+                        Label(danmakuEnabled ? "弹幕 开" : "弹幕 关",
+                              systemImage: danmakuEnabled ? "text.bubble.fill" : "text.bubble")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(danmakuEnabled ? Color.accentColor : Color.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(danmakuEnabled ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06)))
+                    }
+                    .buttonStyle(.plain)
+                    .sensoryFeedback(.selection, trigger: danmakuEnabled)
+
+                    Button {
+                        showDanmakuSettings = true
+                    } label: {
+                        Label("弹幕设置", systemImage: "slider.horizontal.3")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(Color.primary.opacity(0.06)))
+                    }
+                    .buttonStyle(.plain)
+                    .popover(isPresented: $showDanmakuSettings, arrowEdge: .bottom) {
+                        DanmakuSettingsCard()
+                            .biliPresentationCompactPopover()
+                    }
+
+                    if !player.qualities.isEmpty {
+                        Menu {
+                            ForEach(player.qualities) { quality in
+                                Button {
+                                    Task { await player.selectQuality(quality) }
+                                } label: {
+                                    if quality.id == player.currentQualityId {
+                                        Label(quality.name, systemImage: "checkmark")
+                                    } else {
+                                        Text(quality.name)
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "sparkles.tv")
+                                Text(player.currentQualityName ?? "清晰度")
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2)
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(Color.primary.opacity(0.06)))
+                        }
+                    }
+                }
+            }
+        }
         #else
         if player.player != nil {
             HStack(spacing: 16) {
