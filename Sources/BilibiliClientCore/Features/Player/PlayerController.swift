@@ -66,12 +66,17 @@ final class PlayerController: ObservableObject {
     private(set) var cid = 0
     private var loadedKey: String?
     private var reportTask: Task<Void, Never>?
-    /// 播放监控：只为系统"正在播放"上报（控制中心/媒体键）与失败自愈服务的时间/状态观察者
+    /// 播放监控：只为系统"正在播放"上报（控制中心/媒体键）、缓冲自愈与失败降级服务
     private var playbackObserver: Any?
     private var statusObservation: NSKeyValueObservation?
     private var itemStatusObservation: NSKeyValueObservation?
+    private var keepUpObservation: NSKeyValueObservation?
+    private var stallObserver: NSObjectProtocol?
     private var durationObservation: NSKeyValueObservation?
     private var hasAttemptedMP4Fallback = false
+    /// Seek 合并控制：拖动/连点期间只保留最新目标，避免多个 AVPlayer.seek 串行排队卡死
+    private var isSeekInFlight = false
+    private var pendingSeekTarget: (seconds: Double, exact: Bool)?
     /// F9 / 右方向键长按 2 倍速快进的状态（恢复按下前的播放状态用）
     private var holdActive = false
     private var rateBeforeHold: Float = 1
@@ -171,36 +176,64 @@ final class PlayerController: ObservableObject {
         }
     }
 
-    /// 进入长按 2 倍速快进（与右方向键长按一致）
+    /// 进入长按 2 倍速快进：拉大前瞻缓冲至 30s 并关闭等待降速，彻底防止 2× 播几秒后缓冲耗尽卡死。
     func beginHoldFastForward() {
         guard let player, !holdActive else { return }
         holdActive = true
-        rateBeforeHold = player.rate
-        wasPlayingBeforeHold = player.timeControlStatus == .playing
-        if wasPlayingBeforeHold {
-            player.rate = 2
-        } else {
-            player.playImmediately(atRate: 2)
-        }
+        rateBeforeHold = speed
+        wasPlayingBeforeHold = player.timeControlStatus != .paused
+        player.currentItem?.preferredForwardBufferDuration = 30.0
+        player.automaticallyWaitsToMinimizeStalling = false
+        player.playImmediately(atRate: 2.0)
     }
 
-    /// 结束长按快进：恢复按住前的播放状态
+    /// 结束长按快进：恢复前瞻缓冲与按住前的播放状态（若此前在播则立即以原速续播，绝不僵在暂停/缓冲态）。
     func endHoldFastForward() {
         guard let player, holdActive else { return }
         holdActive = false
+        player.currentItem?.preferredForwardBufferDuration = 20.0
+        player.automaticallyWaitsToMinimizeStalling = true
         if wasPlayingBeforeHold {
-            player.rate = rateBeforeHold > 0 ? rateBeforeHold : 1
+            let targetRate = rateBeforeHold > 0 ? rateBeforeHold : 1.0
+            player.playImmediately(atRate: targetRate)
         } else {
             player.pause()
         }
     }
 
-    func seek(to seconds: Double) {
-        guard let player else { return }
-        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
-                    toleranceBefore: .zero,
-                    toleranceAfter: .zero)
-        SystemMediaCenter.shared.syncNowPlaying(force: true)
+    /// 快速跳转进度：默认允许 0.6s 关键帧容差（对齐 Safari / YouTube，秒级吸附最近 IDR 帧，
+    /// 避免 HLS fMP4 逐帧解码整段 5 秒 GOP 导致的漫长黑屏加载），并自动合并连续触发的 seek。
+    func seek(to seconds: Double, exact: Bool = false) {
+        guard player != nil else { return }
+        let clamped = max(seconds, 0)
+        if isSeekInFlight {
+            pendingSeekTarget = (clamped, exact)
+            return
+        }
+        performSeek(to: clamped, exact: exact)
+    }
+
+    private func performSeek(to seconds: Double, exact: Bool) {
+        guard let player else {
+            isSeekInFlight = false
+            pendingSeekTarget = nil
+            return
+        }
+        isSeekInFlight = true
+        let target = CMTime(seconds: seconds, preferredTimescale: 600)
+        let tolerance = exact ? CMTime.zero : CMTime(seconds: 0.6, preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isSeekInFlight = false
+                if let next = self.pendingSeekTarget {
+                    self.pendingSeekTarget = nil
+                    self.performSeek(to: next.seconds, exact: next.exact)
+                } else {
+                    SystemMediaCenter.shared.syncNowPlaying(force: true)
+                }
+            }
+        }
     }
 
     func skip(by seconds: Double) {
@@ -398,8 +431,9 @@ final class PlayerController: ObservableObject {
             let (videoMedia, audioMedia) = try await (videoMediaTask, audioMediaTask)
             let asset = dashLoader.makeAsset(video: videoMedia, audio: audioMedia)
             let item = AVPlayerItem(asset: asset)
-            // 降低首帧起播缓冲阈值：拿到首片即刻出画，同时保持防卡顿
-            item.preferredForwardBufferDuration = 2.0
+            // 起播阶段用 1.5s 低门槛秒出首帧，进入播放态后由观察者自动扩至 20s 顺滑缓冲
+            item.preferredForwardBufferDuration = 1.5
+            item.audioTimePitchAlgorithm = .timeDomain
             let newPlayer = AVPlayer(playerItem: item)
             newPlayer.automaticallyWaitsToMinimizeStalling = true
             newPlayer.biliDefaultRate = speed
@@ -483,8 +517,16 @@ final class PlayerController: ObservableObject {
                 SystemMediaCenter.shared.syncNowPlaying()
             }
         }
-        statusObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { _, _ in
-            Task { @MainActor in
+        statusObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] target, _ in
+            let isPlaying = target.timeControlStatus == .playing
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                // 首帧出画进入播放态后，立即将前瞻缓冲从 1.5s 扩到 20s，大幅提升播放丝滑度与 2× 快进稳定性
+                if isPlaying, !self.holdActive,
+                   let item = self.player?.currentItem,
+                   item.preferredForwardBufferDuration < 15.0 {
+                    item.preferredForwardBufferDuration = 20.0
+                }
                 SystemMediaCenter.shared.syncNowPlaying(force: true)
             }
         }
@@ -498,6 +540,31 @@ final class PlayerController: ObservableObject {
             let errText = item.error?.localizedDescription ?? "播放器加载失败"
             Task { @MainActor [weak self] in
                 await self?.handlePlayerItemFailed(errText)
+            }
+        }
+        // 缓冲恢复自愈：若 2× 快进或短暂网络抖动导致停顿，缓冲就绪瞬间立刻自动续播，防止莫名卡死
+        keepUpObservation = player.currentItem?.observe(\.isPlaybackLikelyToKeepUp, options: [.new]) { [weak self] item, _ in
+            guard item.isPlaybackLikelyToKeepUp else { return }
+            Task { @MainActor [weak self] in
+                guard let self, let player = self.player else { return }
+                if self.holdActive, player.timeControlStatus != .playing {
+                    player.playImmediately(atRate: 2.0)
+                } else if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                    player.playImmediately(atRate: self.speed)
+                }
+            }
+        }
+        if let item = player.currentItem {
+            stallObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemPlaybackStalled,
+                object: item,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, let player = self.player else { return }
+                    let targetRate: Float = self.holdActive ? 2.0 : self.speed
+                    player.playImmediately(atRate: targetRate)
+                }
             }
         }
         startSponsorMonitoring()
@@ -542,8 +609,16 @@ final class PlayerController: ObservableObject {
         statusObservation = nil
         itemStatusObservation?.invalidate()
         itemStatusObservation = nil
+        keepUpObservation?.invalidate()
+        keepUpObservation = nil
+        if let stallObserver {
+            NotificationCenter.default.removeObserver(stallObserver)
+        }
+        stallObserver = nil
         durationObservation?.invalidate()
         durationObservation = nil
+        isSeekInFlight = false
+        pendingSeekTarget = nil
         stopSponsorMonitoring()
     }
 

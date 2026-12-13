@@ -34,7 +34,7 @@ enum DanmakuSpeed: String, CaseIterable, Identifiable {
     }
 }
 
-/// 一条弹幕的排版模型（单遍 CoreText 描边填充，CPU 较旧版 9 遍绘制降 4–8 倍）。
+/// 一条弹幕的排版模型（纯原生 CoreText 双通道外描边 + 实心填充，零内侵重影，120Hz Retina 锐利清晰）。
 final class BilibiliDanmakuModel: @unchecked Sendable {
     static let fixedDuration: Double = 4.5
 
@@ -44,8 +44,10 @@ final class BilibiliDanmakuModel: @unchecked Sendable {
     let displayTime: Double
     let type: DanmakuBulletKind
 
-    /// 单遍描边+填充的预排版 CTLine（负数 strokeWidth 表示同时描边与填充）。
-    let line: CTLine
+    /// 外描边通道（正值 strokeWidth 仅画轮廓，配合 kCGLineJoinRound 消除尖刺）
+    let strokeLine: CTLine
+    /// 实心填充通道（覆盖在外描边之上，100% 吃掉向内溢出的一半黑边，彻底消除笔画重影/空心感）
+    let fillLine: CTLine
     let textOrigin: CGPoint
     let fontSize: CGFloat
     var renderScale: CGFloat
@@ -65,18 +67,23 @@ final class BilibiliDanmakuModel: @unchecked Sendable {
         self.fontSize = fontSize
 
         let font = PlatformFont.systemFont(ofSize: fontSize, weight: .semibold)
-        let attributes: [NSAttributedString.Key: Any] = [
+        let strokeAttributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .strokeColor: PlatformColor.black.withAlphaComponent(0.90),
+            // 正值 = 仅描边不填充；随后实心填充盖在正上方，只留外部一半形成锐利纯外描边
+            .strokeWidth: 4.0,
+        ]
+        let fillAttributes: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: Self.color(from: item.color),
-            .strokeColor: PlatformColor.black.withAlphaComponent(0.85),
-            // 负值让 CoreText 一次 `CTLineDraw` 同时完成外描边与文字内部填充
-            .strokeWidth: -2.8,
         ]
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: item.text, attributes: attributes))
-        self.line = line
+        let strokeLine = CTLineCreateWithAttributedString(NSAttributedString(string: item.text, attributes: strokeAttributes))
+        let fillLine = CTLineCreateWithAttributedString(NSAttributedString(string: item.text, attributes: fillAttributes))
+        self.strokeLine = strokeLine
+        self.fillLine = fillLine
 
-        let bounds = CTLineGetBoundsWithOptions(line, [])
-        let pad = max(1.5, fontSize * 0.08)
+        let bounds = CTLineGetBoundsWithOptions(fillLine, .useGlyphPathBounds)
+        let pad = max(3.5, fontSize * 0.16)
         self.textOrigin = CGPoint(x: pad - bounds.origin.x, y: pad - bounds.origin.y)
         self.size = CGSize(width: ceil(bounds.width + pad * 2),
                            height: ceil(bounds.height + pad * 2))
@@ -136,8 +143,24 @@ enum DanmakuTextRenderer {
         context.scaleBy(x: scale, y: scale)
         context.setAllowsAntialiasing(true)
         context.setShouldAntialias(true)
+        context.setAllowsFontSmoothing(false)
+        context.setShouldSmoothFonts(false)
+        context.setLineJoin(.round)
+        context.setLineCap(.round)
+        context.setMiterLimit(2.0)
+
+        // Pass 1：柔和投影 + 纯外描边（圆角连接，彻底消除汉字笔画交叉处的尖刺）
+        context.saveGState()
+        context.setShadow(offset: CGSize(width: 0, height: -0.8),
+                          blur: 1.6,
+                          color: PlatformColor.black.withAlphaComponent(0.65).cgColor)
         context.textPosition = model.textOrigin
-        CTLineDraw(model.line, context)
+        CTLineDraw(model.strokeLine, context)
+        context.restoreGState()
+
+        // Pass 2：纯净实心字形覆盖在正上方，100% 吃掉向内溢出的半边黑框，笔画锐利零重影
+        context.textPosition = model.textOrigin
+        CTLineDraw(model.fillLine, context)
         return context.makeImage()
     }
 }

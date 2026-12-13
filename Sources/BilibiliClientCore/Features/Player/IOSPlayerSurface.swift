@@ -447,17 +447,13 @@ final class IOSPlayerViewController: UIViewController {
         lightHaptic.impactOccurred()
         if !model.isLive && location.x < width * 0.28 {
             let target = max((player?.currentTime().seconds ?? 0) - 15, 0)
-            player?.seek(to: CMTime(seconds: target, preferredTimescale: 600),
-                         toleranceBefore: .zero,
-                         toleranceAfter: .zero)
+            model.seek(to: target)
             model.showTransientHUD(.toast(text: "快退 15 秒", symbol: "gobackward.15"))
         } else if !model.isLive && location.x > width * 0.72 {
             let duration = player?.currentItem?.duration.seconds ?? .infinity
             let current = player?.currentTime().seconds ?? 0
             let target = duration.isFinite ? min(current + 15, duration) : current + 15
-            player?.seek(to: CMTime(seconds: target, preferredTimescale: 600),
-                         toleranceBefore: .zero,
-                         toleranceAfter: .zero)
+            model.seek(to: target)
             model.showTransientHUD(.toast(text: "快进 15 秒", symbol: "goforward.15"))
         } else {
             model.togglePlay()
@@ -544,9 +540,7 @@ final class IOSPlayerViewController: UIViewController {
                 let span = min(max(duration, 30), 150)
                 let delta = Double(translation.x / width) * span
                 let target = min(max(startTime + delta, 0), duration)
-                player?.seek(to: CMTime(seconds: target, preferredTimescale: 600),
-                             toleranceBefore: .zero,
-                             toleranceAfter: .zero)
+                model.seek(to: target)
                 lightHaptic.impactOccurred()
             }
             panMode = .undecided

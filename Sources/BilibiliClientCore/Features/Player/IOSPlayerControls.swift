@@ -399,6 +399,13 @@ final class IOSPlayerBarModel: ObservableObject {
     ///   栏上那颗按钮、空格键这类「用户正在操作控制栏」的路径要传 true；
     ///   双击画面这种纯播放控制手势传 false——用户没要求看控制栏，
     ///   唤出来只会盖住画面（`pokeActivity` 还会重置收起计时，等于强行续命）。
+    func seek(to seconds: Double) {
+        let clamped = max(seconds, 0)
+        position = clamped
+        config.onSeek(clamped)
+        pokeActivity()
+    }
+
     func togglePlay(pokingActivity: Bool = true) {
         config.onTogglePlay()
         if pokingActivity {

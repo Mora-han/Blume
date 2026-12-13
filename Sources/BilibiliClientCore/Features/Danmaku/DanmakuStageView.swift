@@ -94,8 +94,33 @@ final class DanmakuStageView: PlatformView {
 
     private var appliedSpeed: Float = 1.0
     private var liveBullets: [LiveBullet] = []
+    /// 复用离屏 `CALayer` 对象池，避免 120Hz 高密度弹幕期间频繁分配/释放图层对象
+    private var layerPool: [CALayer] = []
+    private static let maxPoolSize = 96
     private var floatingTrackCount = 1
     private var fixedTrackCount = 1
+
+    private func dequeueLayer() -> CALayer {
+        if let reused = layerPool.popLast() {
+            reused.removeAllAnimations()
+            reused.contents = nil
+            reused.opacity = 1
+            return reused
+        }
+        let layer = CALayer()
+        layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        layer.allowsEdgeAntialiasing = false
+        return layer
+    }
+
+    private func recycleLayer(_ layer: CALayer) {
+        layer.removeAllAnimations()
+        layer.removeFromSuperlayer()
+        layer.contents = nil
+        if layerPool.count < Self.maxPoolSize {
+            layerPool.append(layer)
+        }
+    }
 
     /// 所有弹幕统一使用有界并发后台队列栅格化，防止高密度弹幕引发线程爆炸。
     private static let renderQueue = DispatchQueue(
@@ -238,8 +263,7 @@ final class DanmakuStageView: PlatformView {
         liveBullets.removeAll { bullet in
             let expired = now >= bullet.startTime + bullet.duration
             if expired {
-                bullet.layer.removeAllAnimations()
-                bullet.layer.removeFromSuperlayer()
+                recycleLayer(bullet.layer)
             }
             return expired
         }
@@ -263,10 +287,9 @@ final class DanmakuStageView: PlatformView {
             return false
         }
 
-        let bulletLayer = CALayer()
+        let bulletLayer = dequeueLayer()
         bulletLayer.bounds = CGRect(origin: .zero, size: model.size)
         bulletLayer.contentsScale = model.renderScale
-        bulletLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
 
         let y = yForTrack(trackIndex, kind: model.type)
         let remaining = duration * (1.0 - progress)
@@ -359,7 +382,17 @@ final class DanmakuStageView: PlatformView {
             }
         }
         if isOverlap {
-            return Int.random(in: 0..<count)
+            // 允许重叠时优先挑当前最不拥挤的轨道，避免随机把新弹幕直接糊在最密的那一行
+            var bestTrack = 0
+            var bestCount = Int.max
+            for track in 0..<count {
+                let c = liveBullets.reduce(0) { $0 + ($1.kind == model.type && $1.trackIndex == track ? 1 : 0) }
+                if c < bestCount {
+                    bestCount = c
+                    bestTrack = track
+                }
+            }
+            return bestTrack
         }
         return nil
     }
@@ -379,6 +412,7 @@ final class DanmakuStageView: PlatformView {
         case .top, .bottom:
             return false
         case .floating:
+            let minGap: CGFloat = 24
             let newLeadX = stageWidth - (stageWidth + newWidth) * CGFloat(progress)
             let newTailX = newLeadX + newWidth
             for peer in peers {
@@ -386,14 +420,14 @@ final class DanmakuStageView: PlatformView {
                 let peerLeadX = stageWidth - CGFloat(elapsed) * peer.speedPxPerSec
                 let peerTailX = peerLeadX + peer.model.size.width
                 // 当前时刻物理重叠或间距不足
-                if newLeadX < peerTailX + 12 && newTailX + 12 > peerLeadX {
+                if newLeadX < peerTailX + minGap && newTailX + minGap > peerLeadX {
                     return false
                 }
                 // 追尾检查：新弹幕更快时，检查在旧弹幕离开左边缘前会不会追上
                 if newSpeed > peer.speedPxPerSec && newLeadX >= peerTailX {
                     let peerRemaining = max(peer.duration - elapsed, 0)
                     let gap = newLeadX - peerTailX
-                    if CGFloat(peerRemaining) * (newSpeed - peer.speedPxPerSec) > gap - 12 {
+                    if CGFloat(peerRemaining) * (newSpeed - peer.speedPxPerSec) > gap - minGap {
                         return false
                     }
                 }
@@ -423,8 +457,7 @@ final class DanmakuStageView: PlatformView {
     private func removeBullets(of kind: DanmakuBulletKind) {
         liveBullets.removeAll { bullet in
             guard bullet.kind == kind else { return false }
-            bullet.layer.removeAllAnimations()
-            bullet.layer.removeFromSuperlayer()
+            recycleLayer(bullet.layer)
             return true
         }
     }
