@@ -103,6 +103,7 @@ final class IOSPlayerViewController: UIViewController {
 
     private var panMode: PanMode = .undecided
     private var panStartPoint: CGPoint = .zero
+    private var lastPanSeekAt: CFTimeInterval = 0
     private lazy var hiddenVolumeView: MPVolumeView = {
         let v = MPVolumeView(frame: CGRect(x: -1000, y: -1000, width: 1, height: 1))
         v.alpha = 0.001
@@ -523,6 +524,12 @@ final class IOSPlayerViewController: UIViewController {
                 let delta = Double(translation.x / width) * span
                 let target = min(max(startTime + delta, 0), duration)
                 model.setGestureHUD(.scrub(target: target, duration: duration, delta: target - startTime))
+                // 随拉随放：横滑期间每 120ms 实时刷新关键帧画面
+                let now = CACurrentMediaTime()
+                if now - lastPanSeekAt >= 0.12 {
+                    lastPanSeekAt = now
+                    model.seek(to: target)
+                }
             case .brightness(let startValue):
                 let height = max(stageView.bounds.height, 160)
                 let next = min(max(startValue - Double(translation.y / height), 0), 1)

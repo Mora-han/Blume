@@ -58,7 +58,7 @@ final class PlayerController: ObservableObject {
         let name: String
     }
 
-    private let dashLoader = DASHResourceLoader.shared
+    private let dashLoader = DASHStreamEngine.shared
     private let service = VideoService()
     private var aid = 0
     private var bvid = ""
@@ -176,21 +176,23 @@ final class PlayerController: ObservableObject {
         }
     }
 
-    /// 进入长按 2 倍速快进：拉大前瞻缓冲至 30s 并关闭等待降速，彻底防止 2× 播几秒后缓冲耗尽卡死。
+    /// 进入长按 2 倍速快进：扩宽流媒体预取窗口至 5 片 + 前瞻缓冲 30s，彻底防止 2× 播几秒后缓冲耗尽卡死。
     func beginHoldFastForward() {
         guard let player, !holdActive else { return }
         holdActive = true
         rateBeforeHold = speed
         wasPlayingBeforeHold = player.timeControlStatus != .paused
+        dashLoader.setFastForwardMode(true)
         player.currentItem?.preferredForwardBufferDuration = 30.0
         player.automaticallyWaitsToMinimizeStalling = false
         player.playImmediately(atRate: 2.0)
     }
 
-    /// 结束长按快进：恢复前瞻缓冲与按住前的播放状态（若此前在播则立即以原速续播，绝不僵在暂停/缓冲态）。
+    /// 结束长按快进：恢复预取窗口与按住前的播放状态（若此前在播则立即以原速续播，绝不僵在暂停/缓冲态）。
     func endHoldFastForward() {
         guard let player, holdActive else { return }
         holdActive = false
+        dashLoader.setFastForwardMode(false)
         player.currentItem?.preferredForwardBufferDuration = 20.0
         player.automaticallyWaitsToMinimizeStalling = true
         if wasPlayingBeforeHold {
@@ -201,11 +203,11 @@ final class PlayerController: ObservableObject {
         }
     }
 
-    /// 快速跳转进度：默认允许 0.6s 关键帧容差（对齐 Safari / YouTube，秒级吸附最近 IDR 帧，
-    /// 避免 HLS fMP4 逐帧解码整段 5 秒 GOP 导致的漫长黑屏加载），并自动合并连续触发的 seek。
+    /// 随拉随放快速跳转：立刻通知 `DASHStreamEngine` 抢跑预热目标分片，并与 `AVPlayer` 关键帧跳转并行推进。
     func seek(to seconds: Double, exact: Bool = false) {
         guard player != nil else { return }
         let clamped = max(seconds, 0)
+        dashLoader.notifySeek(to: clamped)
         if isSeekInFlight {
             pendingSeekTarget = (clamped, exact)
             return
@@ -429,7 +431,7 @@ final class PlayerController: ObservableObject {
             async let videoMediaTask = Self.makeMedia(from: video)
             async let audioMediaTask = Self.makeMedia(from: audio)
             let (videoMedia, audioMedia) = try await (videoMediaTask, audioMediaTask)
-            let asset = dashLoader.makeAsset(video: videoMedia, audio: audioMedia)
+            let asset = try await dashLoader.makeAsset(video: videoMedia, audio: audioMedia)
             let item = AVPlayerItem(asset: asset)
             // 起播阶段用 1.5s 低门槛秒出首帧，进入播放态后由观察者自动扩至 20s 顺滑缓冲
             item.preferredForwardBufferDuration = 1.5
@@ -917,7 +919,7 @@ final class PlayerController: ObservableObject {
         return nil
     }
 
-    private static func makeMedia(from stream: PlayURLData.DashStream) async throws -> DASHResourceLoader.Media {
+    private static func makeMedia(from stream: PlayURLData.DashStream) async throws -> DASHStreamEngine.Media {
         guard let segmentBase = stream.segmentBase,
               let url = URL(string: stream.baseUrl.replacingOccurrences(of: "http://", with: "https://")) else {
             throw APIError.invalidResponse
@@ -946,7 +948,7 @@ final class PlayerController: ObservableObject {
         var segments: [MediaSegment]?
         let combinedSpan = indexEnd - initStart
         if indexStart >= initStart && combinedSpan >= 0 && combinedSpan <= 512 * 1024 {
-            let (combined, _) = try await DASHResourceLoader.shared.fetchRange(
+            let (combined, _) = try await DASHStreamEngine.shared.fetchRange(
                 urls: candidateURLs,
                 range: "\(initStart)-\(indexEnd)"
             )
@@ -959,7 +961,7 @@ final class PlayerController: ObservableObject {
                     ?? Self.parseSIDXBySearching(combined, absoluteRangeStart: initStart)
             }
         } else {
-            initData = try await DASHResourceLoader.shared.fetchRange(
+            initData = try await DASHStreamEngine.shared.fetchRange(
                 urls: candidateURLs,
                 range: "\(initStart)-\(initEnd)"
             ).0
@@ -987,10 +989,11 @@ final class PlayerController: ObservableObject {
             throw APIError.biz(code: -1, message: "无法解析视频分片（DASH：sidx 与 moof 枚举均失败，index_range \(indexStart)-\(indexEnd)）")
         }
 
-        return DASHResourceLoader.Media(
+        return DASHStreamEngine.Media(
             baseURL: url,
             backupURLs: backupURLs,
             initRange: "\(initStart)-\(initEnd)",
+            initData: initData,
             segments: segments,
             bandwidth: stream.bandwidth,
             codecs: stream.codecs,

@@ -204,6 +204,7 @@ final class IOSPlayerBarModel: ObservableObject {
     private weak var player: AVPlayer?
     private var tickTimer: Timer?
     private var hideTask: Task<Void, Never>?
+    private var lastLiveScrubAt: CFTimeInterval = 0
 
     // MARK: - 派生状态
 
@@ -417,12 +418,20 @@ final class IOSPlayerBarModel: ObservableObject {
     func beginScrub() {
         isScrubbing = true
         scrubPreview = position
+        lastLiveScrubAt = 0
     }
 
     func updateScrub(_ value: Double) {
+        let clamped = max(value, 0)
         isScrubbing = true
-        scrubPreview = max(value, 0)
+        scrubPreview = clamped
         pokeActivity()
+        // 随拉随放：拖动期间按 120ms 节流实时关键帧跳转，手指滑到哪画面跟到哪
+        let now = CACurrentMediaTime()
+        if now - lastLiveScrubAt >= 0.12 {
+            lastLiveScrubAt = now
+            config.onSeek(clamped)
+        }
     }
 
     func endScrub() {
