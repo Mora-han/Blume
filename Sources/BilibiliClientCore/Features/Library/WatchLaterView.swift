@@ -106,6 +106,7 @@ struct WatchLaterView: View {
                                         viewCount: item.stat?.view ?? 0,
                                         badgeText: nil
                                     )
+                                    .equatable()
                                 }
                                 .buttonStyle(.plain)
                                 .videoHeroSource(item.bvid ?? "")

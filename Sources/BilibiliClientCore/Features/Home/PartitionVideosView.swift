@@ -45,6 +45,7 @@ struct PartitionVideosView: View {
                                     viewCount: video.stat?.view ?? 0,
                                     rank: index + 1
                                 )
+                                .equatable()
                             }
                             .buttonStyle(.plain)
                             .videoHeroSource(video.bvid ?? "")

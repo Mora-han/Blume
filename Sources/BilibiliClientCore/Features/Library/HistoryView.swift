@@ -112,6 +112,7 @@ struct HistoryView: View {
                                         viewCount: 0,
                                         badgeText: nil
                                     )
+                                    .equatable()
                                 }
                                 .buttonStyle(.plain)
                                 .videoHeroSource(item.history?.bvid ?? "")

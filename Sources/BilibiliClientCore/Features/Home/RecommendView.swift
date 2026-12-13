@@ -38,6 +38,7 @@ struct RecommendView: View {
                                     viewCount: item.stat?.view ?? 0,
                                     badgeText: item.rcmdReason?.content
                                 )
+                                .equatable()
                             }
                             .buttonStyle(.plain)
                             .videoHeroSource(item.bvid)

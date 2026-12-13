@@ -193,6 +193,8 @@ private struct HomeFeedPinchZoomModifier: ViewModifier {
     @AppStorage(SettingsShared.cardTwoColumnKey) private var twoColumnCards = false
 
     @State private var tracker = PinchGestureTracker()
+    /// 实时跟手缩放因子（仅驱动 GPU 硬件缩放层；配合 `VideoCardView.equatable()` 跳过卡片子树 diff）
+    @State private var pinchVisualScale: CGFloat = 1.0
     @State private var hudText: String?
     @State private var hudHideTask: Task<Void, Never>?
     @State private var stepFeedbackCount = 0
@@ -225,21 +227,27 @@ private struct HomeFeedPinchZoomModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .scaleEffect(pinchVisualScale, anchor: .center)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
                 tracker.viewportWidth = newWidth
             }
             .simultaneousGesture(
-                MagnifyGesture(minimumScaleDelta: 0.03)
+                MagnifyGesture(minimumScaleDelta: 0.015)
                     .onChanged { value in
                         guard enabled else { return }
                         let ratio = value.magnification / max(tracker.anchorScale, 0.01)
+                        // 柔和阻尼跟手缩放（±5%），赋予实体物理张力，同时保持 120Hz GPU 丝滑变换
+                        let delta = ratio - 1.0
+                        let damped = 1.0 + max(-0.05, min(0.05, delta * 0.24))
+                        pinchVisualScale = damped
+
                         let current = currentColumns
-                        if ratio >= 1.18 {
+                        if ratio >= 1.20 {
                             // 双指张开：卡片放大 → 列数减 1
                             let next = max(HomeFeedGridMetrics.minColumns, current - 1)
                             tracker.anchorScale = value.magnification
                             applyColumnChange(from: current, to: next)
-                        } else if ratio <= 0.84 {
+                        } else if ratio <= 0.83 {
                             // 双指捏合：卡片缩小 → 列数加 1
                             let next = min(maxCols, current + 1)
                             tracker.anchorScale = value.magnification
@@ -249,6 +257,9 @@ private struct HomeFeedPinchZoomModifier: ViewModifier {
                     .onEnded { _ in
                         tracker.anchorScale = 1.0
                         tracker.hitBoundInCurrentStep = false
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                            pinchVisualScale = 1.0
+                        }
                     }
             )
             .overlay(alignment: .top) {
@@ -282,8 +293,9 @@ private struct HomeFeedPinchZoomModifier: ViewModifier {
     private func applyColumnChange(from current: Int, to next: Int) {
         if next != current {
             tracker.hitBoundInCurrentStep = false
-            withAnimation(.snappy(duration: 0.24, extraBounce: 0.0)) {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                 customColumns = next
+                pinchVisualScale = 1.0
             }
             stepFeedbackCount += 1
             showHUD(for: next)
@@ -425,6 +437,9 @@ struct VideoFeedLayout<CardContent: View, RowContent: View>: View {
                     containerWidth = newWidth
                 }
             }
+            // `@AppStorage` 跨视图同步不会携带外层 `withAnimation` 事务，
+            // 必须挂在 `LazyVGrid` 本身，卡片才会沿弹簧曲线平滑飞移到新列位置。
+            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: activeCustomColumnCount)
             .environment(\.videoCardCompact, usesCompactCardStyle)
         case .list:
             LazyVStack(spacing: 12) {

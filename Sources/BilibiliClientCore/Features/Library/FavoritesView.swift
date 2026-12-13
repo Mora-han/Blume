@@ -117,6 +117,7 @@ struct FavoritesView: View {
                                         viewCount: media.cntInfo?.play ?? 0,
                                         badgeText: nil
                                     )
+                                    .equatable()
                                 }
                                 .buttonStyle(.plain)
                                 .videoHeroSource(media.bvid ?? "")
