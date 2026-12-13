@@ -49,9 +49,12 @@ struct SegmentedPages: View {
             // iPad（regular 宽度）：顶栏正中央是系统悬浮 Tab Bar，将二级分段放在左上角
             // `.topBarLeading`，与顶部 Tab Bar 和右上角头像处于同一水平高度，最大化垂直屏幕利用率；
             // iPhone（compact 宽度）：Tab Bar 在底部，二级分段保持 `.principal` 居中。
+            // `.sharedBackgroundVisibility(.hidden)` 关闭 iOS 26 ToolbarItem 默认外包的那层
+            // 共享玻璃底板，避免与 `Picker(.segmented)` 自带胶囊背景叠加产生重影。
             ToolbarItem(placement: horizontalSizeClass == .regular ? .topBarLeading : .principal) {
                 TopSegmentBar(titles: titles, selection: $selection)
             }
+            .sharedBackgroundVisibility(.hidden)
         }
     }
 }
