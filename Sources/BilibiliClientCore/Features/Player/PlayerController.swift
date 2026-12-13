@@ -308,15 +308,8 @@ final class PlayerController: ObservableObject {
                    autoPlay: autoPlay)
     }
 
-    /// 播放：优先 MP4 直链（已验证稳定），拿不到再走 DASH 本地代理。
-    ///
-    /// **MP4 直链只在「平台真的按所选清晰度给流」时才用**。
-    /// `platform=html5` 的渐进式 MP4 有硬性天花板：实测前端只出 720P，
-    /// 请求 `qn=80`（1080P）时接口返回 `quality=64` + 一份 720P 的 mp4720 文件
-    /// （213 秒 / 51.9 MB ≈ 1.95 Mbps，同一视频的 DASH 1080P 是 69.8 MB ≈ 2.62 Mbps）。
-    /// 旧实现只要 `qn <= 80` 就无脑走 MP4 并把清晰度标签留在 1080P 上——于是
-    /// 「选的是 1080P、放的却是 720P」，界面上还看不出来。480P/720P60 同理（各自被降到
-    /// 360P/720P30）。现在用接口回给的实际 `quality` 做闸门：对不上就走 DASH。
+    /// 播放：已有 DASH 流时直接秒开 DASH（避免默认 1080P 时白白多发一次注定降级失败的 html5 MP4 请求）；
+    /// 仅当无 DASH 或 DASH 启动失败时才尝试 html5 MP4 直链或渐进式流兜底。
     private func play(bvid: String,
                       cid: Int,
                       qn: Int,
@@ -324,16 +317,31 @@ final class PlayerController: ObservableObject {
                       resumeAt: Double? = nil,
                       autoPlay: Bool = true) async {
         fetchOnlineCount()
-        // 1. MP4 直链：仅当平台授予的清晰度与请求的一致
+
+        // 1. 优先直走 DASH（已拿到 dashFallback，零多余 API 往返，且支持 1080P / 1080P60 / 4K）
+        var dashError: String?
+        if dashFallback.dash != nil {
+            dashError = await startDASH(dashFallback,
+                                        preferredQuality: qn,
+                                        resumeAt: resumeAt,
+                                        autoPlay: autoPlay)
+            if dashError == nil {
+                state = .ready
+                return
+            }
+        }
+
+        // 2. 兜底：MP4 直链（仅在无 DASH 或 DASH 失败时尝试）
         if qn <= 80,
            let mp4 = try? await service.playURLMP4(bvid: bvid, cid: cid, qn: qn),
            let grantedMP4 = mp4.quality,
-           grantedMP4 == qn,
            let first = mp4.durl?.first,
            let url = URL(string: first.url.replacingOccurrences(of: "http://", with: "https://")) {
             let asset = AVURLAsset(url: url, options: httpAssetOptions())
             currentQualityId = grantedMP4
-            let newPlayer = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+            let item = AVPlayerItem(asset: asset)
+            item.preferredForwardBufferDuration = 2.0
+            let newPlayer = AVPlayer(playerItem: item)
             newPlayer.automaticallyWaitsToMinimizeStalling = true
             newPlayer.biliDefaultRate = speed
             player = newPlayer
@@ -341,27 +349,19 @@ final class PlayerController: ObservableObject {
             startPlaybackMonitoring()
             state = .ready
             startReportLoop()
-            AppLog.player.info("播放源：MP4 直链 qn=\(grantedMP4) bvid=\(bvid) cid=\(cid)")
+            AppLog.player.info("播放源：MP4 直链兜底 qn=\(grantedMP4) bvid=\(bvid) cid=\(cid)")
             return
         }
 
-        // 2. DASH（唯一能给出 1080P / 1080P60 / 4K 的源）
-        if let dashError = await startDASH(dashFallback,
-                                           preferredQuality: qn,
-                                           resumeAt: resumeAt,
-                                           autoPlay: autoPlay) {
-            // 3. 在线流式兜底：本地代理直接转发 CDN 字节流（无需 sidx）
-            if await tryProgressiveStreaming(dashFallback,
-                                             preferredQuality: qn,
-                                             resumeAt: resumeAt,
-                                             autoPlay: autoPlay) {
-                state = .ready
-            } else {
-                state = .failed
-                errorMessage = "该视频暂不支持在此客户端播放（DASH：\(dashError)）"
-            }
-        } else {
+        // 3. 在线流式兜底：进程内代理转发 CDN 字节流（无需 sidx）
+        if await tryProgressiveStreaming(dashFallback,
+                                         preferredQuality: qn,
+                                         resumeAt: resumeAt,
+                                         autoPlay: autoPlay) {
             state = .ready
+        } else {
+            state = .failed
+            errorMessage = "该视频暂不支持在此客户端播放（DASH：\(dashError ?? "无可用流")）"
         }
     }
 
@@ -390,10 +390,15 @@ final class PlayerController: ObservableObject {
         // 以实际拉到的视频流为准（服务器降级时如实显示清晰度）
         currentQualityId = video.id
         do {
-            let videoMedia = try await Self.makeMedia(from: video)
-            let audioMedia = try await Self.makeMedia(from: audio)
+            // 音视频 init+sidx 并发拉取（原先串行 4 次往返压缩为并行 1 次往返）
+            async let videoMediaTask = Self.makeMedia(from: video)
+            async let audioMediaTask = Self.makeMedia(from: audio)
+            let (videoMedia, audioMedia) = try await (videoMediaTask, audioMediaTask)
             let asset = dashLoader.makeAsset(video: videoMedia, audio: audioMedia)
-            let newPlayer = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+            let item = AVPlayerItem(asset: asset)
+            // 降低首帧起播缓冲阈值：拿到首片即刻出画，同时保持防卡顿
+            item.preferredForwardBufferDuration = 2.0
+            let newPlayer = AVPlayer(playerItem: item)
             newPlayer.automaticallyWaitsToMinimizeStalling = true
             newPlayer.biliDefaultRate = speed
             player = newPlayer
@@ -800,6 +805,13 @@ final class PlayerController: ObservableObject {
               let url = URL(string: stream.baseUrl.replacingOccurrences(of: "http://", with: "https://")) else {
             throw APIError.invalidResponse
         }
+        let backupURLs: [URL] = (stream.backupUrl ?? []).compactMap {
+            URL(string: $0.replacingOccurrences(of: "http://", with: "https://"))
+        }
+        var candidateURLs = [url]
+        for backup in backupURLs where !candidateURLs.contains(backup) {
+            candidateURLs.append(backup)
+        }
 
         let initParts = segmentBase.initialization.split(separator: "-")
         let indexParts = segmentBase.indexRange.split(separator: "-")
@@ -811,20 +823,45 @@ final class PlayerController: ObservableObject {
             throw APIError.invalidResponse
         }
 
-        let (initData, _) = try await APIClient.shared.streamData(from: url, range: "\(initStart)-\(initEnd)")
+        // 合并拉取：initRange 与 indexRange 在 m4s 文件头部几乎总是紧邻（通常合计仅 3–15 KB），
+        // 一次 Range 请求同时拿到 initData + sidx，直接省去一次 CDN 往返并让 init-v/init-a 0ms 命中缓存。
+        let initData: Data
+        var segments: [MediaSegment]?
+        let combinedSpan = indexEnd - initStart
+        if indexStart >= initStart && combinedSpan >= 0 && combinedSpan <= 512 * 1024 {
+            let (combined, _) = try await DASHResourceLoader.shared.fetchRange(
+                urls: candidateURLs,
+                range: "\(initStart)-\(indexEnd)"
+            )
+            let initLen = min(initEnd - initStart + 1, combined.count)
+            initData = initLen > 0 ? combined.subdata(in: 0..<initLen) : combined
+            let sidxOffset = indexStart - initStart
+            if sidxOffset >= 0 && sidxOffset < combined.count {
+                let sidxSlice = combined.subdata(in: sidxOffset..<combined.count)
+                segments = SIDXParser.parse(sidxSlice, absoluteRangeStart: indexStart)
+                    ?? Self.parseSIDXBySearching(combined, absoluteRangeStart: initStart)
+            }
+        } else {
+            initData = try await DASHResourceLoader.shared.fetchRange(
+                urls: candidateURLs,
+                range: "\(initStart)-\(initEnd)"
+            ).0
+        }
+
         let timescale = MP4FragmentParser.timescale(inInit: initData)
 
-        // 方案 1：sidx（小范围 + 大窗口 + 从头扫，兼容 ftyp/styp 前缀）
-        var segments = try await Self.parseSIDX(url: url,
+        // 方案 1 兜底：合并窗口未命中时再走大窗口 sidx 探测
+        if segments == nil {
+            segments = try await Self.parseSIDX(url: url,
                                                 indexStart: indexStart,
                                                 indexEnd: indexEnd)
+        }
 
         // 方案 2：没有 sidx 时，直接枚举 moof/mdat 分片（不依赖 sidx）
         if segments == nil, let timescale {
             let ts = Double(timescale)
             segments = try await Self.enumerateFragments(url: url, start: indexStart, timescale: ts)
             if segments == nil {
-                // index_range 可能指向错误位置（例如服务器忽略 Range 返回了文件头），从头扫
                 segments = try await Self.enumerateFragments(url: url, start: 0, timescale: ts)
             }
         }
@@ -835,7 +872,9 @@ final class PlayerController: ObservableObject {
 
         return DASHResourceLoader.Media(
             baseURL: url,
+            backupURLs: backupURLs,
             initRange: "\(initStart)-\(initEnd)",
+            initData: initData,
             segments: segments,
             bandwidth: stream.bandwidth,
             codecs: stream.codecs,

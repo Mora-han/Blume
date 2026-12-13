@@ -285,27 +285,21 @@ struct VideoDetailView: View {
             likeCount = data.view.stat.like
             coinCount = data.view.stat.coin ?? 0
             favCount = data.view.stat.favorite ?? 0
-            if session.loggedIn {
-                async let likedTask = try? UserActionService().hasLiked(aid: data.view.aid)
-                async let coinedTask = try? UserActionService().coinCount(aid: data.view.aid)
-                async let favedTask = try? UserActionService().hasFavorite(aid: data.view.aid)
-                async let watchLaterTask = try? LibraryService().watchLater()
-                async let relationTask = try? RelationService().relation(fid: data.view.owner.mid)
-                let (likedResult, coinedResult, favedResult, watchLaterResult, relationResult) = await (likedTask, coinedTask, favedTask, watchLaterTask, relationTask)
-                liked = likedResult ?? false
-                myCoins = min(max(coinedResult ?? 0, 0), 2)
-                faved = favedResult ?? false
-                watchLaterAdded = watchLaterResult?.list.contains { $0.aid == data.view.aid || $0.bvid == data.view.bvid } ?? false
-                if let relationResult {
-                    isFollowing = relationResult.isFollowing
-                    relationLoaded = true
-                }
-            }
-            async let commentsTask: Void = loadComments(aid: data.view.aid)
-            async let playerTask: Void = player.load(aid: data.view.aid, bvid: data.view.bvid, cid: activePageCid)
-            _ = await (commentsTask, playerTask)
-            await loadDanmaku(cid: activePageCid)
-            await loadTags(aid: data.view.aid, bvid: data.view.bvid)
+
+            // 关键路径零阻塞：详情一回来立刻并发起播 + 弹幕 + 评论 + 互动状态 + TAG，
+            // 绝不再等 5 个互动接口（尤其全量稍后再看列表）返回才开始拉流！
+            let targetAid = data.view.aid
+            let targetBvid = data.view.bvid
+            let targetCid = activePageCid
+            let ownerMid = data.view.owner.mid
+
+            async let playerTask: Void = player.load(aid: targetAid, bvid: targetBvid, cid: targetCid)
+            async let danmakuTask: Void = loadDanmaku(cid: targetCid)
+            async let commentsTask: Void = loadComments(aid: targetAid)
+            async let tagsTask: Void = loadTags(aid: targetAid, bvid: targetBvid)
+            async let userStateTask: Void = loadUserInteractionState(aid: targetAid, bvid: targetBvid, ownerMid: ownerMid)
+
+            _ = await (playerTask, danmakuTask, commentsTask, tagsTask, userStateTask)
             isDetailLoadInFlight = false
             return
         } catch {
@@ -313,6 +307,26 @@ struct VideoDetailView: View {
         }
         isLoading = false
         isDetailLoadInFlight = false
+    }
+
+    /// 并行拉取当前登录用户的互动状态（点赞/投币/收藏/稍后再看/关注），不阻塞播放器首帧。
+    private func loadUserInteractionState(aid: Int, bvid: String, ownerMid: Int) async {
+        guard session.loggedIn else { return }
+        async let likedTask = try? UserActionService().hasLiked(aid: aid)
+        async let coinedTask = try? UserActionService().coinCount(aid: aid)
+        async let favedTask = try? UserActionService().hasFavorite(aid: aid)
+        async let watchLaterTask = try? LibraryService().watchLater()
+        async let relationTask = try? RelationService().relation(fid: ownerMid)
+        let (likedResult, coinedResult, favedResult, watchLaterResult, relationResult) =
+            await (likedTask, coinedTask, favedTask, watchLaterTask, relationTask)
+        liked = likedResult ?? false
+        myCoins = min(max(coinedResult ?? 0, 0), 2)
+        faved = favedResult ?? false
+        watchLaterAdded = watchLaterResult?.list.contains { $0.aid == aid || $0.bvid == bvid } ?? false
+        if let relationResult {
+            isFollowing = relationResult.isFollowing
+            relationLoaded = true
+        }
     }
 
     /// iPad 两栏布局的最小宽度。低于它就说明是「竖屏窄 iPad、分屏、Stage Manager 小窗」——
