@@ -22,8 +22,7 @@ struct DynamicFeedView: View {
     /// 「标签切回来 task 又跑了一遍」，后者绝不能重新请求。
     @State private var preparedLoginState: Bool?
     #if os(iOS)
-    @Namespace private var todayNamespace
-    @State private var expandedTodayItem: DynamicItem?
+    @State private var todayExpandRequest: TodayExpandRequest?
     #endif
 
     var body: some View {
@@ -65,8 +64,15 @@ struct DynamicFeedView: View {
             preparedLoginState = session.loggedIn
         }
         #if os(iOS)
-        .fullScreenCover(item: $expandedTodayItem) { item in
-            DynamicTodayFullScreenView(initialItem: item, namespace: todayNamespace)
+        .fullScreenCover(item: $todayExpandRequest) { req in
+            DynamicTodayHeroOverlay(request: req) {
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) {
+                    todayExpandRequest = nil
+                }
+            }
+            .presentationBackground(.clear)
         }
         #endif
     }
@@ -75,8 +81,15 @@ struct DynamicFeedView: View {
     private func dynamicRow(_ item: DynamicItem) -> some View {
         #if os(iOS)
         if item.isPureTextImagePost {
-            DynamicTodayFeedCard(item: item, namespace: todayNamespace) { tapped in
-                expandedTodayItem = tapped
+            DynamicTodayFeedCard(
+                item: item,
+                isHiddenForExpansion: todayExpandRequest?.id == item.idStr
+            ) { tapped, frame in
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) {
+                    todayExpandRequest = TodayExpandRequest(item: tapped, sourceFrame: frame)
+                }
             }
         } else {
             DynamicCardView(item: item)
