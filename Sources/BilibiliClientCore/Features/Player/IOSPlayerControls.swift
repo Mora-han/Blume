@@ -787,54 +787,46 @@ struct IOSPlayerControlOverlay: View {
         }
     }
 
-    // MARK: 底部：进度排 + 功能排
+    // MARK: 底部：统一液态玻璃悬浮控制栏（非全屏与全屏 100% 一致）
 
     private func bottomCluster(safeBottom: CGFloat, safeLeading: CGFloat, safeTrailing: CGFloat) -> some View {
-        VStack(spacing: 4) {
+        let cornerRadius: CGFloat = model.isFullscreen ? 20 : 16
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return VStack(spacing: 4) {
             if model.showTimeline {
                 progressRow
             } else {
-                // 直播没有时间轴，用同一条细线把两排隔开，栏高保持稳定
                 liveRow
             }
             functionRow
         }
-        .padding(.horizontal, model.isFullscreen ? 16 : 12)
-        .padding(.top, model.isFullscreen ? 12 : 18)
-        .padding(.bottom, model.isFullscreen ? 10 : 6)
-        .frame(maxWidth: .infinity)
+        .padding(.horizontal, model.isFullscreen ? 14 : 12)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+        .frame(maxWidth: model.isFullscreen ? 760 : .infinity)
         .overlay(alignment: .topTrailing) {
             if let notice = model.sponsorNotice {
                 SponsorNoticeCard(notice: notice,
                                   onUndo: { model.undoSponsorAction() },
                                   onDismiss: { model.dismissSponsorNotice() })
-                    .alignmentGuide(.top) { $0[.bottom] + 4 }
-                    .padding(.trailing, 12)
+                    .alignmentGuide(.top) { $0[.bottom] + 6 }
+                    .padding(.trailing, 8)
             }
         }
         .background {
-            if model.isFullscreen {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(.black.opacity(0.42))
-                    .biliGlass(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .strokeBorder(.white.opacity(0.14), lineWidth: 1)
-                    }
-                    .allowsHitTesting(false)
-            } else {
-                VStack(spacing: 0) {
-                    LinearGradient(colors: [.clear, .black.opacity(0.72)],
-                                   startPoint: .top, endPoint: .bottom)
-                        .frame(height: 16)
-                    Color.black.opacity(0.86)
+            shape
+                .fill(.black.opacity(0.40))
+                .biliGlass(shape)
+                .overlay {
+                    shape
+                        .strokeBorder(.white.opacity(0.16), lineWidth: 0.75)
                 }
                 .allowsHitTesting(false)
-            }
         }
-        .padding(.leading, model.isFullscreen ? max(safeLeading, 16) : 0)
-        .padding(.trailing, model.isFullscreen ? max(safeTrailing, 16) : 0)
-        .padding(.bottom, model.isFullscreen ? max(safeBottom, 12) : 0)
+        .padding(.leading, model.isFullscreen ? max(safeLeading, 16) : 8)
+        .padding(.trailing, model.isFullscreen ? max(safeTrailing, 16) : 8)
+        .padding(.bottom, model.isFullscreen ? max(safeBottom, 12) : 8)
+        .frame(maxWidth: .infinity)
         // 把栏的顶边量给播放器：画面上的「点按切栏」「长按 2 倍速」要据此排除栏内触摸。
         .background(
             GeometryReader { proxy in
@@ -850,64 +842,37 @@ struct IOSPlayerControlOverlay: View {
 
     // MARK: 进度排
 
-    /// 时间码的**最小**宽度：够放「12:34」这种常规时长，长过这个再自己撑开。
-    ///
-    /// 之前是 46pt **定宽**又允许换行：超过一小时的视频（B 站番剧/直播回放很常见）
-    /// 在 46pt 里放不下 `1:23:45`，SwiftUI 就把它折成两行，整排被顶高、进度条跟着抖。
-    /// 现在 `lineLimit(1)` 锁死单行、`fixedSize()` 保证不截断，宽度只给下限——
-    /// 真放不下时宁可让进度条短几个点，也不让时间换行。
-    private static let timeFieldWidth: CGFloat = 54
+    /// 时间码最小宽度：常规 `12:34` 不抖动，超长 `1:23:45` 自动撑开且不折行。
+    private static let timeFieldWidth: CGFloat = 44
 
     private var progressRow: some View {
         HStack(alignment: .center, spacing: 8) {
             Text(Formatters.duration(Int(model.displayPosition)))
-                .font(.footnote.weight(.medium))
+                .font(.caption.weight(.medium))
                 .monospacedDigit()
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .fixedSize()
                 .frame(minWidth: Self.timeFieldWidth, alignment: .leading)
 
-            VStack(spacing: 2) {
-                Slider(
-                    value: Binding(
-                        get: { model.displayPosition },
-                        set: { model.updateScrub($0) }
-                    ),
-                    in: 0...max(model.duration, 1)
-                ) { editing in
-                    if editing {
-                        model.beginScrub()
-                    } else {
-                        model.endScrub()
-                    }
-                }
-                .tint(.white)
-                // 空降标记带：画成**浮层**，不参与进度行的布局。
-                //
-                // SponsorBlock 数据是异步返回的。原先它作为 VStack 的一项出现时，
-                // 进度行立刻高出 5pt（3pt 带 + 2pt 间距），整条控制栏随之上移
-                // ——用户看到的就是「视频加载完成后控制栏跳一下」。
-                //
-                // 现在挂成 Slider 的 overlay，并用 `offset` 落进下面那 6pt 的行间
-                // 距里：栏高与「加载中」时完全一致，标记回来时不会推动任何东西。
-                .overlay(alignment: .bottom) {
-                    if !model.sponsorMarkers.isEmpty {
-                        IOSPlayerMarkerStrip(markers: model.sponsorMarkers,
-                                             duration: model.duration)
-                            .offset(y: 6)
-                    }
-                }
-            }
+            IOSCompactScrubber(
+                value: model.displayPosition,
+                duration: max(model.duration, 1),
+                markers: model.sponsorMarkers,
+                onBegin: { model.beginScrub() },
+                onChange: { model.updateScrub($0) },
+                onEnd: { model.endScrub() }
+            )
 
             Text(Formatters.duration(Int(model.duration)))
-                .font(.footnote.weight(.medium))
+                .font(.caption.weight(.medium))
                 .monospacedDigit()
                 .foregroundStyle(.white.opacity(0.72))
                 .lineLimit(1)
                 .fixedSize()
                 .frame(minWidth: Self.timeFieldWidth, alignment: .trailing)
         }
+        .frame(height: 22)
         // 拖动进度条时不要把触摸漏给画面（否则会同时触发点按收起控制栏）
         .contentShape(Rectangle())
     }
@@ -986,7 +951,7 @@ struct IOSPlayerControlOverlay: View {
             Button {
                 model.togglePlay()
             } label: {
-                barIcon(model.isPlaying ? "pause.fill" : "play.fill", width: width)
+                barIcon(model.isPlaying ? "pause.fill" : "play.fill", width: width, prominent: true)
             }
             .accessibilityLabel(model.isPlaying ? "暂停" : "播放")
 
@@ -994,7 +959,9 @@ struct IOSPlayerControlOverlay: View {
                 Button {
                     model.toggleDanmaku()
                 } label: {
-                    barIcon(model.danmakuEnabled ? "text.bubble.fill" : "text.bubble", width: width)
+                    barIcon(model.danmakuEnabled ? "text.bubble.fill" : "text.bubble",
+                            dimmed: !model.danmakuEnabled,
+                            width: width)
                 }
                 .accessibilityLabel(model.danmakuEnabled ? "关闭弹幕" : "开启弹幕")
 
@@ -1009,14 +976,16 @@ struct IOSPlayerControlOverlay: View {
                 }
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
             if model.showsSpeedControl {
-                // 倍速：原生 popover 卡片
+                // 倍速：原生 popover 卡片（非 1x 时高亮强调色，一眼可知当前在倍速播放）
+                let isCustomSpeed = abs(model.speed - 1.0) > 0.01
                 cardButton(.speed,
                            maxSize: Self.choiceCardMaxSize,
                            label: { barText(PlayerController.speedText(model.speed),
                                             selected: model.presentedPanel == .speed,
+                                            accented: isCustomSpeed,
                                             width: width) },
                            accessibility: "播放速度") {
                     Self.choiceList(options: PlayerController.speedOptions.map { value in
@@ -1113,45 +1082,32 @@ struct IOSPlayerControlOverlay: View {
     /// 这里按可用宽度算出单按钮宽度：能放下就保持 44pt（手感最好），
     /// 放不下就等比收窄，但**不低于 30pt**（再小就难以点中了）。
     private enum BarMetrics {
-        /// 理想宽度（系统最小可点尺寸）
-        static let idealHitWidth: CGFloat = 44
+        /// 紧凑理想宽度：保持舒适触控又不过度拉宽控制栏
+        static let idealHitWidth: CGFloat = 40
         /// 可压缩下限：低于这个值手指很难点准，宁可再缩字号
-        static let minHitWidth: CGFloat = 30
-        static let hitHeight: CGFloat = 44
-        static let iconSize: CGFloat = 19
-        static let textSize: CGFloat = 15
+        static let minHitWidth: CGFloat = 28
+        static let hitHeight: CGFloat = 36
+        static let iconSize: CGFloat = 16
+        static let prominentIconSize: CGFloat = 18
+        static let textSize: CGFloat = 12.5
         /// 按钮之间的间距
-        static let spacing: CGFloat = 6
+        static let spacing: CGFloat = 4
         /// 左右两组按钮之间那道 `Spacer` 的最小宽度。
-        ///
-        /// **必须算进预算**：`Spacer(minLength: 8)` 会实打实占掉 8pt，
-        /// 漏掉它整排就比可用宽度多出 8pt，左右各溢出 4pt —— 实测正是这个原因
-        /// 导致「最左和最右的按钮贴边、被屏幕裁掉一角」。
-        static let groupGap: CGFloat = 8
+        static let groupGap: CGFloat = 6
 
-        /// 按「控件数 + 可用宽度」算单按钮宽度。
-        ///
-        /// 两级策略，保证任何机型都不溢出：
-        /// 1. 先按理想间距算，能放进 30pt 下限以上就用（手感优先）；
-        /// 2. 连 30pt 都放不下（iPhone SE 这类 320pt 机型）就把间距也从 6 压到 2，
-        ///    再算一次。此时按钮宽度可以低到 26pt——不是最理想，但**不溢出**比
-        ///    「按钮够大」更重要：溢出的那一半按钮用户根本点不到。
         static func hitWidth(count: Int, available: CGFloat) -> CGFloat {
             guard count > 0 else { return idealHitWidth }
-            // 先扣掉中间那道 Spacer 的固定占位
             let usable = available - groupGap
             let idealGaps = CGFloat(count - 1) * spacing
             let ideal = (usable - idealGaps) / CGFloat(count)
             if ideal >= minHitWidth {
                 return min(idealHitWidth, ideal)
             }
-            // 兜底：压缩间距后重算，下限 26pt
             let tightGaps = CGFloat(count - 1) * 2
             let tight = (usable - tightGaps) / CGFloat(count)
             return min(idealHitWidth, max(26, tight))
         }
 
-        /// 本次布局实际使用的间距：与 `hitWidth` 配套，避免「宽度够、间距溢出」。
         static func effectiveSpacing(count: Int, available: CGFloat) -> CGFloat {
             guard count > 0 else { return spacing }
             let usable = available - groupGap
@@ -1160,47 +1116,47 @@ struct IOSPlayerControlOverlay: View {
         }
     }
 
-    /// 单按钮宽度**显式传参**，不用环境值。
-    ///
-    /// 曾经的写法是 `.environment(\.barHitWidth, w)` 注入：它在子视图层面是有效的，
-    /// 但 `barIcon` / `barText` 是**本结构体**的方法，读环境时用的是结构体自身的
-    /// 环境（宿主控制器给的默认值 44），`.environment()` 那层根本影响不到它们——
-    /// 于是自适应算出的宽度被无视，按钮仍是 44pt、整排溢出被裁。
-    /// 显式传参没有这层歧义。
-    private func barIcon(_ systemName: String, selected: Bool = false, width: CGFloat) -> some View {
+    private func barIcon(_ systemName: String,
+                         selected: Bool = false,
+                         dimmed: Bool = false,
+                         width: CGFloat,
+                         prominent: Bool = false) -> some View {
         Image(systemName: systemName)
-            .font(.system(size: BarMetrics.iconSize, weight: .medium))
-            .foregroundStyle(.white)
+            .font(.system(size: prominent ? BarMetrics.prominentIconSize : BarMetrics.iconSize,
+                          weight: prominent ? .semibold : .medium))
+            .foregroundStyle(dimmed ? .white.opacity(0.48) : .white)
+            .contentTransition(.symbolEffect(.replace))
             .frame(width: width, height: BarMetrics.hitHeight)
             .background(panelSelection(selected))
             .contentShape(Rectangle())
     }
 
-    private func barText(_ text: String, selected: Bool = false, width: CGFloat) -> some View {
+    private func barText(_ text: String,
+                         selected: Bool = false,
+                         accented: Bool = false,
+                         width: CGFloat) -> some View {
         Text(text)
             .font(.system(size: BarMetrics.textSize, weight: .semibold))
             .monospacedDigit()
-            .foregroundStyle(.white)
-            // 单行、必要时缩字：换行会把整排按钮顶高、栏高跟着抖。
-            //
-            // **必须用固定宽度 + 缩字，不能用 `.fixedSize` + `minWidth`**：
-            // 「1080P」这类文案在 15pt 字号下约 45pt 宽，而自适应算出的单按钮宽度
-            // 可能只有 39pt —— 用 minWidth 时它会**撑破**预算，整排因此比容器宽出
-            // 十几 pt，两端按钮被裁掉。固定宽度 + `minimumScaleFactor` 让文字自己
-            // 缩小去适应，绝不影响整排布局。
+            .foregroundStyle(accented ? Color.accentColor : .white)
             .lineLimit(1)
-            .minimumScaleFactor(0.55)
+            .minimumScaleFactor(0.60)
+            .padding(.horizontal, 4)
+            .frame(width: width, height: 26)
+            .background {
+                Capsule(style: .continuous)
+                    .fill(selected ? .white.opacity(0.24) : (accented ? Color.accentColor.opacity(0.22) : .white.opacity(0.11)))
+            }
             .frame(width: width, height: BarMetrics.hitHeight)
-            .background(panelSelection(selected))
             .contentShape(Rectangle())
     }
 
-    /// 面板开着时给对应按钮一点底色，表明「这张卡是它叫出来的」
+    /// 面板开着时给对应图标按钮一点柔和高亮胶囊底色
     @ViewBuilder
     private func panelSelection(_ selected: Bool) -> some View {
         if selected {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(.white.opacity(0.18))
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.white.opacity(0.20))
         }
     }
 
@@ -1375,43 +1331,107 @@ private struct RoutePickerButton: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
-// MARK: - 空降标记
+// MARK: - 紧凑液态玻璃进度条（Apple TV / Safari iOS 26 范式）
 
-/// 进度条正下方的色块带，按时间比例摆放（iOS 版）。
-///
-/// 与 macOS 的 `SponsorMarkerStrip` 同一画法：不叠在 Slider 上，另起一条细带，
-/// 免得挡住滑块或盖住轨道。
-private struct IOSPlayerMarkerStrip: View {
-    let markers: [SponsorMarker]
+/// 纤细高质感视频进度条：平时 4pt 胶囊轨道最大化让出画面，按下/拖动时丝滑膨胀至 7pt 并浮现白点滑块，
+/// 支持点按任意位置直达与拖动随拉随放，内嵌 SponsorBlock 空降色块，并完整支持 VoiceOver 调节。
+private struct IOSCompactScrubber: View {
+    let value: Double
     let duration: Double
+    let markers: [SponsorMarker]
+    let onBegin: () -> Void
+    let onChange: (Double) -> Void
+    let onEnd: () -> Void
+
+    @State private var isDragging = false
+
+    private var progress: CGFloat {
+        guard duration > 0 else { return 0 }
+        return CGFloat(min(max(value / duration, 0), 1))
+    }
 
     var body: some View {
-        GeometryReader { geometry in
+        GeometryReader { geo in
+            let width = max(geo.size.width, 1)
+            let trackHeight: CGFloat = isDragging ? 7 : 4
+            let thumbDiameter: CGFloat = isDragging ? 13 : 0
+            let filledWidth = width * progress
+
             ZStack(alignment: .leading) {
-                ForEach(markers) { marker in
-                    RoundedRectangle(cornerRadius: 1.5)
-                        .fill(Color(hex: marker.category.markerColorHex) ?? .accentColor)
-                        .frame(width: max(2, geometry.size.width * fraction(of: marker)),
-                               height: 3)
-                        .offset(x: geometry.size.width * startFraction(of: marker))
+                // 轨道底色 + 已播进度 + 内嵌空降色块（统一裁剪成圆角胶囊）
+                ZStack(alignment: .leading) {
+                    Capsule(style: .continuous)
+                        .fill(.white.opacity(0.24))
+
+                    Capsule(style: .continuous)
+                        .fill(.white)
+                        .frame(width: max(filledWidth, 0))
+
+                    if !markers.isEmpty && duration > 0 {
+                        ForEach(markers) { marker in
+                            let startFrac = min(max(marker.start / duration, 0), 1)
+                            let lenFrac = min(max((marker.end - marker.start) / duration, 0), 1)
+                            Rectangle()
+                                .fill(Color(hex: marker.category.markerColorHex) ?? .accentColor)
+                                .frame(width: max(2, width * CGFloat(lenFrac)), height: trackHeight)
+                                .offset(x: width * CGFloat(startFrac))
+                        }
+                    }
+                }
+                .frame(height: trackHeight)
+                .clipShape(Capsule(style: .continuous))
+
+                // 拖动时浮现的圆形白点滑块
+                if thumbDiameter > 0 {
+                    Circle()
+                        .fill(.white)
+                        .frame(width: thumbDiameter, height: thumbDiameter)
+                        .offset(x: min(max(filledWidth - thumbDiameter / 2, 0), max(width - thumbDiameter, 0)))
+                        .transition(.scale.combined(with: .opacity))
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { gesture in
+                        if !isDragging {
+                            withAnimation(.snappy(duration: 0.16)) {
+                                isDragging = true
+                            }
+                            onBegin()
+                        }
+                        let fraction = min(max(gesture.location.x / width, 0), 1)
+                        onChange(Double(fraction) * duration)
+                    }
+                    .onEnded { gesture in
+                        let fraction = min(max(gesture.location.x / width, 0), 1)
+                        onChange(Double(fraction) * duration)
+                        onEnd()
+                        withAnimation(.snappy(duration: 0.20)) {
+                            isDragging = false
+                        }
+                    }
+            )
+            .animation(.snappy(duration: 0.16), value: isDragging)
         }
-        .frame(height: 3)
-        // 与 Slider 轨道两端对齐：系统 Slider 两头各留出滑块半径的余量
-        .padding(.horizontal, 10)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    private func startFraction(of marker: SponsorMarker) -> Double {
-        guard duration > 0 else { return 0 }
-        return min(max(marker.start / duration, 0), 1)
-    }
-
-    private func fraction(of marker: SponsorMarker) -> Double {
-        guard duration > 0 else { return 0 }
-        return min(max((marker.end - marker.start) / duration, 0), 1)
+        .frame(height: 22)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("播放进度")
+        .accessibilityValue("\(Formatters.duration(Int(value))) / \(Formatters.duration(Int(duration)))")
+        .accessibilityAdjustableAction { direction in
+            let step = min(10, max(duration * 0.05, 5))
+            onBegin()
+            switch direction {
+            case .increment:
+                onChange(min(duration, value + step))
+            case .decrement:
+                onChange(max(0, value - step))
+            @unknown default:
+                break
+            }
+            onEnd()
+        }
     }
 }
 #endif
