@@ -109,6 +109,10 @@ struct VideoDetailView: View {
         var id: Int { rawValue }
     }
     @State private var sidePanelTab: SidePanelTab = .comments
+    /// iPad / 宽屏两栏模式下，点击 UP 主头像在右侧评论区原位展开的 UP 主页 mid（nil = 显示默认评论/相关推荐）
+    @State private var inspectorUpMid: Int?
+    /// 侧栏展开 UP 主页时的标题缓存（主页接口返回前即可即时展示昵称）
+    @State private var inspectorUpName: String?
 
     /// 用户自定义右栏宽度比例（0 = 使用默认黄金比例，跨视频持久化记住）
     @AppStorage("videoDetailRightColumnRatio") private var savedRightColumnRatio: Double = 0
@@ -405,7 +409,13 @@ struct VideoDetailView: View {
                     hasMeasuredLayout = true
                     isWideLayout = newValue
                 } else if newValue != isWideLayout {
-                    withAnimation(layoutAnimation) { isWideLayout = newValue }
+                    withAnimation(layoutAnimation) {
+                        isWideLayout = newValue
+                        if !newValue {
+                            inspectorUpMid = nil
+                            inspectorUpName = nil
+                        }
+                    }
                 }
             }
         }
@@ -1124,45 +1134,125 @@ struct VideoDetailView: View {
         }
     }
 
-    /// 右栏：iPadOS 26 浮动圆角检视器 / macOS 独立侧栏（顶部标签切换「评论 / 相关推荐」）。
+    /// 右侧检视器内嵌 UP 主页顶部栏：提供「返回评论」「恢复全屏 UP 主页」与「关闭」按钮。
+    private func inspectorUpHeader(mid: Int) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+                    inspectorUpMid = nil
+                    inspectorUpName = nil
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "chevron.left")
+                        .font(.subheadline.weight(.semibold))
+                    Text("评论")
+                        .font(.subheadline.weight(.medium))
+                }
+                .foregroundStyle(Color.accentColor)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("返回评论区")
+
+            Spacer(minLength: 4)
+
+            Text(inspectorUpName ?? "UP 主页")
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 4)
+
+            BiliLink(value: UpRoute(mid: mid)) {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 28, height: 28)
+                    .background(Color.primary.opacity(0.08), in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .simultaneousGesture(TapGesture().onEnded {
+                player.pauseForNavigation()
+                danmaku.reset()
+            })
+            .help("全屏打开 UP 主页")
+            .accessibilityLabel("全屏打开 UP 主页")
+
+            Button {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
+                    inspectorUpMid = nil
+                    inspectorUpName = nil
+                }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 20))
+                    .symbolRenderingMode(.hierarchical)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("关闭 UP 主页并返回评论")
+            .accessibilityLabel("关闭 UP 主页并返回评论")
+        }
+    }
+
+    /// 右栏：iPadOS 26 浮动圆角检视器 / macOS 独立侧栏（顶部标签切换「评论 / 相关推荐」，
+    /// 点击 UP 主头像时原位展开 UP 主页，支持全屏展开与一键返回评论）。
     private func commentColumn(_ view: VideoDetailData.VideoView?) -> some View {
         #if os(iOS)
         VStack(spacing: 0) {
-            sidePanelPicker
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 12)
+            if let upMid = inspectorUpMid {
+                inspectorUpHeader(mid: upMid)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 12)
+                    .padding(.bottom, 10)
 
-            Divider().opacity(0.45)
+                Divider().opacity(0.45)
 
-            if sidePanelTab == .comments {
-                if let view {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
-                            commentHeader(aid: view.aid)
-                            commentSection(view)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 12)
-                    }
-                    .autoLoadMore { await loadMoreComments(aid: view.aid) }
-
-                    Divider().opacity(0.45)
-                    commentComposerBar(view)
-                        .padding(.bottom, 4)
-                } else {
-                    Spacer(minLength: 0)
-                }
+                UpProfileView(mid: upMid, isEmbeddedInInspector: true)
+                    .id(upMid)
+                    .transition(.opacity)
             } else {
-                ScrollView {
-                    relatedVideosList()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
+                sidePanelPicker
+                    .padding(.horizontal, 16)
+                    .padding(.top, 14)
+                    .padding(.bottom, 12)
+
+                Divider().opacity(0.45)
+
+                if sidePanelTab == .comments {
+                    if let view {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 12) {
+                                commentHeader(aid: view.aid)
+                                commentSection(view)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                        }
+                        .autoLoadMore { await loadMoreComments(aid: view.aid) }
+
+                        Divider().opacity(0.45)
+                        commentComposerBar(view)
+                            .padding(.bottom, 4)
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+                } else {
+                    ScrollView {
+                        relatedVideosList()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                    }
                 }
             }
         }
+        .sensoryFeedback(.selection, trigger: inspectorUpMid)
         .background(Color(uiColor: .secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay {
@@ -1175,37 +1265,50 @@ struct VideoDetailView: View {
         .padding(.bottom, 16)
         #else
         VStack(spacing: 0) {
-            sidePanelPicker
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
-                .padding(.bottom, 12)
+            if let upMid = inspectorUpMid {
+                inspectorUpHeader(mid: upMid)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 10)
 
-            Divider()
+                Divider()
 
-            if sidePanelTab == .comments {
-                if let view {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
-                            commentHeader(aid: view.aid)
-                            commentSection(view)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 12)
-                    }
-                    .autoLoadMore { await loadMoreComments(aid: view.aid) }
-
-                    Divider()
-                    commentComposerBar(view)
-                } else {
-                    Spacer(minLength: 0)
-                }
+                UpProfileView(mid: upMid, isEmbeddedInInspector: true)
+                    .id(upMid)
+                    .transition(.opacity)
             } else {
-                ScrollView {
-                    relatedVideosList()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 12)
+                sidePanelPicker
+                    .padding(.horizontal, 20)
+                    .padding(.top, 14)
+                    .padding(.bottom, 12)
+
+                Divider()
+
+                if sidePanelTab == .comments {
+                    if let view {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 12) {
+                                commentHeader(aid: view.aid)
+                                commentSection(view)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 12)
+                        }
+                        .autoLoadMore { await loadMoreComments(aid: view.aid) }
+
+                        Divider()
+                        commentComposerBar(view)
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+                } else {
+                    ScrollView {
+                        relatedVideosList()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 12)
+                    }
                 }
             }
         }
@@ -1545,22 +1648,53 @@ struct VideoDetailView: View {
     /// UP 主头像 + 昵称 + 关注按钮
     @ViewBuilder
     private func ownerSection(_ view: VideoDetailData.VideoView) -> some View {
-        BiliLink(value: UpRoute(mid: view.owner.mid)) {
-            HStack(spacing: 8) {
-                RemoteImage(url: Formatters.https(view.owner.face ?? ""), variant: .avatar)
-                    .frame(width: 30, height: 30)
-                    .clipShape(Circle())
-                Text(view.owner.name)
-                    .font(.callout.weight(.medium))
+        if isWideLayout {
+            let isShowingInInspector = inspectorUpMid == view.owner.mid
+            Button {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
+                    if isShowingInInspector {
+                        inspectorUpMid = nil
+                        inspectorUpName = nil
+                    } else {
+                        inspectorUpMid = view.owner.mid
+                        inspectorUpName = view.owner.name
+                    }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    RemoteImage(url: Formatters.https(view.owner.face ?? ""), variant: .avatar)
+                        .frame(width: 30, height: 30)
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle()
+                                .strokeBorder(isShowingInInspector ? Color.accentColor : .clear, lineWidth: 2)
+                        )
+                    Text(view.owner.name)
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(isShowingInInspector ? Color.accentColor : .primary)
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .help(isShowingInInspector ? "返回评论区" : "在侧栏查看 UP 主页")
+        } else {
+            BiliLink(value: UpRoute(mid: view.owner.mid)) {
+                HStack(spacing: 8) {
+                    RemoteImage(url: Formatters.https(view.owner.face ?? ""), variant: .avatar)
+                        .frame(width: 30, height: 30)
+                        .clipShape(Circle())
+                    Text(view.owner.name)
+                        .font(.callout.weight(.medium))
+                }
+            }
+            .buttonStyle(.plain)
+            .simultaneousGesture(TapGesture().onEnded {
+                // 点 UP 主是「被新页面盖住」，不是离开播放页：暂停就好（进度留着），
+                // 从 UP 主页返回时会接着刚才的位置继续放。
+                player.pauseForNavigation()
+                danmaku.reset()
+            })
         }
-        .buttonStyle(.plain)
-        .simultaneousGesture(TapGesture().onEnded {
-            // 点 UP 主是「被新页面盖住」，不是离开播放页：暂停就好（进度留着），
-            // 从 UP 主页返回时会接着刚才的位置继续放。
-            player.pauseForNavigation()
-            danmaku.reset()
-        })
         if !session.loggedIn || !relationLoaded {
             EmptyView()
         } else if isFollowing {

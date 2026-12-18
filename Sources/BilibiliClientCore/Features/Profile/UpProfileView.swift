@@ -3,6 +3,8 @@ import SwiftUI
 /// UP 主主页
 struct UpProfileView: View {
     let mid: Int
+    /// 是否以嵌入式检视器形态呈现在视频播放页右侧栏（iPad / 宽屏两栏）
+    var isEmbeddedInInspector: Bool = false
 
     @EnvironmentObject private var session: SessionStore
     /// 所在标签是否可见（见 `\.isTabVisible`）：隐藏页不声明工具栏条目，
@@ -74,64 +76,29 @@ struct UpProfileView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                headerArea
-
-                Picker("UP主页分区", selection: $selectedTab) {
-                    Text("投稿").tag(ProfileTab.videos)
-                    Text("动态").tag(ProfileTab.dynamics)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 280)
-                #if os(iOS)
-                .sensoryFeedback(.selection, trigger: selectedTab)
-                #endif
-
-                if selectedTab == .videos {
-                    videoSection
-                } else {
-                    dynamicSection
-                }
-            }
-            .contentWidth()
-            #if os(iOS)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            #else
-            .padding(24)
-            #endif
-        }
-        #if os(macOS)
-        // 独立刷新按钮只留 macOS；iOS 用下拉刷新（见 RecommendView 同处说明）
-        .toolbar {
-            if isTabVisible {
-                ToolbarItem {
-                    Button {
-                        Task { await refreshCurrentTab() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .help("刷新")
-                }
-            }
-        }
-        #endif
-        .navigationTitle(card?.name ?? "UP主页")
-        // iOS 15 默认会按大标题排版，标题区吃掉近百 pt；压成 inline
-        .modifier(InlineNavTitle())
-        .autoLoadMore {
-            if selectedTab == .videos {
-                await loadMore()
+        Group {
+            if isEmbeddedInInspector {
+                profileScrollView
             } else {
-                await loadMoreDynamics()
-            }
-        }
-        .feedRefreshable { await refreshCurrentTab() }
-        .biliOnChange(of: selectedTab) { _, tab in
-            if tab == .dynamics && !hasLoadedDynamics {
-                Task { await loadDynamics() }
+                profileScrollView
+                    #if os(macOS)
+                    // 独立刷新按钮只留 macOS；iOS 用下拉刷新（见 RecommendView 同处说明）
+                    .toolbar {
+                        if isTabVisible {
+                            ToolbarItem {
+                                Button {
+                                    Task { await refreshCurrentTab() }
+                                } label: {
+                                    Image(systemName: "arrow.clockwise")
+                                }
+                                .help("刷新")
+                            }
+                        }
+                    }
+                    #endif
+                    .navigationTitle(card?.name ?? "UP主页")
+                    // iOS 15 默认会按大标题排版，标题区吃掉近百 pt；压成 inline
+                    .modifier(InlineNavTitle())
             }
         }
         .sheet(isPresented: $showLogin) {
@@ -149,6 +116,51 @@ struct UpProfileView: View {
             // 「已尝试过」即不再自动重拉：切走再回来不重新请求（下拉刷新仍可用）
             guard !hasLoaded else { return }
             await load()
+        }
+    }
+
+    private var profileScrollView: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: isEmbeddedInInspector ? 14 : 18) {
+                headerArea
+
+                Picker("UP主页分区", selection: $selectedTab) {
+                    Text("投稿").tag(ProfileTab.videos)
+                    Text("动态").tag(ProfileTab.dynamics)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: isEmbeddedInInspector ? .infinity : 280)
+                #if os(iOS)
+                .sensoryFeedback(.selection, trigger: selectedTab)
+                #endif
+
+                if selectedTab == .videos {
+                    videoSection
+                } else {
+                    dynamicSection
+                }
+            }
+            .modifier(ProfileContentWidthModifier(enabled: !isEmbeddedInInspector))
+            #if os(iOS)
+            .padding(.horizontal, isEmbeddedInInspector ? 14 : 16)
+            .padding(.vertical, isEmbeddedInInspector ? 12 : 14)
+            #else
+            .padding(isEmbeddedInInspector ? 14 : 24)
+            #endif
+        }
+        .autoLoadMore {
+            if selectedTab == .videos {
+                await loadMore()
+            } else {
+                await loadMoreDynamics()
+            }
+        }
+        .feedRefreshable { await refreshCurrentTab() }
+        .biliOnChange(of: selectedTab) { _, tab in
+            if tab == .dynamics && !hasLoadedDynamics {
+                Task { await loadDynamics() }
+            }
         }
     }
 
@@ -181,7 +193,7 @@ struct UpProfileView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text("投稿视频")
-                        .font(.title3.bold())
+                        .font(isEmbeddedInInspector ? .headline : .title3.bold())
                     Spacer()
                     Menu {
                         ForEach(UpOrder.allCases) { item in
@@ -209,45 +221,67 @@ struct UpProfileView: View {
                     .menuStyle(.borderlessButton)
                     .fixedSize()
                 }
-                VideoFeedLayout(mode: displayMode) {
-                    ForEach(usableVideos) { video in
-                        BiliLink(value: video.bvid ?? "") {
-                            VideoCardView(
-                                bvid: video.bvid ?? "",
-                                title: video.title ?? "未知标题",
-                                pic: video.pic ?? "",
-                                duration: video.duration ?? 0,
-                                ownerName: upName,
-                                viewCount: video.stat?.view ?? 0,
-                                badgeText: nil
-                            )
+                if isEmbeddedInInspector {
+                    LazyVStack(spacing: 12) {
+                        ForEach(usableVideos) { video in
+                            BiliLink(value: video.bvid ?? "") {
+                                MediaListRow(
+                                    coverURL: video.pic ?? "",
+                                    title: video.title ?? "未知标题",
+                                    line2: upName,
+                                    line3: "播放 \(Formatters.count(video.stat?.view ?? 0))",
+                                    durationText: Formatters.duration(video.duration ?? 0)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .videoContextMenu(bvid: video.bvid ?? "",
+                                              aid: video.aid,
+                                              title: video.title,
+                                              upMid: mid,
+                                              upName: upName)
                         }
-                        .buttonStyle(.plain)
-                        .videoHeroSource(video.bvid ?? "")
-                        .videoContextMenu(bvid: video.bvid ?? "",
-                                          aid: video.aid,
-                                          title: video.title,
-                                          upMid: mid,
-                                          upName: upName)
                     }
-                } rowContent: {
-                    ForEach(usableVideos) { video in
-                        BiliLink(value: video.bvid ?? "") {
-                            MediaListRow(
-                                coverURL: video.pic ?? "",
-                                title: video.title ?? "未知标题",
-                                line2: upName,
-                                line3: "播放 \(Formatters.count(video.stat?.view ?? 0))",
-                                durationText: Formatters.duration(video.duration ?? 0)
-                            )
+                } else {
+                    VideoFeedLayout(mode: displayMode) {
+                        ForEach(usableVideos) { video in
+                            BiliLink(value: video.bvid ?? "") {
+                                VideoCardView(
+                                    bvid: video.bvid ?? "",
+                                    title: video.title ?? "未知标题",
+                                    pic: video.pic ?? "",
+                                    duration: video.duration ?? 0,
+                                    ownerName: upName,
+                                    viewCount: video.stat?.view ?? 0,
+                                    badgeText: nil
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .videoHeroSource(video.bvid ?? "")
+                            .videoContextMenu(bvid: video.bvid ?? "",
+                                              aid: video.aid,
+                                              title: video.title,
+                                              upMid: mid,
+                                              upName: upName)
                         }
-                        .buttonStyle(.plain)
-                        .videoHeroSource(video.bvid ?? "")
-                        .videoContextMenu(bvid: video.bvid ?? "",
-                                          aid: video.aid,
-                                          title: video.title,
-                                          upMid: mid,
-                                          upName: upName)
+                    } rowContent: {
+                        ForEach(usableVideos) { video in
+                            BiliLink(value: video.bvid ?? "") {
+                                MediaListRow(
+                                    coverURL: video.pic ?? "",
+                                    title: video.title ?? "未知标题",
+                                    line2: upName,
+                                    line3: "播放 \(Formatters.count(video.stat?.view ?? 0))",
+                                    durationText: Formatters.duration(video.duration ?? 0)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .videoHeroSource(video.bvid ?? "")
+                            .videoContextMenu(bvid: video.bvid ?? "",
+                                              aid: video.aid,
+                                              title: video.title,
+                                              upMid: mid,
+                                              upName: upName)
+                        }
                     }
                 }
 
@@ -270,16 +304,17 @@ struct UpProfileView: View {
     /// - 名字与认证胶囊都要 `lineLimit(1)` + `fixedSize`（按自身宽度排版）：
     ///   否则在窄宽度下它们仍会被压缩换行。
     private func header(_ card: UpCardData.Card) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 16) {
+        let avatarSize: CGFloat = isEmbeddedInInspector ? 54 : 76
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: isEmbeddedInInspector ? .center : .top, spacing: isEmbeddedInInspector ? 12 : 16) {
                 RemoteImage(url: Formatters.https(card.face ?? ""), variant: .avatar)
-                    .frame(width: 76, height: 76)
+                    .frame(width: avatarSize, height: avatarSize)
                     .clipShape(Circle())
                     .overlay(Circle().strokeBorder(.white.opacity(0.15), lineWidth: 1))
 
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: isEmbeddedInInspector ? 4 : 6) {
                     Text(card.name ?? "未知用户")
-                        .font(.title2.bold())
+                        .font(isEmbeddedInInspector ? .title3.bold() : .title2.bold())
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
 
@@ -296,6 +331,7 @@ struct UpProfileView: View {
                 Spacer(minLength: 8)
 
                 followButton
+                    .controlSize(isEmbeddedInInspector ? .small : .regular)
                     .layoutPriority(2)
             }
 
@@ -544,5 +580,18 @@ struct UpProfileView: View {
             // 翻页失败静默保留现有列表
         }
         isLoadingMoreDynamics = false
+    }
+}
+
+/// 仅在独立整页模式应用 `contentWidth()`；嵌入右侧检视器时让内容贴合检视器自身宽度。
+private struct ProfileContentWidthModifier: ViewModifier {
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.contentWidth()
+        } else {
+            content.frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
