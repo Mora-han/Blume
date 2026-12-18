@@ -47,7 +47,10 @@ struct DynamicFeedView: View {
         case .video:
             return items.filter { $0.modules.moduleDynamic?.major?.type == "MAJOR_TYPE_ARCHIVE" }
         case .post:
-            return items.filter { $0.modules.moduleDynamic?.major?.type != "MAJOR_TYPE_ARCHIVE" }
+            return items.filter { item in
+                let major = item.modules.moduleDynamic?.major
+                return major?.type != "MAJOR_TYPE_ARCHIVE" && major?.resolvedLive == nil
+            }
         }
     }
 
@@ -204,10 +207,9 @@ struct DynamicFeedView: View {
     }
 
     private func estimatedCardWeight(for item: DynamicItem) -> Int {
-        if item.modules.moduleDynamic?.major?.type == "MAJOR_TYPE_ARCHIVE" {
-            let hasExtraText = !(item.modules.moduleDynamic?.desc?.text ?? "").isEmpty
-                || !(item.modules.moduleDynamic?.major?.archive?.desc ?? "").isEmpty
-            return hasExtraText ? 280 : 245
+        let major = item.modules.moduleDynamic?.major
+        if major?.type == "MAJOR_TYPE_ARCHIVE" || major?.resolvedLive != nil {
+            return 245
         }
         var weight = 82
         if let opusTitle = item.modules.moduleDynamic?.major?.opus?.title, !opusTitle.isEmpty {
@@ -304,6 +306,8 @@ struct DynamicCardView: View {
         Group {
             if let archive = videoArchive {
                 videoPostCard(archive)
+            } else if let live = resolvedLive {
+                livePostCard(live)
             } else {
                 generalPostCard
             }
@@ -328,17 +332,20 @@ struct DynamicCardView: View {
         return item.modules.moduleDynamic?.major?.archive
     }
 
-    // MARK: - 形态一：满幅 16:9 视频投稿卡片（高密度、零空白套娃）
+    private var resolvedLive: DynamicItem.ModuleDynamic.Major.ResolvedLive? {
+        item.modules.moduleDynamic?.major?.resolvedLive
+    }
+
+    // MARK: - 形态一：满幅 16:9 视频投稿卡片（高密度、零简介冗余）
 
     private func videoPostCard(_ archive: DynamicItem.ModuleDynamic.Major.Archive) -> some View {
         let bvid = archive.bvid ?? ""
         let aid = archive.aid.flatMap(Int.init)
-        let subtitle = videoSubtitle(for: archive)
 
         return VStack(alignment: .leading, spacing: 0) {
             if !bvid.isEmpty {
                 BiliLink(value: bvid) {
-                    videoCoverAndMeta(archive, subtitle: subtitle)
+                    videoCoverAndMeta(archive)
                 }
                 .buttonStyle(.plain)
                 .videoHeroSource(bvid)
@@ -348,7 +355,7 @@ struct DynamicCardView: View {
                                   upMid: item.modules.moduleAuthor?.mid,
                                   upName: item.modules.moduleAuthor?.name)
             } else {
-                videoCoverAndMeta(archive, subtitle: subtitle)
+                videoCoverAndMeta(archive)
             }
 
             // 底部单行紧凑「作者 + 时间 + 互动」收尾栏，省出整行垂直空间
@@ -371,8 +378,7 @@ struct DynamicCardView: View {
         }
     }
 
-    private func videoCoverAndMeta(_ archive: DynamicItem.ModuleDynamic.Major.Archive,
-                                   subtitle: String?) -> some View {
+    private func videoCoverAndMeta(_ archive: DynamicItem.ModuleDynamic.Major.Archive) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             // 满幅 16:9 封面：底部柔和暗角叠加播放量、弹幕数与时长
             ZStack(alignment: .bottom) {
@@ -432,40 +438,116 @@ struct DynamicCardView: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(archive.title ?? "无标题视频")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 9)
-            .padding(.bottom, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(archive.title ?? "无标题视频")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .padding(.horizontal, 12)
+                .padding(.top, 9)
+                .padding(.bottom, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .contentShape(Rectangle())
     }
 
-    /// 优先显示 UP 主发动态时的附言，其次取非重复的视频简介，避免空白也避免和标题重复。
-    private func videoSubtitle(for archive: DynamicItem.ModuleDynamic.Major.Archive) -> String? {
-        if let desc = dynamicText?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !desc.isEmpty, desc != archive.title {
-            return desc
+    // MARK: - 形态二：满幅 16:9 直播动态卡片（适配 LIVE_RCMD / LIVE，点击直进直播间）
+
+    private func livePostCard(_ live: DynamicItem.ModuleDynamic.Major.ResolvedLive) -> some View {
+        let route = LiveRoute(
+            roomId: live.roomId,
+            uname: item.modules.moduleAuthor?.name,
+            face: item.modules.moduleAuthor?.face,
+            title: live.title
+        )
+        return VStack(alignment: .leading, spacing: 0) {
+            BiliLink(value: route) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ZStack(alignment: .bottom) {
+                        Color.clear
+                            .aspectRatio(16 / 9, contentMode: .fit)
+                            .overlay {
+                                RemoteImage(url: Formatters.https(live.cover), variant: .card)
+                            }
+                            .clipped()
+
+                        LinearGradient(colors: [.clear, .black.opacity(0.68)],
+                                       startPoint: .top,
+                                       endPoint: .bottom)
+                            .frame(height: 40)
+                            .allowsHitTesting(false)
+
+                        HStack(spacing: 8) {
+                            if let area = live.areaName, !area.isEmpty {
+                                Text(area)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            if let watched = live.watchedText, !watched.isEmpty {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "eye.fill")
+                                        .font(.system(size: 9))
+                                    Text(watched)
+                                }
+                                .fixedSize()
+                            }
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.bottom, 7)
+                        .allowsHitTesting(false)
+                    }
+                    .overlay(alignment: .topLeading) {
+                        HStack(spacing: 4) {
+                            if live.isLiving {
+                                Circle()
+                                    .fill(.white)
+                                    .frame(width: 5, height: 5)
+                            }
+                            Text(live.badgeText)
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(live.isLiving ? Color.red.opacity(0.90) : Color.black.opacity(0.60),
+                                    in: Capsule(style: .continuous))
+                        .padding(8)
+                    }
+
+                    Text(live.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 9)
+                        .padding(.bottom, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 8) {
+                compactAuthorLink(avatarSize: 22)
+                Spacer(minLength: 4)
+                DynamicLikeButton(dynamicID: item.idStr,
+                                  initialLiked: stat?.like?.status ?? false,
+                                  initialCount: stat?.like?.count ?? 0)
+                if let commentCount = stat?.comment?.count, commentCount > 0 {
+                    Label(Formatters.count(commentCount), systemImage: "bubble.right")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 2)
+            .padding(.bottom, 10)
         }
-        if let archDesc = archive.desc?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !archDesc.isEmpty, archDesc != "-", archDesc != archive.title {
-            return archDesc
-        }
-        return nil
     }
 
     // MARK: - 形态二：图文 / 文字 / 转发动态卡片（紧凑高可读性）
@@ -680,11 +762,78 @@ struct DynamicQuoteView: View {
         let major = origin.modules?.moduleDynamic?.major
         if let archive = major?.archive {
             DynamicArchiveRow(archive: archive, linked: false)
+        } else if let live = major?.resolvedLive {
+            DynamicLiveRow(live: live,
+                           uname: origin.modules?.moduleAuthor?.name,
+                           face: origin.modules?.moduleAuthor?.face,
+                           linked: false)
         } else if let draw = major?.draw {
             DynamicImageGridView(urls: draw.imageURLs, maxWidth: 240, maxPreviewCount: 3)
         } else if let opus = major?.opus {
             DynamicImageGridView(urls: opus.picsURLs, maxWidth: 240, maxPreviewCount: 3)
         }
+    }
+}
+
+/// 紧凑直播引用行（用于转发直播动态内部与动态详情页）。
+struct DynamicLiveRow: View {
+    let live: DynamicItem.ModuleDynamic.Major.ResolvedLive
+    var uname: String?
+    var face: String?
+    var linked = true
+
+    var body: some View {
+        if linked {
+            BiliLink(value: LiveRoute(roomId: live.roomId, uname: uname, face: face, title: live.title)) {
+                rowContent
+            }
+            .buttonStyle(.plain)
+        } else {
+            rowContent
+        }
+    }
+
+    private var rowContent: some View {
+        HStack(spacing: 9) {
+            ZStack(alignment: .topLeading) {
+                RemoteImage(url: Formatters.https(live.cover), variant: .card)
+                    .frame(width: 124, height: 70)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                Text(live.badgeText)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(live.isLiving ? Color.red.opacity(0.90) : Color.black.opacity(0.65),
+                                in: Capsule(style: .continuous))
+                    .padding(4)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(live.title)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+
+                HStack(spacing: 6) {
+                    if let area = live.areaName, !area.isEmpty {
+                        Text(area)
+                            .lineLimit(1)
+                    }
+                    if let watched = live.watchedText, !watched.isEmpty {
+                        Text("· \(watched)")
+                            .lineLimit(1)
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(7)
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 
@@ -749,11 +898,6 @@ struct DynamicArchiveRow: View {
                     .font(.caption2)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
-                } else if let desc = archive.desc, !desc.isEmpty {
-                    Text(desc)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
                 }
             }
             Spacer(minLength: 0)

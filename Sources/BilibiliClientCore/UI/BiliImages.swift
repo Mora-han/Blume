@@ -137,6 +137,11 @@ public enum BiliImages {
                let url = Formatters.sized(Formatters.https(cover), .card) {
                 batch.append((url, 960))
             }
+            if let liveCover = item.modules.moduleDynamic?.major?.resolvedLive?.cover,
+               !liveCover.isEmpty,
+               let url = Formatters.sized(Formatters.https(liveCover), .card) {
+                batch.append((url, 960))
+            }
             if let draw = item.modules.moduleDynamic?.major?.draw {
                 for url in draw.imageURLs.prefix(3).compactMap({ Formatters.sized($0, .keepAspect) }) {
                     batch.append((url, 1280))

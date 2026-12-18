@@ -300,6 +300,99 @@ struct DynamicItem: Decodable, Identifiable {
             let archive: Archive?
             let draw: Draw?
             let opus: Opus?
+            let live: Live?
+            let liveRcmd: LiveRcmd?
+
+            /// 统一归一化后的直播动态展示模型（兼容 `MAJOR_TYPE_LIVE_RCMD` 与 `MAJOR_TYPE_LIVE`）。
+            struct ResolvedLive {
+                let roomId: Int
+                let title: String
+                let cover: String
+                let areaName: String?
+                let watchedText: String?
+                let isLiving: Bool
+                let badgeText: String
+            }
+
+            var resolvedLive: ResolvedLive? {
+                if let info = liveRcmd?.parsedPlayInfo, let roomId = info.roomId, roomId > 0 {
+                    let isLiving = (info.liveStatus ?? 1) == 1
+                    let watched: String? = {
+                        if let text = info.watchedShow?.textLarge, !text.isEmpty { return text }
+                        if let text = info.watchedShow?.textSmall, !text.isEmpty { return "\(text)人看过" }
+                        if let online = info.online, online > 0 { return "\(Formatters.count(online)) 人气" }
+                        return nil
+                    }()
+                    let area = [info.parentAreaName, info.areaName]
+                        .compactMap { $0 }
+                        .first { !$0.isEmpty }
+                    return ResolvedLive(
+                        roomId: roomId,
+                        title: info.title ?? "正在直播",
+                        cover: info.cover ?? "",
+                        areaName: area,
+                        watchedText: watched,
+                        isLiving: isLiving,
+                        badgeText: isLiving ? "直播中" : "已下播"
+                    )
+                }
+                if let live, let roomId = live.id, roomId > 0 {
+                    let isLiving = (live.liveState ?? 1) == 1
+                    let badge = (live.badge?.text).flatMap { $0.isEmpty ? nil : $0 }
+                        ?? (isLiving ? "直播中" : "已下播")
+                    return ResolvedLive(
+                        roomId: roomId,
+                        title: live.title ?? "正在直播",
+                        cover: live.cover ?? "",
+                        areaName: live.descFirst,
+                        watchedText: live.descSecond,
+                        isLiving: isLiving,
+                        badgeText: badge
+                    )
+                }
+                return nil
+            }
+
+            struct Live: Decodable {
+                let id: Int?
+                let title: String?
+                let cover: String?
+                let descFirst: String?
+                let descSecond: String?
+                let liveState: Int?
+                let badge: Archive.ArchiveBadge?
+            }
+
+            struct LiveRcmd: Decodable {
+                let content: String?
+
+                var parsedPlayInfo: LivePlayInfo? {
+                    guard let content, let data = content.data(using: .utf8) else { return nil }
+                    let decoder = JSONDecoder()
+                    decoder.keyDecodingStrategy = .convertFromSnakeCase
+                    return try? decoder.decode(LiveRcmdPayload.self, from: data).livePlayInfo
+                }
+
+                private struct LiveRcmdPayload: Decodable {
+                    let livePlayInfo: LivePlayInfo?
+                }
+
+                struct LivePlayInfo: Decodable {
+                    let roomId: Int?
+                    let title: String?
+                    let cover: String?
+                    let areaName: String?
+                    let parentAreaName: String?
+                    let liveStatus: Int?
+                    let online: Int?
+                    let watchedShow: WatchedShow?
+
+                    struct WatchedShow: Decodable {
+                        let textSmall: String?
+                        let textLarge: String?
+                    }
+                }
+            }
 
             struct Archive: Decodable {
                 let aid: String?

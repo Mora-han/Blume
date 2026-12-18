@@ -84,6 +84,12 @@ struct DynamicDetailView: View {
                         DynamicArchiveRow(archive: archive)
                     }
 
+                    if let live = item.modules.moduleDynamic?.major?.resolvedLive {
+                        DynamicLiveRow(live: live,
+                                       uname: item.modules.moduleAuthor?.name,
+                                       face: item.modules.moduleAuthor?.face)
+                    }
+
                     if let orig = item.orig {
                         DynamicQuoteView(origin: orig, opensOrigin: true)
                     }
