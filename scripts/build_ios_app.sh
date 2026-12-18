@@ -231,6 +231,7 @@ plist = {
     "LSSupportsOpeningDocumentsInPlace": True,
     # 后台继续播放（与 macOS 的「关闭窗口后行为」无关，是 iOS 必需的能力）
     "UIBackgroundModes": ["audio"],
+    "NSPhotoLibraryAddUsageDescription": "用于将动态与评论中的图片保存到系统相册",
 }
 plist.update(icons)
 

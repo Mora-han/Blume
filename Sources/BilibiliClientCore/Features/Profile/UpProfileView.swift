@@ -34,6 +34,20 @@ struct UpProfileView: View {
     @State private var followError: String?
     @State private var showLogin = false
 
+    private enum ProfileTab: Int, CaseIterable, Identifiable {
+        case videos = 0
+        case dynamics = 1
+        var id: Int { rawValue }
+    }
+    @State private var selectedTab: ProfileTab = .videos
+    @State private var dynamicItems: [DynamicItem] = []
+    @State private var dynamicOffset: String?
+    @State private var hasMoreDynamics = true
+    @State private var isLoadingDynamics = false
+    @State private var isLoadingMoreDynamics = false
+    @State private var hasLoadedDynamics = false
+    @State private var dynamicError: String?
+
     enum UpOrder: String, CaseIterable, Identifiable {
         case pubdate = "最新发布"
         case views = "最多播放"
@@ -61,9 +75,25 @@ struct UpProfileView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 18) {
                 headerArea
-                videoSection
+
+                Picker("UP主页分区", selection: $selectedTab) {
+                    Text("投稿").tag(ProfileTab.videos)
+                    Text("动态").tag(ProfileTab.dynamics)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 280)
+                #if os(iOS)
+                .sensoryFeedback(.selection, trigger: selectedTab)
+                #endif
+
+                if selectedTab == .videos {
+                    videoSection
+                } else {
+                    dynamicSection
+                }
             }
             .contentWidth()
             #if os(iOS)
@@ -79,7 +109,7 @@ struct UpProfileView: View {
             if isTabVisible {
                 ToolbarItem {
                     Button {
-                        Task { await load() }
+                        Task { await refreshCurrentTab() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -91,8 +121,19 @@ struct UpProfileView: View {
         .navigationTitle(card?.name ?? "UP主页")
         // iOS 15 默认会按大标题排版，标题区吃掉近百 pt；压成 inline
         .modifier(InlineNavTitle())
-        .autoLoadMore { await loadMore() }
-        .feedRefreshable { await load() }
+        .autoLoadMore {
+            if selectedTab == .videos {
+                await loadMore()
+            } else {
+                await loadMoreDynamics()
+            }
+        }
+        .feedRefreshable { await refreshCurrentTab() }
+        .biliOnChange(of: selectedTab) { _, tab in
+            if tab == .dynamics && !hasLoadedDynamics {
+                Task { await loadDynamics() }
+            }
+        }
         .sheet(isPresented: $showLogin) {
             LoginView()
         }
@@ -432,5 +473,76 @@ struct UpProfileView: View {
             }
             isTogglingFollow = false
         }
+    }
+
+    // MARK: - UP 主动态分页
+
+    @ViewBuilder
+    private var dynamicSection: some View {
+        if isLoadingDynamics && dynamicItems.isEmpty {
+            ProgressView()
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 40)
+        } else if let dynamicError, dynamicItems.isEmpty {
+            LoadErrorView(message: dynamicError) {
+                await loadDynamics()
+            }
+        } else if dynamicItems.isEmpty {
+            ContentUnavailableView("TA 还没有发布动态", systemImage: "text.bubble")
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 40)
+        } else {
+            LazyVStack(spacing: 12) {
+                ForEach(dynamicItems) { item in
+                    DynamicCardView(item: item)
+                }
+            }
+            .frame(maxWidth: 680)
+            .frame(maxWidth: .infinity)
+
+            LoadMoreFooter(isBusy: isLoadingMoreDynamics, hasMore: hasMoreDynamics, failed: false) {
+                await loadMoreDynamics()
+            }
+        }
+    }
+
+    private func refreshCurrentTab() async {
+        if selectedTab == .videos {
+            await load()
+        } else {
+            await loadDynamics()
+        }
+    }
+
+    private func loadDynamics() async {
+        guard !isLoadingDynamics else { return }
+        isLoadingDynamics = true
+        hasLoadedDynamics = true
+        dynamicError = nil
+        do {
+            let data = try await DynamicService().feed(hostMid: mid)
+            dynamicItems = data.items
+            BiliImages.prefetchDynamic(data.items)
+            dynamicOffset = data.offset
+            hasMoreDynamics = data.hasMore ?? false
+        } catch {
+            dynamicError = error.localizedDescription
+        }
+        isLoadingDynamics = false
+    }
+
+    private func loadMoreDynamics() async {
+        guard !isLoadingMoreDynamics, let dynamicOffset, hasMoreDynamics, !dynamicItems.isEmpty else { return }
+        isLoadingMoreDynamics = true
+        do {
+            let data = try await DynamicService().feed(offset: dynamicOffset, hostMid: mid)
+            let fresh = dynamicItems.appendUnique(data.items)
+            BiliImages.prefetchDynamic(fresh)
+            self.dynamicOffset = data.offset
+            hasMoreDynamics = (data.hasMore ?? false) && !fresh.isEmpty
+        } catch {
+            // 翻页失败静默保留现有列表
+        }
+        isLoadingMoreDynamics = false
     }
 }

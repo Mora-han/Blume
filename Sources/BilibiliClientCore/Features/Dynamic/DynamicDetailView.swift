@@ -25,7 +25,7 @@ struct DynamicDetailView: View {
     @State private var showLogin = false
     @State private var postError: String?
 
-    @State private var preview: PreviewTarget?
+    @State private var lightbox: ImageLightboxItem?
 
     private let service = DynamicService()
     private let commentService = CommentService()
@@ -54,9 +54,7 @@ struct DynamicDetailView: View {
             guard item == nil else { return }
             await load()
         }
-        .sheet(item: $preview) { target in
-            DynamicImagePreview(url: target.url)
-        }
+        .imageLightbox($lightbox)
         .sheet(isPresented: $showLogin) { LoginView() }
         .alert("发送失败", isPresented: Binding(
             get: { postError != nil },
@@ -178,9 +176,9 @@ struct DynamicDetailView: View {
     private func detailImageGrid(_ urls: [URL]) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 200, maximum: 320), spacing: 10)],
                   spacing: 10) {
-            ForEach(Array(urls.enumerated()), id: \.offset) { _, url in
+            ForEach(Array(urls.enumerated()), id: \.offset) { idx, url in
                 Button {
-                    preview = PreviewTarget(url: url)
+                    lightbox = ImageLightboxItem(urls: urls, initialIndex: idx)
                 } label: {
                     DynamicImageTile(url: url, cornerRadius: 10)
                 }

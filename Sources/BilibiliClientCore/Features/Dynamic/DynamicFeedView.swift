@@ -24,6 +24,8 @@ struct DynamicFeedView: View {
     }
 
     @State private var filter: FeedFilter = .all
+    @State private var portalUps: [DynamicPortalUp] = []
+    @State private var selectedUpMid: Int?
     @State private var containerWidth: CGFloat = 0
     @State private var items: [DynamicItem] = []
     @State private var offset: String?
@@ -128,10 +130,14 @@ struct DynamicFeedView: View {
         #endif
     }
 
-    /// 动态内容列表（自适应多列平衡瀑布流、下拉刷新与滚动自动加载）
+    /// 动态内容列表（顶部关注 UP 主横向过滤条 + 自适应多列平衡瀑布流 + 下拉刷新与自动翻页）
     private var feedContent: some View {
         ScrollView {
             VStack(spacing: 12) {
+                if session.loggedIn && !portalUps.isEmpty {
+                    portalUpStrip
+                }
+
                 if isLoading && items.isEmpty {
                     DynamicFeedSkeleton(mode: displayMode)
                 } else if filteredItems.isEmpty && !items.isEmpty {
@@ -240,24 +246,119 @@ struct DynamicFeedView: View {
         return weight
     }
 
+    /// 动态页顶部横向关注的 UP 主头像过滤栏（点谁看谁的动态，带红点更新提示）。
+    private var portalUpStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(spacing: 12) {
+                Button {
+                    selectPortalUp(nil)
+                } label: {
+                    VStack(spacing: 5) {
+                        ZStack {
+                            Circle()
+                                .fill(selectedUpMid == nil ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06))
+                                .frame(width: 44, height: 44)
+                            Image(systemName: "square.grid.2x2")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(selectedUpMid == nil ? Color.accentColor : Color.secondary)
+                        }
+                        .overlay {
+                            if selectedUpMid == nil {
+                                Circle().strokeBorder(Color.accentColor, lineWidth: 2)
+                            }
+                        }
+                        Text("全部")
+                            .font(.caption2.weight(selectedUpMid == nil ? .semibold : .regular))
+                            .foregroundStyle(selectedUpMid == nil ? Color.accentColor : Color.secondary)
+                            .lineLimit(1)
+                    }
+                    .frame(width: 54)
+                }
+                .buttonStyle(.plain)
+
+                ForEach(portalUps) { up in
+                    let isSelected = selectedUpMid == up.mid
+                    Button {
+                        selectPortalUp(isSelected ? nil : up.mid)
+                    } label: {
+                        VStack(spacing: 5) {
+                            RemoteImage(url: Formatters.https(up.face), variant: .avatar)
+                                .frame(width: 44, height: 44)
+                                .clipShape(Circle())
+                                .overlay {
+                                    if isSelected {
+                                        Circle().strokeBorder(Color.accentColor, lineWidth: 2)
+                                    }
+                                }
+                                .overlay(alignment: .topTrailing) {
+                                    if up.hasUpdate == true && !isSelected {
+                                        Circle()
+                                            .fill(Color.pink)
+                                            .frame(width: 9, height: 9)
+                                            .overlay(Circle().stroke(.background, lineWidth: 1.5))
+                                    }
+                                }
+                            Text(up.uname)
+                                .font(.caption2.weight(isSelected ? .semibold : .regular))
+                                .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                                .lineLimit(1)
+                        }
+                        .frame(width: 54)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+        }
+        #if os(iOS)
+        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+                .allowsHitTesting(false)
+        }
+        .sensoryFeedback(.selection, trigger: selectedUpMid)
+        #else
+        .contentCard(cornerRadius: 14)
+        #endif
+    }
+
+    private func selectPortalUp(_ mid: Int?) {
+        guard selectedUpMid != mid else { return }
+        selectedUpMid = mid
+        Task { await load(force: true) }
+    }
+
     private func prepare() async {
         // 登录后补一次用户资料：动态卡片本身不依赖它，但「我的」页与顶栏头像要用。
         if session.loggedIn, session.user == nil {
             await session.refreshUser()
         }
-        await load()
+        if session.loggedIn {
+            async let upsTask = DynamicService().portalUpList()
+            async let feedTask: Void = load(force: true)
+            portalUps = await upsTask
+            await feedTask
+        } else {
+            portalUps = []
+            selectedUpMid = nil
+            await load(force: true)
+        }
     }
 
-    private func load() async {
-        guard !isLoading else { return }
+    private func load(force: Bool = false) async {
+        guard force || !isLoading else { return }
         // 「已尝试过」即置位（失败也算）：与其余信息流页同一套语义
         hasLoaded = true
         isLoading = true
         errorMessage = nil
         loadToken += 1
         let token = loadToken
+        let hostMid = selectedUpMid
         do {
-            let data = try await DynamicService().feed()
+            let data = try await DynamicService().feed(hostMid: hostMid)
             // 请求期间又发起了一轮加载：这份结果已经过期，直接丢弃
             guard token == loadToken else { return }
             items = data.items
@@ -278,8 +379,9 @@ struct DynamicFeedView: View {
         isLoadingMore = true
         loadMoreFailed = false
         let token = loadToken
+        let hostMid = selectedUpMid
         do {
-            let data = try await DynamicService().feed(offset: offset)
+            let data = try await DynamicService().feed(offset: offset, hostMid: hostMid)
             guard token == loadToken else {
                 isLoadingMore = false
                 return

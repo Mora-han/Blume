@@ -12,7 +12,7 @@ struct CommentCardView: View {
     @State private var isLoadingReplies = false
     @State private var hasMoreReplies = true
     @State private var replyError: String?
-    @State private var previewPictureURL: URL?
+    @State private var lightbox: ImageLightboxItem?
 
     init(comment: CommentItem,
          oid: String,
@@ -75,8 +75,10 @@ struct CommentCardView: View {
 
                     // 评论配图缩略图网格
                     if let pictures = comment.content?.pictures, !pictures.isEmpty {
+                        let urls = pictures.prefix(9).compactMap { Formatters.https($0.imgSrc) }
                         CommentPictureGrid(pictures: pictures) { url in
-                            previewPictureURL = url
+                            let idx = urls.firstIndex(of: url) ?? 0
+                            lightbox = ImageLightboxItem(urls: urls.isEmpty ? [url] : urls, initialIndex: idx)
                         }
                     }
 
@@ -123,14 +125,7 @@ struct CommentCardView: View {
             }
         }
         .padding(.vertical, 10)
-        .sheet(isPresented: Binding(
-            get: { previewPictureURL != nil },
-            set: { if !$0 { previewPictureURL = nil } }
-        )) {
-            if let url = previewPictureURL {
-                CommentPicturePreviewSheet(url: url)
-            }
-        }
+        .imageLightbox($lightbox)
     }
 
     @ViewBuilder

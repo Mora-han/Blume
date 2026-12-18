@@ -1,5 +1,18 @@
 import Foundation
 
+struct DynamicPortalUp: Decodable, Identifiable, Hashable {
+    let mid: Int
+    let uname: String
+    let face: String
+    let hasUpdate: Bool?
+
+    var id: Int { mid }
+}
+
+private struct DynamicPortalData: Decodable {
+    let upList: [DynamicPortalUp]?
+}
+
 struct DynamicService {
     private static let features = "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,decorationCard,onlyfansAssetsV2,forwardListHidden,ugcDelete"
 
@@ -28,6 +41,17 @@ struct DynamicService {
             "platform": "web",
             "features": Self.features,
         ])
+    }
+
+    /// 近期更新动态的关注 UP 主横向头像列表（用于动态页顶部快速过滤）。
+    func portalUpList() async -> [DynamicPortalUp] {
+        guard let data: DynamicPortalData = try? await APIClient.shared.get(
+            "/x/polymer/web-dynamic/v1/portal",
+            query: ["up_list_more": "1"]
+        ) else {
+            return []
+        }
+        return data.upList ?? []
     }
 
     /// 点赞 / 取消点赞动态。
