@@ -33,8 +33,8 @@ struct LiveService {
                                        query: ["uid": "\(uid)"])
     }
 
-    /// 播放流：HLS（ts / fmp4）直链
-    func playInfo(roomId: Int) async throws -> LivePlayInfoData {
+    /// 播放流：HLS（ts / fmp4）直链，支持按 `qn` 切换原画/蓝光/超清/高清/流畅。
+    func playInfo(roomId: Int, qn: Int = 10000) async throws -> LivePlayInfoData {
         try await APIClient.shared.get("/xlive/web-room/v2/index/getRoomPlayInfo",
                                        base: Self.base,
                                        query: [
@@ -42,7 +42,7 @@ struct LiveService {
                                            "protocol": "0,1",
                                            "format": "0,1,2",
                                            "codec": "0,1",
-                                           "qn": "10000",
+                                           "qn": "\(qn)",
                                            "platform": "web",
                                            "ptype": "8",
                                        ])

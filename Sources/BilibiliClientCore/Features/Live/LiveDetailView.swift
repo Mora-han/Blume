@@ -1,6 +1,11 @@
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
 import SwiftUI
 
-/// 直播路由：由直播卡片/列表点击进入，携带直播间基础信息做首屏展示。
+/// 直播路由：由直播卡片/列表/动态直播卡点击进入，携带直播间基础信息做首屏展示。
 struct LiveRoute: Hashable {
     let roomId: Int
     let uname: String?
@@ -22,38 +27,83 @@ struct LiveRoute: Hashable {
     }
 }
 
-/// 直播间详情页：整体照搬视频播放页框架 —— 顶部 16:9 播放区域
-/// （默认就是页面里的普通播放组件，需要全屏时按需创建播放窗口）+ 下方滚动内容；
-/// 原来的评论区替换为“实时弹幕”聊天区，展示实时更新的弹幕/礼物/进场消息。
+/// 直播间详情页：1:1 对齐视频播放页（`VideoDetailView`）的 iPadOS 26 / iOS 26 / macOS 架构。
+///
+/// - **宽屏（iPad / 宽窗 macOS）**：左栏「20pt 同心圆角直播画面 + 分组信息卡片」、中间可拖动分栏抓手、
+///   右栏「22pt 悬浮圆角检视器（顶部原生分段切换：实时弹幕 / 更多直播）」；
+/// - **竖屏（iPhone / 窄 iPad）**：全宽贴顶画面 + 吸顶三段原生切换「弹幕 / 简介 / 更多直播」；
+/// - **功能完整对齐**：画面实时飘屏弹幕（支持开关与弹幕设置）、直播清晰度自由切换、多 CDN 自动容灾、
+///   一键刷新直播流、进场刷屏过滤、回到底部浮钮、关注主播、复制分享链接与更多热门直播推荐。
 struct LiveDetailView: View {
     let route: LiveRoute
 
     @EnvironmentObject private var router: AppRouter
     @EnvironmentObject private var session: SessionStore
-    /// 宽/高类：紧凑宽度收窄左右留白、iPhone 横屏（高度紧凑）改随内容滚动 ——
-    /// 与 `VideoDetailView.stackedContent` 同一套判据（v1.9.7 修视频页时漏了直播页）。
+    @EnvironmentObject private var tabVisibility: TabVisibility
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
-    /// iPhone 横屏：可用高度只剩 ~330pt，画面钉顶会占掉一大半，下方弹幕区被压出可视区。
-    /// 全屏期间刻意不算紧凑，避免切换视图树导致全屏控制器被拆毁（与 VideoDetailView 一致）。
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// iPhone 横屏（垂直紧凑）：全屏期间刻意不算紧凑，防止切换视图树拆毁全屏控制器。
     private var isCompactHeight: Bool {
         verticalSizeClass == .compact && !PlayerPresentationState.shared.isFullscreen
     }
-    /// 本页所在的标签页是否可见：隐藏标签不响应全局 path 变化、切走停播、切回恢复。
-    /// 用每栈一份的 `TabVisibility`（EnvironmentObject）而不是自定义环境值——
-    /// 实测环境值变化不会触发 push 页的 onChange，这个通道则一直可靠。
-    @EnvironmentObject private var tabVisibility: TabVisibility
+
     @StateObject private var model = LivePlayerModel()
     @StateObject private var danmaku: LiveDanmakuEngine
-    /// 本页首次出现时导航栈的深度（记录后，栈变深=被新页面覆盖，变回=回到本页）
+    /// 画面飘屏弹幕引擎：与视频播放页共用同一套无重影 2-pass CoreText 渲染管线。
+    @State private var overlayDanmaku = DanmakuEngine()
+
+    @AppStorage("danmakuEnabled") private var danmakuEnabled = true
+    @AppStorage("danmakuOpacity") private var danmakuOpacity = DanmakuSettings.default.opacity
+    @AppStorage("danmakuFontScale") private var danmakuFontScale = DanmakuSettings.default.fontScale
+    @AppStorage("danmakuFullscreenScale") private var danmakuFullscreenScale = DanmakuSettings.default.fullscreenScale
+    @AppStorage("danmakuDisplayArea") private var danmakuDisplayArea = DanmakuSettings.default.displayArea.rawValue
+    @AppStorage("danmakuShowsFloating") private var danmakuShowsFloating = DanmakuSettings.default.showsFloating
+    @AppStorage("danmakuShowsTop") private var danmakuShowsTop = DanmakuSettings.default.showsTop
+    @AppStorage("danmakuShowsBottom") private var danmakuShowsBottom = DanmakuSettings.default.showsBottom
+    @AppStorage("danmakuAllowsOverlap") private var danmakuAllowsOverlap = DanmakuSettings.default.allowsOverlap
+    /// 与视频详情页共享同一套右栏自定义宽度比例，保持跨页一致。
+    @AppStorage("videoDetailRightColumnRatio") private var savedRightColumnRatio: Double = 0
+    /// 聊天室隐藏「xxx 进入了直播间」进场刷屏提示
+    @AppStorage("liveHideWelcomeMessages") private var hideWelcomeMessages = false
+
+    private enum SidePanelTab: Int, CaseIterable, Identifiable {
+        case chat = 0
+        case more = 1
+        var id: Int { rawValue }
+    }
+    @State private var sidePanelTab: SidePanelTab = .chat
+
+    #if os(iOS)
+    private enum PortraitTab: Int, CaseIterable, Identifiable {
+        case chat = 0
+        case info = 1
+        case more = 2
+        var id: Int { rawValue }
+    }
+    @State private var portraitTab: PortraitTab = .chat
+    #endif
+
+    // 两栏自适应与拖动状态（与 VideoDetailView 同一套回差与防抖机制）
+    @State private var isWideLayout = false
+    @State private var hasMeasuredLayout = false
+    @State private var liveRightColumnWidth: CGFloat?
+    @State private var dragStartRightWidth: CGFloat?
+    @State private var isDraggingSplitDivider = false
+    @State private var splitBoundHitCount = 0
+    @State private var wasAtSplitBound = false
+    #if os(macOS)
+    @State private var isHoveringSplitDivider = false
+    #endif
+
     @State private var navBaseCount = 0
-    /// `tabVisibility.$isVisible` 的基线：订阅瞬间会回放当前值，第一次只立基线。
     @State private var visibilityBaseline: Bool?
     @State private var detail: LiveRoomDetail?
     @State private var anchorName: String?
     @State private var anchorFace: String?
+    @State private var recommendedRooms: [LiveRoomCard] = []
     @State private var isLoading = true
-    /// 详情请求在途标志（`isLoading` 初值是 true，不能拿来当单飞守卫），见 `VideoDetailView` 同名处。
     @State private var isDetailLoadInFlight = false
     @State private var errorMessage: String?
     @State private var danmakuDraft = ""
@@ -63,10 +113,39 @@ struct LiveDetailView: View {
     @State private var isFollowingAnchor = false
     @State private var relationLoaded = false
     @State private var showUnfollowConfirm = false
+    @State private var isDescExpanded = false
+    @State private var copiedLinkToast = false
+    /// 记录最后一次注入飘屏弹幕的消息 id，避免重复发射
+    @State private var lastShotMessageId = 0
 
     init(route: LiveRoute) {
         self.route = route
         _danmaku = StateObject(wrappedValue: LiveDanmakuEngine(roomId: route.roomId))
+    }
+
+    private var danmakuSettings: DanmakuSettings {
+        DanmakuSettings(opacity: danmakuOpacity,
+                        fontScale: danmakuFontScale,
+                        fullscreenScale: danmakuFullscreenScale,
+                        displayArea: DanmakuDisplayArea(rawValue: danmakuDisplayArea) ?? .full,
+                        showsFloating: danmakuShowsFloating,
+                        showsTop: danmakuShowsTop,
+                        showsBottom: danmakuShowsBottom,
+                        allowsOverlap: danmakuAllowsOverlap)
+    }
+
+    private var currentRoomId: Int {
+        detail?.roomId ?? route.roomId
+    }
+
+    private var currentOnlineText: String? {
+        if let pop = danmaku.popularity, pop > 0 {
+            return Formatters.count(pop)
+        }
+        if let online = detail?.online, online > 0 {
+            return Formatters.count(online)
+        }
+        return nil
     }
 
     var body: some View {
@@ -79,7 +158,6 @@ struct LiveDetailView: View {
                 }
             } else if let errorMessage {
                 ScrollView {
-                    // 统一走共享的加载失败占位（图标/文案/重试按钮与其余页面一致）
                     LoadErrorView(message: errorMessage) {
                         await load()
                     }
@@ -90,12 +168,12 @@ struct LiveDetailView: View {
                 content(detail)
             }
         }
-        .navigationTitle(detail?.title ?? "直播间")
-        // iOS 15 默认会按大标题排版，标题区吃掉近百 pt；压成 inline
-        .modifier(InlineNavTitle())
+        #if os(macOS)
+        .navigationTitle(detail?.title ?? route.title ?? "直播间")
+        #endif
         .task { await load() }
         .sheet(isPresented: $showLogin) { LoginView() }
-        .alert("发送弹幕失败", isPresented: Binding(
+        .alert("操作失败", isPresented: Binding(
             get: { sendError != nil },
             set: { if !$0 { sendError = nil } }
         )) {
@@ -107,35 +185,24 @@ struct LiveDetailView: View {
             navBaseCount = router.path.count
         }
         .biliOnChange(of: router.path.count) { _, newCount in
-            // 同 `VideoDetailView`：隐藏标签里的这一页不能跟着全局计数醒来重新拉流
             guard tabVisibility.isVisible else { return }
             if newCount > navBaseCount {
-                // 被推入的新页面覆盖（如 UP 主页）：关闭直播窗口并停止播放
                 closePlayback()
             } else if newCount == navBaseCount {
-                // 回到本页：恢复直播画面与弹幕连接
                 Task { await load() }
             }
         }
         .onDisappear {
-            // iOS 的全屏会把播放视图从页面里搬进全屏容器，SwiftUI 因此可能发一次
-            // `onDisappear` —— 可用户并没有离开直播间。按"离开"处理就会：一点
-            // 全屏就停流、弹幕直接断开，退出全屏回来也没有任何东西重新拉流（`.task`
-            // 早已跑完），只能退出房间重进。这里的判断必须和 `VideoDetailView` 一致。
-            // macOS 没有这个形态，恒为 false，行为与改动前完全一致。
             guard !PlayerPresentationState.shared.isFullscreen else { return }
             closePlayback()
         }
         .onReceive(tabVisibility.$isVisible) { visible in
-            // @Published 订阅瞬间会回放当前值：第一次只立基线、不当事件处理。
             guard let baseline = visibilityBaseline else {
                 visibilityBaseline = visible
                 return
             }
             guard baseline != visible else { return }
             visibilityBaseline = visible
-            // 同 `VideoDetailView`：keep-alive 的标签切走只藏不删，收不到
-            // `onDisappear`，停流/恢复要在这里镜像一份。
             guard !PlayerPresentationState.shared.isFullscreen else { return }
             if visible {
                 Task { await load() }
@@ -144,10 +211,37 @@ struct LiveDetailView: View {
             }
         }
         .biliOnChange(of: danmaku.popularity) { _, popularity in
-            // 心跳会带实时热度，刷新播放窗口左上角与状态行的在线人数
             if let popularity, popularity > 0 {
                 model.updateOnlineText(Formatters.count(popularity))
             }
+        }
+        // 将实时收到的直播弹幕 / SC 直接射向画面飘屏引擎
+        .biliOnChange(of: danmaku.messages.last?.id) { _, _ in
+            guard danmakuEnabled else {
+                if let lastId = danmaku.messages.last?.id {
+                    lastShotMessageId = lastId
+                }
+                return
+            }
+            let fresh = danmaku.messages.filter { $0.id > lastShotMessageId }
+            guard !fresh.isEmpty else { return }
+            lastShotMessageId = fresh.last?.id ?? lastShotMessageId
+            // 防止高并发刷屏卡顿，单拍最多发射 4 条最新弹幕
+            for msg in fresh.suffix(4) {
+                switch msg.kind {
+                case .danmaku:
+                    overlayDanmaku.shootLive(text: msg.text, color: 0xFFFFFF)
+                case .superChat:
+                    overlayDanmaku.shootLive(text: "★ \(msg.user)：\(msg.text)", color: 0xFFD54F)
+                case .gift, .welcome:
+                    break
+                }
+            }
+        }
+        .userActivity("com.mora.BilibiliClient.viewLive", isActive: detail != nil) { activity in
+            activity.title = detail?.title ?? route.title ?? "直播间"
+            activity.isEligibleForHandoff = true
+            activity.webpageURL = URL(string: "https://live.bilibili.com/\(currentRoomId)")
         }
     }
 
@@ -155,7 +249,6 @@ struct LiveDetailView: View {
 
     private func load() async {
         if let data = detail {
-            // 返回后再进入：恢复已停止的直播与弹幕
             if model.player == nil {
                 await model.load(roomId: data.roomId)
             }
@@ -173,19 +266,13 @@ struct LiveDetailView: View {
             anchorName = route.uname
             anchorFace = route.face
             model.updateOnlineText(watchingText(data.online))
-            // 主播昵称/头像若路由未带则补拉一次
-            if (route.uname?.isEmpty ?? true) || (route.face?.isEmpty ?? true) {
-                let anchor = try? await LiveService().anchorInfo(uid: data.uid)
-                if anchorName == nil || anchorName?.isEmpty == true {
-                    anchorName = anchor?.info?.uname
-                }
-                if anchorFace == nil || anchorFace?.isEmpty == true {
-                    anchorFace = anchor?.info?.face
-                }
-            }
+
             async let playerTask: Void = model.load(roomId: data.roomId)
             async let danmakuTask: Void = danmaku.connect()
-            _ = await (playerTask, danmakuTask)
+            async let anchorTask: Void = loadAnchorIfNeeded(uid: data.uid)
+            async let moreTask: Void = loadMoreLives(excluding: data.roomId)
+            _ = await (playerTask, danmakuTask, anchorTask, moreTask)
+
             isDetailLoadInFlight = false
             return
         } catch {
@@ -195,11 +282,31 @@ struct LiveDetailView: View {
         isDetailLoadInFlight = false
     }
 
-    /// 页面销毁/被覆盖时统一收尾：停流、断开弹幕。
+    private func loadAnchorIfNeeded(uid: Int) async {
+        guard (route.uname?.isEmpty ?? true) || (route.face?.isEmpty ?? true), uid > 0 else { return }
+        if let anchor = try? await LiveService().anchorInfo(uid: uid) {
+            if anchorName == nil || anchorName?.isEmpty == true {
+                anchorName = anchor.info?.uname
+            }
+            if anchorFace == nil || anchorFace?.isEmpty == true {
+                anchorFace = anchor.info?.face
+            }
+        }
+    }
+
+    private func loadMoreLives(excluding roomId: Int) async {
+        if let list = try? await LiveService().recommend(page: 1, pageSize: 20) {
+            recommendedRooms = list.filter { $0.roomid != roomId }
+        }
+    }
+
+    /// 页面销毁/被覆盖时统一收尾：停流、断开弹幕并清理飘屏层。
     private func closePlayback() {
         model.stop()
         danmaku.disconnect()
         danmaku.reset()
+        overlayDanmaku.reset()
+        lastShotMessageId = 0
     }
 
     private func watchingText(_ online: Int) -> String? {
@@ -207,78 +314,597 @@ struct LiveDetailView: View {
         return Formatters.count(online)
     }
 
-    // MARK: - 内容
+    // MARK: - 响应式两栏与分栏拖动（1:1 对齐 VideoDetailView）
 
+    private static let twoColumnMinWidth: CGFloat = 820
+    private static let twoColumnExitWidth: CGFloat = 780
+    private static let twoColumnEnterWhitespace: CGFloat = 220
+    private static let twoColumnExitWhitespace: CGFloat = 160
+
+    private var layoutAnimation: Animation {
+        reduceMotion ? .easeInOut(duration: 0.18) : Motion.layoutSwitch
+    }
+
+    private func shouldUseWideLayout(size: CGSize, currentlyWide: Bool) -> Bool {
+        #if os(iOS)
+        guard horizontalSizeClass == .regular else { return false }
+        return size.width >= (currentlyWide ? Self.twoColumnExitWidth : Self.twoColumnMinWidth)
+        #else
+        guard size.width >= Self.twoColumnMinWidth else { return false }
+        let stackedContentHeight = max(size.height - 24 - 18 - 360, 200)
+        let stackedWidth = min(size.width - 48, LayoutMetrics.contentMaxWidth, stackedContentHeight * 16 / 9)
+        let whitespace = size.width - stackedWidth
+        return whitespace > (currentlyWide ? Self.twoColumnExitWhitespace : Self.twoColumnEnterWhitespace)
+        #endif
+    }
+
+    private static func defaultRightColumnWidth(for width: CGFloat) -> CGFloat {
+        #if os(iOS)
+        return min(max(width * 0.36, 340), 430)
+        #else
+        return min(max(width * 0.38, 340), 480)
+        #endif
+    }
+
+    private func rightColumnBounds(for totalWidth: CGFloat) -> ClosedRange<CGFloat> {
+        let minRight: CGFloat = 280
+        let minLeft: CGFloat = 420
+        let maxByLeft = max(minRight, totalWidth - minLeft)
+        let maxByRatio = max(minRight, totalWidth * 0.56)
+        return minRight...min(maxByLeft, maxByRatio)
+    }
+
+    private func resolvedRightColumnWidth(for totalWidth: CGFloat) -> CGFloat {
+        let bounds = rightColumnBounds(for: totalWidth)
+        if let live = liveRightColumnWidth {
+            return min(max(live, bounds.lowerBound), bounds.upperBound)
+        }
+        if savedRightColumnRatio > 0 {
+            let preferred = totalWidth * CGFloat(savedRightColumnRatio)
+            return min(max(preferred, bounds.lowerBound), bounds.upperBound)
+        }
+        let fallback = Self.defaultRightColumnWidth(for: totalWidth)
+        return min(max(fallback, bounds.lowerBound), bounds.upperBound)
+    }
+
+    @ViewBuilder
     private func content(_ detail: LiveRoomDetail) -> some View {
-        // 紧凑宽度下 24pt 的左右留白对 390pt 的屏来说太多，画面会明显窄一圈
-        let horizontalPadding: CGFloat = horizontalSizeClass == .compact ? 16 : 24
-        return Group {
-            if isCompactHeight {
-                // iPhone 横屏：画面随内容一起滚（与视频页同一形态），否则下方弹幕区被挤出屏幕
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        playerSection
-                        liveInfoSection(detail)
-
-                        Spacer(minLength: 40)
-                    }
-                    .contentWidth(alignment: .leading)
-                    .padding(.bottom, 24)
+        GeometryReader { proxy in
+            let target = shouldUseWideLayout(size: proxy.size, currentlyWide: isWideLayout)
+            let wide = hasMeasuredLayout ? isWideLayout : target
+            Group {
+                if isCompactHeight, !wide {
+                    compactContent(detail)
+                } else {
+                    adaptiveContent(detail, size: proxy.size, wide: wide)
                 }
-            } else {
-                VStack(spacing: 0) {
-                    // 直播固定在页面顶部：滚动时保持原位完整可见，下方内容独立滑动
-                    playerSection
-                        .contentWidth()
-                        .padding(.horizontal, horizontalPadding)
-                        .padding(.top, 24)
-
-                    Color.clear
-                        .frame(height: 18)
-
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 18) {
-                            liveInfoSection(detail)
-
-                            Spacer(minLength: 40)
-                        }
-                        .contentWidth()
-                        .padding(.horizontal, horizontalPadding)
-                        .padding(.bottom, 24)
-                    }
+            }
+            .biliOnChange(of: target, initial: true) { _, newValue in
+                if !hasMeasuredLayout {
+                    hasMeasuredLayout = true
+                    isWideLayout = newValue
+                } else if newValue != isWideLayout {
+                    withAnimation(layoutAnimation) { isWideLayout = newValue }
                 }
             }
         }
     }
 
-    /// 播放器下方的信息区（标题 / 分区 / 简介 / 弹幕聊天）。
-    /// 横屏随内容滚动的形态与固定画面的形态共用这一份，保证两种布局内容一致。
-    private func liveInfoSection(_ detail: LiveRoomDetail) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            infoRow(detail)
+    /// iPhone 横屏：画面随内容滚动，下方可切换实时弹幕与更多直播。
+    private func compactContent(_ detail: LiveRoomDetail) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                playerSection
+                liveInfoCore(detail)
+                Divider()
+                sidePanelPicker
+                if sidePanelTab == .chat {
+                    chatStatusHeader
+                    LiveChatPanel(engine: danmaku, hideWelcome: hideWelcomeMessages)
+                        .frame(height: 360)
+                    liveDanmakuComposer
+                } else {
+                    moreLivesList
+                }
+                Spacer(minLength: 32)
+            }
+            .contentWidth(alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 24)
+        }
+    }
 
+    /// 画面块：单栏与两栏共用同一棵视图树，换档丝滑插值不黑闪。
+    private var playerBlock: some View {
+        #if os(iOS)
+        let cornerRadius: CGFloat = isWideLayout ? 20 : 0
+        return playerSection
+            .frame(maxWidth: .infinity)
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay {
+                if isWideLayout {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(.white.opacity(0.10), lineWidth: 0.75)
+                        .allowsHitTesting(false)
+                }
+            }
+            .shadow(color: (isWideLayout && !isDraggingSplitDivider) ? .black.opacity(0.12) : .clear, radius: 10, y: 4)
+            .padding(.leading, isWideLayout ? 20 : 0)
+            .padding(.trailing, isWideLayout ? 2 : 0)
+            .padding(.top, isWideLayout ? 12 : 0)
+            .fixedSize(horizontal: false, vertical: true)
+        #else
+        return playerSection
+            .contentWidth()
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(.horizontal, 24)
+            .padding(.top, 24)
+        #endif
+    }
+
+    /// 主自适应版式：iPad/macOS 宽屏两栏（左画面信息 + 中间可拖动抓手 + 右浮动弹幕/更多直播检视器），
+    /// iPhone 竖屏为吸顶三段切换（弹幕 / 简介 / 更多直播）。
+    private func adaptiveContent(_ detail: LiveRoomDetail,
+                                 size: CGSize,
+                                 wide: Bool) -> some View {
+        let rightWidth = wide ? resolvedRightColumnWidth(for: size.width) : 0
+        let infoPadding: CGFloat = wide ? 20 : (horizontalSizeClass == .compact ? 16 : 24)
+
+        return HStack(alignment: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                playerBlock
+
+                #if os(iOS)
+                if !wide {
+                    // iPhone 竖屏 / 窄 iPad：三段原生切换「弹幕 / 简介 / 更多直播」
+                    Picker("直播分区", selection: $portraitTab) {
+                        Text("弹幕").tag(PortraitTab.chat)
+                        Text("简介").tag(PortraitTab.info)
+                        Text("更多直播").tag(PortraitTab.more)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .sensoryFeedback(.selection, trigger: portraitTab)
+
+                    Divider()
+
+                    switch portraitTab {
+                    case .chat:
+                        VStack(spacing: 0) {
+                            chatStatusHeader
+                                .padding(.horizontal, infoPadding)
+                                .padding(.vertical, 8)
+                            Divider().opacity(0.45)
+                            LiveChatPanel(engine: danmaku, hideWelcome: hideWelcomeMessages)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            Divider()
+                            liveDanmakuComposer
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                        }
+                    case .info:
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 16) {
+                                liveInfoCore(detail)
+                                Divider()
+                                liveDescriptionBlock(detail)
+                                Spacer(minLength: 28)
+                            }
+                            .padding(.horizontal, infoPadding)
+                            .padding(.top, 12)
+                            .padding(.bottom, 24)
+                        }
+                    case .more:
+                        ScrollView {
+                            moreLivesList
+                                .padding(.horizontal, infoPadding)
+                                .padding(.vertical, 12)
+                        }
+                    }
+                } else {
+                    // iPad 宽屏左栏：同心圆角分组信息卡，与视频详情页 1:1 统一
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            iPadLiveInfoSections(detail)
+                            Spacer(minLength: 28)
+                        }
+                        .padding(.leading, 20)
+                        .padding(.trailing, 2)
+                        .padding(.top, 16)
+                        .padding(.bottom, 24)
+                    }
+                }
+                #else
+                Color.clear.frame(height: 18)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        liveInfoCore(detail)
+                        Divider()
+                        liveDescriptionBlock(detail)
+
+                        if !wide {
+                            Divider()
+                            sidePanelPicker
+                            if sidePanelTab == .chat {
+                                chatStatusHeader
+                                LiveChatPanel(engine: danmaku, hideWelcome: hideWelcomeMessages)
+                                    .frame(height: 400)
+                                liveDanmakuComposer
+                            } else {
+                                moreLivesList
+                            }
+                        }
+                        Spacer(minLength: 36)
+                    }
+                    .contentWidth(alignment: wide ? .leading : .center)
+                    .padding(.horizontal, infoPadding)
+                    .padding(.bottom, 24)
+                }
+                #endif
+            }
+            .frame(maxWidth: .infinity)
+
+            if wide {
+                splitResizeHandle(totalWidth: size.width, currentRightWidth: rightWidth)
+            }
+
+            // 右栏：iPadOS 26 浮动圆角检视器（实时弹幕 / 更多直播） / macOS 独立侧栏
+            VStack(spacing: 0) {
+                if wide {
+                    sideInspectorColumn(detail)
+                } else {
+                    Color.clear
+                }
+            }
+            .frame(width: rightWidth)
+            .clipped()
+        }
+        .coordinateSpace(name: "liveDetailSplit")
+        #if os(iOS)
+        .background(wide ? Color(uiColor: .systemGroupedBackground) : Color(uiColor: .systemBackground))
+        #endif
+    }
+
+    /// 中间可拖动分栏抓手：与视频详情页同款 1:1 实时跟手、安全限位、触感反馈与双击复位。
+    private func splitResizeHandle(totalWidth: CGFloat, currentRightWidth: CGFloat) -> some View {
+        let isActive: Bool = {
+            #if os(macOS)
+            return isDraggingSplitDivider || isHoveringSplitDivider
+            #else
+            return isDraggingSplitDivider
+            #endif
+        }()
+        let bounds = rightColumnBounds(for: totalWidth)
+        return ZStack {
+            #if os(macOS)
+            Rectangle()
+                .fill(isActive ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.10))
+                .frame(width: isActive ? 2 : 1)
+            #endif
+            Capsule(style: .continuous)
+                .fill(isActive ? Color.accentColor.opacity(0.85) : Color.primary.opacity(0.20))
+                .frame(width: isActive ? 5 : 4, height: isActive ? 54 : 38)
+                .animation(.snappy(duration: 0.18), value: isActive)
+        }
+        #if os(iOS)
+        .frame(width: 18)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle().inset(by: -4))
+        .sensoryFeedback(.selection, trigger: isDraggingSplitDivider)
+        .sensoryFeedback(.impact(flexibility: .rigid, intensity: 0.5), trigger: splitBoundHitCount)
+        #else
+        .frame(width: 12)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHoveringSplitDivider = hovering
+            if hovering {
+                NSCursor.resizeLeftRight.push()
+            } else {
+                NSCursor.pop()
+            }
+        }
+        .onDisappear {
+            if isHoveringSplitDivider {
+                isHoveringSplitDivider = false
+                NSCursor.pop()
+            }
+        }
+        #endif
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .named("liveDetailSplit"))
+                .onChanged { value in
+                    if dragStartRightWidth == nil {
+                        dragStartRightWidth = currentRightWidth
+                        isDraggingSplitDivider = true
+                        wasAtSplitBound = false
+                    }
+                    let start = dragStartRightWidth ?? currentRightWidth
+                    let raw = start - value.translation.width
+                    let clamped = min(max(raw, bounds.lowerBound), bounds.upperBound)
+                    liveRightColumnWidth = clamped
+
+                    let hitBound = (raw <= bounds.lowerBound || raw >= bounds.upperBound)
+                    if hitBound && !wasAtSplitBound {
+                        wasAtSplitBound = true
+                        splitBoundHitCount += 1
+                    } else if !hitBound {
+                        wasAtSplitBound = false
+                    }
+                }
+                .onEnded { value in
+                    let start = dragStartRightWidth ?? currentRightWidth
+                    let raw = start - value.translation.width
+                    let clamped = min(max(raw, bounds.lowerBound), bounds.upperBound)
+                    if totalWidth > 0 {
+                        savedRightColumnRatio = Double(clamped / totalWidth)
+                    }
+                    liveRightColumnWidth = nil
+                    dragStartRightWidth = nil
+                    isDraggingSplitDivider = false
+                    wasAtSplitBound = false
+                }
+        )
+        .onTapGesture(count: 2) {
+            withAnimation(layoutAnimation) {
+                savedRightColumnRatio = 0
+                liveRightColumnWidth = nil
+            }
+        }
+        .accessibilityLabel("调整直播画面与弹幕区宽度")
+        .accessibilityHint("左右拖动调整分栏比例，双击恢复默认比例")
+    }
+
+    // MARK: - 右栏检视器（实时弹幕 / 更多直播）
+
+    private var sidePanelPicker: some View {
+        Picker("直播侧栏", selection: $sidePanelTab) {
+            Text("实时弹幕").tag(SidePanelTab.chat)
+            Text("更多直播").tag(SidePanelTab.more)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        #if os(iOS)
+        .sensoryFeedback(.selection, trigger: sidePanelTab)
+        #endif
+    }
+
+    private func sideInspectorColumn(_ detail: LiveRoomDetail) -> some View {
+        #if os(iOS)
+        VStack(spacing: 0) {
+            sidePanelPicker
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
+
+            Divider().opacity(0.45)
+
+            if sidePanelTab == .chat {
+                chatStatusHeader
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+
+                Divider().opacity(0.35)
+
+                LiveChatPanel(engine: danmaku, hideWelcome: hideWelcomeMessages)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                Divider().opacity(0.45)
+                liveDanmakuComposer
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .padding(.bottom, 4)
+            } else {
+                ScrollView {
+                    moreLivesList
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                }
+            }
+        }
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+                .allowsHitTesting(false)
+        }
+        .padding(.top, 12)
+        .padding(.trailing, 20)
+        .padding(.bottom, 16)
+        #else
+        VStack(spacing: 0) {
+            sidePanelPicker
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
+
+            Divider()
+
+            if sidePanelTab == .chat {
+                chatStatusHeader
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 9)
+
+                Divider()
+
+                LiveChatPanel(engine: danmaku, hideWelcome: hideWelcomeMessages)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                Divider()
+                liveDanmakuComposer
+                    .padding(12)
+            } else {
+                ScrollView {
+                    moreLivesList
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                }
+            }
+        }
+        #endif
+    }
+
+    // MARK: - 左侧信息卡片（对齐 VideoDetailView）
+
+    #if os(iOS)
+    @ViewBuilder
+    private func iPadLiveInfoSections(_ detail: LiveRoomDetail) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
             Text(detail.title ?? "未知直播")
                 .font(.title2.bold())
                 .textSelection(.enabled)
 
+            infoRow(detail)
+
             statusRow(detail)
 
-            Divider()
+            liveActionBar(detail)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
 
-            Text("简介").font(.headline)
-            Text(detail.description?.isEmpty == false ? detail.description! : "主播还没有填写直播间简介")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .lineSpacing(4)
-                .textSelection(.enabled)
+        liveDescriptionBlock(detail)
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(uiColor: .secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+    #endif
 
-            Divider()
+    @ViewBuilder
+    private func liveInfoCore(_ detail: LiveRoomDetail) -> some View {
+        Text(detail.title ?? "未知直播")
+            .font(.title3.bold())
+            .textSelection(.enabled)
 
-            danmakuSection
+        infoRow(detail)
+        statusRow(detail)
+        liveActionBar(detail)
+    }
+
+    /// 快捷功能栏：刷新直播流、飘屏弹幕开关、画质选择菜单、复制直播间链接。
+    private func liveActionBar(_ detail: LiveRoomDetail) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                Button {
+                    Task { await model.reloadStream() }
+                } label: {
+                    Label(model.isReloading ? "刷新中…" : "刷新流",
+                          systemImage: "arrow.clockwise")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.primary.opacity(0.06), in: Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isReloading)
+
+                Button {
+                    danmakuEnabled.toggle()
+                    if !danmakuEnabled {
+                        overlayDanmaku.reset()
+                    }
+                } label: {
+                    Label(danmakuEnabled ? "飘屏弹幕开" : "飘屏弹幕关",
+                          systemImage: danmakuEnabled ? "text.bubble.fill" : "text.bubble")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(danmakuEnabled ? Color.accentColor : Color.secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(
+                            danmakuEnabled ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06),
+                            in: Capsule(style: .continuous)
+                        )
+                }
+                .buttonStyle(.plain)
+
+                if !model.qualities.isEmpty {
+                    Menu {
+                        ForEach(model.qualities) { quality in
+                            Button {
+                                Task { await model.selectQuality(quality) }
+                            } label: {
+                                if quality.id == model.currentQualityId {
+                                    Label(quality.name, systemImage: "checkmark")
+                                } else {
+                                    Text(quality.name)
+                                }
+                            }
+                        }
+                    } label: {
+                        let currentName = model.qualities.first { $0.id == model.currentQualityId }?.name ?? "画质"
+                        Label(currentName, systemImage: "sparkles.tv")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.primary.opacity(0.06), in: Capsule(style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    copyRoomLink(roomId: detail.roomId)
+                } label: {
+                    Label(copiedLinkToast ? "已复制链接" : "复制链接",
+                          systemImage: copiedLinkToast ? "checkmark" : "link")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(copiedLinkToast ? Color.green : Color.primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.primary.opacity(0.06), in: Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 
-    /// 顶部 16:9 播放区域：画面就是页面里的普通视图，全屏走 AVKit 原生全屏。
+    private func copyRoomLink(roomId: Int) {
+        let link = "https://live.bilibili.com/\(roomId)"
+        #if os(iOS)
+        UIPasteboard.general.string = link
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        #else
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(link, forType: .string)
+        #endif
+        copiedLinkToast = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            copiedLinkToast = false
+        }
+    }
+
+    private func liveDescriptionBlock(_ detail: LiveRoomDetail) -> some View {
+        let rawDesc = detail.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let text = rawDesc.isEmpty ? "主播还没有填写直播间简介" : rawDesc
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("直播间简介").font(.headline)
+                Spacer()
+                if text.count > 70 || text.contains("\n") {
+                    Button(isDescExpanded ? "收起" : "展开") {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            isDescExpanded.toggle()
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                }
+            }
+            RichText(text: text, font: .callout, lineSpacing: 4)
+                .foregroundStyle(.secondary)
+                .lineLimit(isDescExpanded ? nil : 3)
+        }
+    }
+
+    // MARK: - 播放器
+
     @ViewBuilder
     private var playerSection: some View {
         ZStack {
@@ -290,19 +916,29 @@ struct LiveDetailView: View {
                 Rectangle().fill(.black)
                 PlayerPlaceholderView(content: .offline(icon: "moon.zzz",
                                                         title: "主播还未开播",
-                                                        subtitle: "可以先去看看别的直播间"))
+                                                        subtitle: "可以先去看看右侧更多推荐直播"))
             case .failed:
                 Rectangle().fill(.black)
                 PlayerPlaceholderView(content: .failed(icon: "wifi.exclamationmark",
                                                        title: "直播加载失败",
                                                        detail: model.errorMessage ?? "未知错误") {
-                    await model.retry(roomId: detail?.roomId ?? route.roomId)
+                    await model.retry(roomId: currentRoomId)
                 })
             case .ready:
                 if let avPlayer = model.player {
-                    // 画面就是页面里的普通视图，播放/全屏控件由 AVKit 提供
-                    LivePlayerSurface(model: model)
-                        .id(avPlayer)
+                    LivePlayerSurface(
+                        model: model,
+                        danmakuEngine: overlayDanmaku,
+                        danmakuEnabled: danmakuEnabled,
+                        danmakuSettings: danmakuSettings,
+                        onToggleDanmaku: {
+                            danmakuEnabled.toggle()
+                            if !danmakuEnabled {
+                                overlayDanmaku.reset()
+                            }
+                        }
+                    )
+                    .id(avPlayer)
                 } else {
                     Color.clear
                 }
@@ -310,7 +946,6 @@ struct LiveDetailView: View {
         }
         .aspectRatio(16 / 9, contentMode: .fit)
         .overlay {
-            // 有画面时保持完整矩形画面，不画边框；占位状态保留一圈细边
             if model.player == nil {
                 Rectangle()
                     .strokeBorder(.white.opacity(0.08), lineWidth: 1)
@@ -318,19 +953,29 @@ struct LiveDetailView: View {
         }
     }
 
-    /// 主播信息行：头像 + 昵称（可点击进入 UP 主页）。
+    // MARK: - 主播信息与状态
+
     private func infoRow(_ detail: LiveRoomDetail) -> some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             BiliLink(value: UpRoute(mid: detail.uid)) {
                 HStack(spacing: 8) {
                     RemoteImage(url: Formatters.https(anchorFace ?? ""), variant: .avatar)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 34, height: 34)
                         .clipShape(Circle())
-                    Text(anchorName?.isEmpty == false ? anchorName! : "未知主播")
-                        .font(.callout.weight(.medium))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(anchorName?.isEmpty == false ? anchorName! : "未知主播")
+                            .font(.callout.weight(.semibold))
+                            .lineLimit(1)
+                        Text("房间号 \(detail.roomId)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
                 }
             }
             .buttonStyle(.plain)
+
+            Spacer(minLength: 8)
 
             if session.loggedIn && relationLoaded {
                 if isFollowingAnchor {
@@ -348,7 +993,7 @@ struct LiveDetailView: View {
                         Button("保留关注", role: .cancel) {}
                     }
                 } else {
-                    Button("+关注") {
+                    Button("+ 关注") {
                         Task { await setAnchorFollow(uid: detail.uid, follow: true) }
                     }
                     .buttonStyle(.borderedProminent)
@@ -356,13 +1001,6 @@ struct LiveDetailView: View {
                     .controlSize(.small)
                 }
             }
-
-            Spacer()
-
-            Text("房间号 \(detail.roomId)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
         }
         .task(id: "\(detail.uid)-\(session.loggedIn)") {
             guard session.loggedIn, detail.uid > 0 else {
@@ -391,75 +1029,91 @@ struct LiveDetailView: View {
             sendError = error.localizedDescription
         }
     }
+
     private func statusRow(_ detail: LiveRoomDetail) -> some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 14) {
             HStack(spacing: 5) {
                 Circle()
                     .fill(detail.isLive ? Color.red : Color.secondary)
-                    .frame(width: 8, height: 8)
+                    .frame(width: 7, height: 7)
                 Text(detail.isLive ? "直播中" : "未开播")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(detail.isLive ? Color.red : Color.secondary)
             }
-            if detail.online > 0 {
-                Label("\(watchingText(detail.online) ?? "0") 人在看",
-                      systemImage: "person.2.fill")
+            if let onlineText = currentOnlineText {
+                Label("\(onlineText) 人气", systemImage: "flame.fill")
                     .font(.caption)
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
-            if !(detail.parentAreaName?.isEmpty ?? true) || !(detail.areaName?.isEmpty ?? true) {
-                Label([detail.parentAreaName, detail.areaName]
-                        .compactMap { $0 }
-                        .filter { !$0.isEmpty }
-                        .joined(separator: " · "),
-                      systemImage: "square.grid.2x2")
+            let area = [detail.parentAreaName, detail.areaName]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+                .joined(separator: " · ")
+            if !area.isEmpty {
+                Label(area, systemImage: "square.grid.2x2")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            Spacer()
+            Spacer(minLength: 0)
         }
     }
 
-    // MARK: - 实时弹幕区
+    // MARK: - 实时弹幕控制条与发送栏
 
-    private var danmakuSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("实时弹幕", systemImage: "bubble.left.and.bubble.right.fill")
-                    .font(.headline)
-                Spacer()
-                if danmaku.isConnected {
-                    HStack(spacing: 5) {
-                        Circle().fill(Color.green).frame(width: 6, height: 6)
-                        Text("已连接")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+    private var chatStatusHeader: some View {
+        HStack(spacing: 10) {
+            if danmaku.isConnected {
+                HStack(spacing: 5) {
+                    Circle().fill(Color.green).frame(width: 6, height: 6)
+                    Text("实时弹幕已连接")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+            } else if let error = danmaku.errorText {
+                HStack(spacing: 6) {
+                    Circle().fill(Color.orange).frame(width: 6, height: 6)
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Button("重连") {
+                        Task { await danmaku.connect() }
                     }
-                } else if let error = danmaku.errorText {
-                    HStack(spacing: 5) {
-                        Circle().fill(Color.orange).frame(width: 6, height: 6)
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                } else {
-                    HStack(spacing: 5) {
-                        ProgressView().controlSize(.mini)
-                        Text("连接中…")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor)
+                }
+            } else {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini)
+                    Text("弹幕连接中…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
-            LiveChatPanel(engine: danmaku)
-            liveDanmakuComposer
+
+            Spacer()
+
+            Button {
+                hideWelcomeMessages.toggle()
+            } label: {
+                Label(hideWelcomeMessages ? "已隐藏进场" : "隐藏进场",
+                      systemImage: hideWelcomeMessages ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(hideWelcomeMessages ? Color.accentColor : Color.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("过滤「进入直播间」提示消息")
         }
     }
 
     private var liveDanmakuComposer: some View {
         HStack(spacing: 8) {
-            TextField("发送直播弹幕…", text: $danmakuDraft)
+            TextField("发条弹幕和大家聊聊…", text: $danmakuDraft)
                 .textFieldStyle(.plain)
+                .font(.subheadline)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(
@@ -475,17 +1129,21 @@ struct LiveDetailView: View {
             } label: {
                 if isSendingDanmaku {
                     ProgressView().controlSize(.small)
-                        .frame(width: 44, height: 36)
+                        .frame(width: 36, height: 34)
                 } else {
-                    Text("发送")
-                        .font(.callout.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 36)
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(canSendDanmaku ? Color.accentColor : Color.secondary.opacity(0.35))
                 }
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(isSendingDanmaku || danmakuDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .buttonStyle(.plain)
+            .disabled(!canSendDanmaku)
+            .accessibilityLabel("发送直播弹幕")
         }
+    }
+
+    private var canSendDanmaku: Bool {
+        !isSendingDanmaku && !danmakuDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func sendLiveDanmaku() async {
@@ -497,10 +1155,13 @@ struct LiveDetailView: View {
         guard !trimmed.isEmpty, !isSendingDanmaku else { return }
         isSendingDanmaku = true
         defer { isSendingDanmaku = false }
-        let roomId = detail?.roomId ?? route.roomId
+        let roomId = currentRoomId
         do {
             try await LiveService().sendDanmaku(roomId: roomId, message: trimmed)
             danmakuDraft = ""
+            if danmakuEnabled {
+                overlayDanmaku.shootLive(text: trimmed, color: 0x00AEEC)
+            }
             #if os(iOS)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             #endif
@@ -508,61 +1169,86 @@ struct LiveDetailView: View {
             sendError = error.localizedDescription
         }
     }
+
+    // MARK: - 更多推荐直播列表
+
+    @ViewBuilder
+    private var moreLivesList: some View {
+        if recommendedRooms.isEmpty {
+            ContentUnavailableView("暂无更多推荐直播", systemImage: "dot.radiowaves.left.and.right")
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 36)
+        } else {
+            LazyVStack(spacing: 12) {
+                ForEach(recommendedRooms.prefix(16)) { room in
+                    BiliLink(value: LiveRoute(room: room)) {
+                        MediaListRow(
+                            coverURL: room.cover,
+                            title: room.title ?? "直播中",
+                            line2: room.uname ?? "未知主播",
+                            line3: moreLiveSubtitle(for: room),
+                            durationText: "直播中"
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func moreLiveSubtitle(for room: LiveRoomCard) -> String {
+        var parts: [String] = []
+        if let area = room.areaName, !area.isEmpty {
+            parts.append(area)
+        }
+        if let watching = room.watchingText, !watching.isEmpty {
+            parts.append("\(watching) 人看过")
+        }
+        return parts.joined(separator: " · ")
+    }
 }
 
-/// 实时弹幕聊天面板：新弹幕追加在底部并自动吸附到最新一条；
-/// 手动上滑暂停跟随，停止滑动数秒后自动回到最新弹幕并恢复吸附。
+/// 实时弹幕聊天面板：撑满可用高度，新弹幕自动吸附底部，手动上滑暂停跟随并浮现「回到底部」毛玻璃胶囊。
 private struct LiveChatPanel: View {
     @ObservedObject var engine: LiveDanmakuEngine
-    /// 是否吸附在底部实时跟随最新弹幕
-    @State private var autoFollow = true
-    /// 用户最后一次手动上滑的时间；用于“闲置数秒后自动回底”计时
-    @State private var lastUserScroll: Date?
-    /// 手动上滑后闲置多久自动回到最新弹幕
-    private let scrollBackDelay: TimeInterval = 3
-    @Environment(\.colorScheme) private var colorScheme
-    private var isDark: Bool { colorScheme == .dark }
+    var hideWelcome: Bool = false
 
-    /// 滚动几何：offsetY 用于区分“用户真的在滑动”与“底部内容增长”
+    @State private var autoFollow = true
+    @State private var lastUserScroll: Date?
+    private let scrollBackDelay: TimeInterval = 4
+
     private struct ScrollMetrics: Equatable {
         var offsetY: CGFloat
         var remainingToBottom: CGFloat
     }
 
+    private var visibleMessages: [LiveDanmakuMessage] {
+        hideWelcome ? engine.messages.filter { $0.kind != .welcome } : engine.messages
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 5) {
-                    ForEach(engine.messages) { message in
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    ForEach(visibleMessages) { message in
                         LiveChatRow(message: message)
                             .id(message.id)
                     }
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color.cardSolidBackground.opacity(isDark ? 0.6 : 0.8))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(.primary.opacity(0.1), lineWidth: 1)
-                    }
-            }
-            .frame(height: 420)
-            // 监听最新一条的 id（而非数量）：即使列表达到上限、数量不变也能跟随
-            .biliOnChange(of: engine.messages.last?.id) { _, _ in
-                guard let last = engine.messages.last else { return }
+            .biliOnChange(of: visibleMessages.last?.id) { _, _ in
+                guard let last = visibleMessages.last else { return }
                 let idleSinceScroll = lastUserScroll
                     .map { Date().timeIntervalSince($0) >= scrollBackDelay } ?? true
                 guard autoFollow || idleSinceScroll else { return }
                 autoFollow = true
-                withAnimation(.easeOut(duration: 0.2)) {
+                withAnimation(.easeOut(duration: 0.18)) {
                     proxy.scrollTo(last.id, anchor: .bottom)
                 }
             }
-            // 新系统走原生滚动几何；iOS 15~17 由兼容层观察 UIScrollView（同一份语义）
             .biliOnScrollGeometry(of: ScrollMetrics.self) { geometry in
                 ScrollMetrics(
                     offsetY: geometry.contentOffset.y,
@@ -571,36 +1257,56 @@ private struct LiveChatPanel: View {
                         - geometry.containerSize.height
                 )
             } action: { old, new in
-                if new.remainingToBottom < 32 {
+                if new.remainingToBottom < 36 {
                     autoFollow = true
                 } else if new.offsetY < old.offsetY - 1 {
-                    // 仅当用户真的向上滚动（offset 减小）才暂停跟随并计时；
-                    // 底部新增内容导致的几何变化不视为用户滑动。
                     autoFollow = false
                     lastUserScroll = Date()
                 }
             }
-            // 手动上滑后闲置 3 秒自动回到最新弹幕（即使期间没有新弹幕）
             .task(id: lastUserScroll) {
                 guard let scrollTime = lastUserScroll else { return }
                 await Task.biliSleep(seconds: scrollBackDelay)
                 guard !Task.isCancelled, !autoFollow,
                       Date().timeIntervalSince(scrollTime) >= scrollBackDelay,
-                      let last = engine.messages.last else { return }
+                      let last = visibleMessages.last else { return }
                 autoFollow = true
-                withAnimation(.easeOut(duration: 0.3)) {
+                withAnimation(.easeOut(duration: 0.25)) {
                     proxy.scrollTo(last.id, anchor: .bottom)
                 }
             }
             .overlay { liveChatPlaceholder }
+            .overlay(alignment: .bottomTrailing) {
+                if !autoFollow, let last = visibleMessages.last {
+                    Button {
+                        autoFollow = true
+                        lastUserScroll = nil
+                        withAnimation(.snappy(duration: 0.22)) {
+                            proxy.scrollTo(last.id, anchor: .bottom)
+                        }
+                    } label: {
+                        Label("最新弹幕", systemImage: "arrow.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(.ultraThinMaterial, in: Capsule(style: .continuous))
+                            .overlay {
+                                Capsule(style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .padding(12)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                }
+            }
         }
     }
 
-    /// 直播弹幕区的空态占位。单独成属性是为了拆开 `.overlay` 那条过长的表达式 ——
-    /// iOS 下 SwiftUI 重载解析更慢，整块塞在闭包里会让编译器“无法在合理时间内类型检查”。
     @ViewBuilder
     private var liveChatPlaceholder: some View {
-        if engine.messages.isEmpty {
+        if visibleMessages.isEmpty {
             VStack(spacing: 6) {
                 Image(systemName: "bubble.left.and.bubble.right")
                     .font(.title3)
@@ -616,7 +1322,7 @@ private struct LiveChatPanel: View {
     }
 }
 
-/// 弹幕聊天区的一行：用户名 + 内容，按类型区分视觉样式。
+/// 弹幕聊天区的一行：紧凑精致的昵称与正文层次。
 private struct LiveChatRow: View {
     let message: LiveDanmakuMessage
 
@@ -625,25 +1331,24 @@ private struct LiveChatRow: View {
         case .danmaku:
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(message.user)
-                    .font(.caption)
-                    .foregroundStyle(Color.pink.opacity(0.8))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.accentColor.opacity(0.88))
                     .lineLimit(1)
                 Text(message.text)
-                    .font(.callout)
+                    .font(.subheadline)
                     .foregroundStyle(.primary)
-                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .padding(.vertical, 1)
         case .welcome:
-            HStack(spacing: 6) {
-                Image(systemName: "person.crop.circle.badge.checkmark")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Text(message.user)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("进入了直播间")
+            HStack(spacing: 5) {
+                Image(systemName: "person.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.tertiary)
+                Text("\(message.user) 进入了直播间")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
+                    .lineLimit(1)
             }
         case .gift:
             HStack(spacing: 6) {
@@ -654,27 +1359,31 @@ private struct LiveChatRow: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.primary)
                 Text(message.text)
-                    .font(.callout)
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(Color.orange)
                     .lineLimit(2)
             }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         case .superChat:
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
                     Image(systemName: "star.circle.fill")
                         .font(.caption)
-                        .foregroundStyle(.yellow)
+                        .foregroundStyle(.orange)
                     Text(message.user.isEmpty ? "醒目留言" : message.user)
                         .font(.caption.weight(.semibold))
                 }
                 Text(message.text)
-                    .font(.callout.weight(.medium))
-                    .textSelection(.enabled)
+                    .font(.subheadline.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(8)
+            .padding(9)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.yellow.opacity(0.12))
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.orange.opacity(0.12))
             )
             .padding(.vertical, 2)
         }

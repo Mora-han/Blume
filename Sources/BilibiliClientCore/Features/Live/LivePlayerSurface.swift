@@ -1,19 +1,16 @@
 import AVFoundation
 import SwiftUI
 
-/// 直播播放组件：画面 + 控制栏 + 在线人数徽标。
+/// 直播播放组件：画面 + 实时飘屏弹幕 + 统一液态玻璃控制栏 + 在线人数徽标。
 ///
-/// 控制栏是直播变体：没有时间轴（换成「直播」徽标），也没有弹幕与画质入口，
-/// 只保留播放/画中画/全屏（直播看的是实时流，倍速没有意义）。
-///
-/// - macOS：系统 `AVPlayerView` 负责画面与原生全屏。
-/// - iOS：自建播放器，见 `IOSPlayerSurface`。
-///
-/// 连接中 / 未开播 / 加载失败三种占位**不在这里画**：宿主 `LiveDetailView.playerSection`
-/// 只在 `state == .ready && player != nil` 时才创建本组件，那三种状态由宿主那一侧的
-/// switch 负责（那里有同文案的占位与重试入口）。原先这里也抄了一份，实际永远走不到。
+/// 完整对齐视频播放栏体验：保留直播徽标、播放/暂停、弹幕开关与弹幕设置、直播清晰度切换、
+/// AirPlay、画中画与原生全屏过渡（仅收起实时流不适用的时间轴与倍速）。
 struct LivePlayerSurface: View {
     @ObservedObject var model: LivePlayerModel
+    var danmakuEngine: DanmakuEngine?
+    var danmakuEnabled: Bool = true
+    var danmakuSettings: DanmakuSettings = .current
+    var onToggleDanmaku: @MainActor () -> Void = {}
 
     var body: some View {
         ZStack {
@@ -21,16 +18,16 @@ struct LivePlayerSurface: View {
             if let player = model.player {
                 #if os(macOS)
                 PlayerSurfaceView(player: player,
-                                  engine: nil,
-                                  danmakuEnabled: false,
-                                  danmakuSettings: .current,
+                                  engine: danmakuEngine,
+                                  danmakuEnabled: danmakuEnabled,
+                                  danmakuSettings: danmakuSettings,
                                   controls: controls)
                     .id(player)
                 #else
                 IOSPlayerSurface(player: player,
-                                 engine: nil,
-                                 danmakuEnabled: false,
-                                 danmakuSettings: .current,
+                                 engine: danmakuEngine,
+                                 danmakuEnabled: danmakuEnabled,
+                                 danmakuSettings: danmakuSettings,
                                  config: controls)
                 #endif
             }
@@ -49,20 +46,32 @@ struct LivePlayerSurface: View {
     }
 
     #if os(macOS)
-    /// 自绘控制栏的直播变体输入：没有时间轴/弹幕/画质，只接播放开关。
     private var controls: PlayerBarConfig {
         var config = PlayerBarConfig()
         config.isLive = true
+        config.danmakuEnabled = danmakuEngine == nil ? nil : danmakuEnabled
+        config.qualities = model.qualities
+        config.currentQualityId = model.currentQualityId
         config.onTogglePlay = { model.togglePlay() }
+        config.onToggleDanmaku = onToggleDanmaku
+        config.onSelectQuality = { quality in
+            Task { await model.selectQuality(quality) }
+        }
         return config
     }
     #else
-    /// iOS 直播控制层：只接播放开关，其余入口按 `isLive`/空列表自动收起。
     private var controls: IOSPlayerSurfaceConfig {
         var config = IOSPlayerSurfaceConfig()
         config.isLive = true
         config.onlineText = model.onlineText
+        config.danmakuEnabled = danmakuEngine == nil ? nil : danmakuEnabled
+        config.qualities = model.qualities
+        config.currentQualityId = model.currentQualityId
         config.onTogglePlay = { model.togglePlay() }
+        config.onToggleDanmaku = onToggleDanmaku
+        config.onSelectQuality = { quality in
+            Task { await model.selectQuality(quality) }
+        }
         return config
     }
     #endif

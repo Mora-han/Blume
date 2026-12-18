@@ -1244,8 +1244,9 @@ struct LivePlayInfoData: Decodable {
         let playurl: PlayURL?
 
         struct PlayURL: Decodable {
+            let gQnDesc: [QnDesc]?
             let stream: [Stream]?
-    
+
             struct QnDesc: Decodable {
                 let qn: Int?
                 let desc: String?
@@ -1263,6 +1264,8 @@ struct LivePlayInfoData: Decodable {
 
             struct Codec: Decodable {
                 let codecName: String?
+                let currentQn: Int?
+                let acceptQn: [Int]?
                 let baseUrl: String?
                 let urlInfo: [URLInfo]?
 

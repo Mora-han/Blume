@@ -349,6 +349,21 @@ final class DanmakuEngine {
         target.shoot(danmaku: model)
     }
 
+    /// 直播实时弹幕直推：立即上屏飘过，不写入点播时间轴数组，避免长时间看直播内存增长。
+    func shootLive(text: String, color: UInt32 = 0xFFFFFF) {
+        guard !text.isEmpty, appliedSettings?.showsFloating ?? true else { return }
+        let item = DanmakuItem(id: Int.random(in: 1...Int.max),
+                               time: 0,
+                               mode: 1,
+                               fontSize: 25,
+                               color: color,
+                               text: text)
+        let model = makeModel(item, duration: cachedScrollDuration)
+        let target = view(for: model.type)
+        if target.status == .stop { target.play() }
+        target.shoot(danmaku: model)
+    }
+
     private func reseed(at time: Double, isPlaying: Bool) {
         for view in views {
             view.clean()
