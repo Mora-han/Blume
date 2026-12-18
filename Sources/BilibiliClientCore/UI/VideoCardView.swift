@@ -28,6 +28,25 @@ struct VideoCardView: View, Equatable {
     var rank: Int?
     @Environment(\.videoCardCompact) private var compact
 
+    init(bvid: String,
+         title: String,
+         pic: String,
+         duration: Int,
+         ownerName: String,
+         viewCount: Int,
+         badgeText: String? = nil,
+         rank: Int? = nil) {
+        self.bvid = bvid
+        self.title = title
+        self.pic = pic
+        self.duration = duration
+        self.ownerName = ownerName
+        self.viewCount = viewCount
+        self.badgeText = badgeText
+        self.rank = rank
+        VideoPreviewRegistry.register(bvid: bvid, pic: pic, title: title, ownerName: ownerName)
+    }
+
     static func == (lhs: VideoCardView, rhs: VideoCardView) -> Bool {
         lhs.bvid == rhs.bvid
             && lhs.title == rhs.title

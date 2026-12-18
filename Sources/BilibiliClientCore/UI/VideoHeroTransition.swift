@@ -20,6 +20,39 @@ struct VideoHeroID: Hashable {
     let bvid: String
 }
 
+/// 轻量视频预览注册表（内存缓存 `bvid → 封面/标题/UP主`）：
+/// 点击卡片进入 `VideoDetailView` 的第 0 毫秒（详情接口尚未返回前），即可在 16:9 播放器内
+/// 同步 0ms 铺出内存缓存封面与标题，彻底消除平滑放大转场后的空白骨架占位页。
+enum VideoPreviewRegistry {
+    final class Entry {
+        let pic: String
+        let title: String
+        let ownerName: String
+
+        init(pic: String, title: String, ownerName: String) {
+            self.pic = pic
+            self.title = title
+            self.ownerName = ownerName
+        }
+    }
+
+    private static let cache: NSCache<NSString, Entry> = {
+        let c = NSCache<NSString, Entry>()
+        c.countLimit = 300
+        return c
+    }()
+
+    static func register(bvid: String, pic: String, title: String, ownerName: String) {
+        guard !bvid.isEmpty, !pic.isEmpty else { return }
+        cache.setObject(Entry(pic: pic, title: title, ownerName: ownerName), forKey: bvid as NSString)
+    }
+
+    static func lookup(_ bvid: String) -> Entry? {
+        guard !bvid.isEmpty else { return nil }
+        return cache.object(forKey: bvid as NSString)
+    }
+}
+
 #if os(iOS)
 private struct VideoHeroNSKey: EnvironmentKey {
     static let defaultValue: Namespace.ID? = nil

@@ -11,12 +11,14 @@ struct LiveRoute: Hashable {
     let uname: String?
     let face: String?
     let title: String?
+    let cover: String?
 
-    init(roomId: Int, uname: String? = nil, face: String? = nil, title: String? = nil) {
+    init(roomId: Int, uname: String? = nil, face: String? = nil, title: String? = nil, cover: String? = nil) {
         self.roomId = roomId
         self.uname = uname
         self.face = face
         self.title = title
+        self.cover = cover
     }
 
     init(room: LiveRoomCard) {
@@ -24,6 +26,7 @@ struct LiveRoute: Hashable {
         uname = room.uname
         face = room.face
         title = room.title
+        cover = room.cover
     }
 }
 
@@ -121,6 +124,8 @@ struct LiveDetailView: View {
     init(route: LiveRoute) {
         self.route = route
         _danmaku = StateObject(wrappedValue: LiveDanmakuEngine(roomId: route.roomId))
+        _anchorName = State(initialValue: route.uname)
+        _anchorFace = State(initialValue: route.face)
     }
 
     private var danmakuSettings: DanmakuSettings {
@@ -138,6 +143,19 @@ struct LiveDetailView: View {
         detail?.roomId ?? route.roomId
     }
 
+    private var currentTitle: String {
+        if let title = detail?.title, !title.isEmpty { return title }
+        if let title = route.title, !title.isEmpty { return title }
+        return "直播间 \(currentRoomId)"
+    }
+
+    private var currentCover: String? {
+        if let cover = detail?.userCover, !cover.isEmpty { return cover }
+        if let cover = detail?.cover, !cover.isEmpty { return cover }
+        if let cover = route.cover, !cover.isEmpty { return cover }
+        return nil
+    }
+
     private var currentOnlineText: String? {
         if let pop = danmaku.popularity, pop > 0 {
             return Formatters.count(pop)
@@ -150,13 +168,7 @@ struct LiveDetailView: View {
 
     var body: some View {
         Group {
-            if isLoading {
-                ScrollView {
-                    MediaDetailSkeleton()
-                        .contentWidth()
-                        .padding(24)
-                }
-            } else if let errorMessage {
+            if let errorMessage, detail == nil, model.player == nil {
                 ScrollView {
                     LoadErrorView(message: errorMessage) {
                         await load()
@@ -164,7 +176,8 @@ struct LiveDetailView: View {
                     .contentWidth()
                     .padding(24)
                 }
-            } else if let detail {
+            } else {
+                // 首帧直接渲染完整直播间布局（带路由封面、标题与主播信息），彻底移除突兀的空白骨架页。
                 content(detail)
             }
         }
@@ -259,24 +272,21 @@ struct LiveDetailView: View {
         isDetailLoadInFlight = true
         isLoading = true
         errorMessage = nil
+
+        // 首帧零等待：已知 route.roomId，立即并发拉流、连弹幕、拉房间详情与更多推荐直播！
+        async let playerTask: Void = model.load(roomId: route.roomId)
+        async let danmakuTask: Void = danmaku.connect()
+        async let moreTask: Void = loadMoreLives(excluding: route.roomId)
         do {
             let data = try await LiveService().roomInfo(roomId: route.roomId)
             detail = data
             isLoading = false
-            anchorName = route.uname
-            anchorFace = route.face
             model.updateOnlineText(watchingText(data.online))
-
-            async let playerTask: Void = model.load(roomId: data.roomId)
-            async let danmakuTask: Void = danmaku.connect()
             async let anchorTask: Void = loadAnchorIfNeeded(uid: data.uid)
-            async let moreTask: Void = loadMoreLives(excluding: data.roomId)
             _ = await (playerTask, danmakuTask, anchorTask, moreTask)
-
-            isDetailLoadInFlight = false
-            return
         } catch {
             errorMessage = error.localizedDescription
+            _ = await (playerTask, danmakuTask, moreTask)
         }
         isLoading = false
         isDetailLoadInFlight = false
@@ -368,7 +378,7 @@ struct LiveDetailView: View {
     }
 
     @ViewBuilder
-    private func content(_ detail: LiveRoomDetail) -> some View {
+    private func content(_ detail: LiveRoomDetail?) -> some View {
         GeometryReader { proxy in
             let target = shouldUseWideLayout(size: proxy.size, currentlyWide: isWideLayout)
             let wide = hasMeasuredLayout ? isWideLayout : target
@@ -391,7 +401,7 @@ struct LiveDetailView: View {
     }
 
     /// iPhone 横屏：画面随内容滚动，下方可切换实时弹幕与更多直播。
-    private func compactContent(_ detail: LiveRoomDetail) -> some View {
+    private func compactContent(_ detail: LiveRoomDetail?) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 playerSection
@@ -444,7 +454,7 @@ struct LiveDetailView: View {
 
     /// 主自适应版式：iPad/macOS 宽屏两栏（左画面信息 + 中间可拖动抓手 + 右浮动弹幕/更多直播检视器），
     /// iPhone 竖屏为吸顶三段切换（弹幕 / 简介 / 更多直播）。
-    private func adaptiveContent(_ detail: LiveRoomDetail,
+    private func adaptiveContent(_ detail: LiveRoomDetail?,
                                  size: CGSize,
                                  wide: Bool) -> some View {
         let rightWidth = wide ? resolvedRightColumnWidth(for: size.width) : 0
@@ -671,7 +681,7 @@ struct LiveDetailView: View {
         #endif
     }
 
-    private func sideInspectorColumn(_ detail: LiveRoomDetail) -> some View {
+    private func sideInspectorColumn(_ detail: LiveRoomDetail?) -> some View {
         #if os(iOS)
         VStack(spacing: 0) {
             sidePanelPicker
@@ -751,15 +761,17 @@ struct LiveDetailView: View {
 
     #if os(iOS)
     @ViewBuilder
-    private func iPadLiveInfoSections(_ detail: LiveRoomDetail) -> some View {
+    private func iPadLiveInfoSections(_ detail: LiveRoomDetail?) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(detail.title ?? "未知直播")
+            Text(currentTitle)
                 .font(.title2.bold())
                 .textSelection(.enabled)
 
             infoRow(detail)
 
-            statusRow(detail)
+            if let detail {
+                statusRow(detail)
+            }
 
             liveActionBar(detail)
         }
@@ -768,27 +780,31 @@ struct LiveDetailView: View {
         .background(Color(uiColor: .secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 20, style: .continuous))
 
-        liveDescriptionBlock(detail)
-            .padding(18)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(uiColor: .secondarySystemGroupedBackground),
-                        in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        if let detail {
+            liveDescriptionBlock(detail)
+                .padding(18)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(uiColor: .secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
     }
     #endif
 
     @ViewBuilder
-    private func liveInfoCore(_ detail: LiveRoomDetail) -> some View {
-        Text(detail.title ?? "未知直播")
+    private func liveInfoCore(_ detail: LiveRoomDetail?) -> some View {
+        Text(currentTitle)
             .font(.title3.bold())
             .textSelection(.enabled)
 
         infoRow(detail)
-        statusRow(detail)
+        if let detail {
+            statusRow(detail)
+        }
         liveActionBar(detail)
     }
 
     /// 快捷功能栏：刷新直播流、飘屏弹幕开关、画质选择菜单、复制直播间链接。
-    private func liveActionBar(_ detail: LiveRoomDetail) -> some View {
+    private func liveActionBar(_ detail: LiveRoomDetail?) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
                 Button {
@@ -848,7 +864,7 @@ struct LiveDetailView: View {
                 }
 
                 Button {
-                    copyRoomLink(roomId: detail.roomId)
+                    copyRoomLink(roomId: detail?.roomId ?? currentRoomId)
                 } label: {
                     Label(copiedLinkToast ? "已复制链接" : "复制链接",
                           systemImage: copiedLinkToast ? "checkmark" : "link")
@@ -879,8 +895,8 @@ struct LiveDetailView: View {
         }
     }
 
-    private func liveDescriptionBlock(_ detail: LiveRoomDetail) -> some View {
-        let rawDesc = detail.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    private func liveDescriptionBlock(_ detail: LiveRoomDetail?) -> some View {
+        let rawDesc = detail?.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let text = rawDesc.isEmpty ? "主播还没有填写直播间简介" : rawDesc
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -910,8 +926,16 @@ struct LiveDetailView: View {
         ZStack {
             switch model.state {
             case .idle, .loading:
-                Rectangle().fill(.black)
-                PlayerPlaceholderView(content: .loading("正在连接直播间…"))
+                Color.black
+                if let cover = currentCover, !cover.isEmpty {
+                    RemoteImage(url: Formatters.https(cover), variant: .card)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                    Color.black.opacity(0.24)
+                }
+                ProgressView()
+                    .tint(.white)
+                    .controlSize(.regular)
             case .offline:
                 Rectangle().fill(.black)
                 PlayerPlaceholderView(content: .offline(icon: "moon.zzz",
@@ -955,29 +979,35 @@ struct LiveDetailView: View {
 
     // MARK: - 主播信息与状态
 
-    private func infoRow(_ detail: LiveRoomDetail) -> some View {
-        HStack(spacing: 12) {
-            BiliLink(value: UpRoute(mid: detail.uid)) {
-                HStack(spacing: 8) {
-                    RemoteImage(url: Formatters.https(anchorFace ?? ""), variant: .avatar)
-                        .frame(width: 34, height: 34)
-                        .clipShape(Circle())
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(anchorName?.isEmpty == false ? anchorName! : "未知主播")
-                            .font(.callout.weight(.semibold))
-                            .lineLimit(1)
-                        Text("房间号 \(detail.roomId)")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                    }
-                }
+    private func infoRow(_ detail: LiveRoomDetail?) -> some View {
+        let uid = detail?.uid ?? 0
+        let anchorLabel = HStack(spacing: 8) {
+            RemoteImage(url: Formatters.https(anchorFace ?? ""), variant: .avatar)
+                .frame(width: 34, height: 34)
+                .clipShape(Circle())
+            VStack(alignment: .leading, spacing: 2) {
+                Text(anchorName?.isEmpty == false ? anchorName! : "未知主播")
+                    .font(.callout.weight(.semibold))
+                    .lineLimit(1)
+                Text("房间号 \(detail?.roomId ?? currentRoomId)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
-            .buttonStyle(.plain)
+        }
+        return HStack(spacing: 12) {
+            if uid > 0 {
+                BiliLink(value: UpRoute(mid: uid)) {
+                    anchorLabel
+                }
+                .buttonStyle(.plain)
+            } else {
+                anchorLabel
+            }
 
             Spacer(minLength: 8)
 
-            if session.loggedIn && relationLoaded {
+            if uid > 0 && session.loggedIn && relationLoaded {
                 if isFollowingAnchor {
                     Button("已关注") {
                         showUnfollowConfirm = true
@@ -988,13 +1018,13 @@ struct LiveDetailView: View {
                                         isPresented: $showUnfollowConfirm,
                                         titleVisibility: .visible) {
                         Button("取消关注", role: .destructive) {
-                            Task { await setAnchorFollow(uid: detail.uid, follow: false) }
+                            Task { await setAnchorFollow(uid: uid, follow: false) }
                         }
                         Button("保留关注", role: .cancel) {}
                     }
                 } else {
                     Button("+ 关注") {
-                        Task { await setAnchorFollow(uid: detail.uid, follow: true) }
+                        Task { await setAnchorFollow(uid: uid, follow: true) }
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.pink)
@@ -1002,12 +1032,12 @@ struct LiveDetailView: View {
                 }
             }
         }
-        .task(id: "\(detail.uid)-\(session.loggedIn)") {
-            guard session.loggedIn, detail.uid > 0 else {
+        .task(id: "\(uid)-\(session.loggedIn)") {
+            guard session.loggedIn, uid > 0 else {
                 relationLoaded = false
                 return
             }
-            if let relation = try? await RelationService().relation(fid: detail.uid) {
+            if let relation = try? await RelationService().relation(fid: uid) {
                 isFollowingAnchor = relation.isFollowing
                 relationLoaded = true
             }

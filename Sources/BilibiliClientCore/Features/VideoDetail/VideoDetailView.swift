@@ -136,13 +136,7 @@ struct VideoDetailView: View {
 
     var body: some View {
         Group {
-            if isLoading {
-                ScrollView {
-                    MediaDetailSkeleton()
-                        .contentWidth()
-                        .padding(24)
-                }
-            } else if let errorMessage {
+            if let errorMessage, detail == nil {
                 ScrollView {
                     // 统一走共享的加载失败占位（图标/文案/重试按钮与其余页面一致）
                     LoadErrorView(message: errorMessage) {
@@ -151,8 +145,10 @@ struct VideoDetailView: View {
                     .contentWidth()
                     .padding(24)
                 }
-            } else if let view = detail?.view {
-                content(view)
+            } else {
+                // 首帧直接渲染真实播放页布局（配合内存封面预览无缝承接卡片平滑放大转场），
+                // 彻底去掉突兀的 MediaDetailSkeleton 空白占位页。
+                content(detail?.view)
             }
         }
         #if os(macOS)
@@ -378,7 +374,7 @@ struct VideoDetailView: View {
     /// 反过来，靠 `.animation(_:value:)` 挂在一个由尺寸算出来的值上只能做到
     /// 「整棵子树换掉 + 交叉淡化」，画面会瞬间跳位——那正是之前"很突兀"的原因。
     @ViewBuilder
-    private func content(_ view: VideoDetailData.VideoView) -> some View {
+    private func content(_ view: VideoDetailData.VideoView?) -> some View {
         GeometryReader { proxy in
             // 还没量过第一轮时直接用尺寸算出的档位渲染：宽窗口首帧就是两栏，不闪单栏
             let target = shouldUseWideLayout(size: proxy.size, currentlyWide: isWideLayout)
@@ -452,21 +448,25 @@ struct VideoDetailView: View {
     /// iPhone 横屏（垂直方向紧凑）：可用高度只有 ~330pt，把画面钉在顶部会占掉 16:9
     /// 所需的一大半，剩下的信息区被压到放不下。此时改成画面占满整幅宽度、随内容一起
     /// 滚动 —— 看画面时它就在最上方，往下读评论时它自然滚走。
-    private func compactContent(_ view: VideoDetailData.VideoView) -> some View {
+    private func compactContent(_ view: VideoDetailData.VideoView?) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 playerSection
-                videoInfoSection(view)
+                if let view {
+                    videoInfoSection(view)
 
-                Divider()
+                    Divider()
 
-                sidePanelPicker
+                    sidePanelPicker
 
-                if sidePanelTab == .comments {
-                    commentHeader(aid: view.aid)
-                    commentSection(view)
+                    if sidePanelTab == .comments {
+                        commentHeader(aid: view.aid)
+                        commentSection(view)
+                    } else {
+                        relatedVideosList()
+                    }
                 } else {
-                    relatedVideosList()
+                    previewInfoBanner
                 }
 
                 Spacer(minLength: 40)
@@ -475,7 +475,28 @@ struct VideoDetailView: View {
             .padding(.bottom, 24)
         }
         // 评论区同样走自动翻页：滚到接近底部即补下一页，不再等用户点按钮
-        .autoLoadMore(enabled: sidePanelTab == .comments) { await loadMoreComments(aid: view.aid) }
+        .autoLoadMore(enabled: view != nil && sidePanelTab == .comments) {
+            if let aid = view?.aid {
+                await loadMoreComments(aid: aid)
+            }
+        }
+    }
+
+    /// 详情接口在途（前 ~150ms）时直接用卡片预览缓存渲染真实标题与 UP 主，零灰色骨架占位块。
+    @ViewBuilder
+    private var previewInfoBanner: some View {
+        if let preview = VideoPreviewRegistry.lookup(bvid), !preview.title.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(preview.title)
+                    .font(.title3.bold())
+                if !preview.ownerName.isEmpty {
+                    Text(preview.ownerName)
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     /// 画面块：单栏与两栏共用**同一份**修饰链。
@@ -636,7 +657,7 @@ struct VideoDetailView: View {
     }
 
     /// 非紧凑高度下的版式：单栏与两栏是**同一棵视图树**，档位只决定右栏宽度。
-    private func adaptiveContent(_ view: VideoDetailData.VideoView,
+    private func adaptiveContent(_ view: VideoDetailData.VideoView?,
                                  size: CGSize,
                                  wide: Bool) -> some View {
         let commentWidth = wide ? resolvedCommentColumnWidth(for: size.width) : 0
@@ -665,7 +686,11 @@ struct VideoDetailView: View {
                     case .info:
                         ScrollView {
                             VStack(alignment: .leading, spacing: 16) {
-                                videoInfoSection(view)
+                                if let view {
+                                    videoInfoSection(view)
+                                } else {
+                                    previewInfoBanner
+                                }
                                 Spacer(minLength: 32)
                             }
                             .padding(.horizontal, infoPadding)
@@ -673,20 +698,24 @@ struct VideoDetailView: View {
                             .padding(.bottom, 24)
                         }
                     case .comments:
-                        VStack(spacing: 0) {
-                            ScrollView {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    commentHeader(aid: view.aid)
-                                    commentSection(view)
-                                    Spacer(minLength: 24)
+                        if let view {
+                            VStack(spacing: 0) {
+                                ScrollView {
+                                    VStack(alignment: .leading, spacing: 12) {
+                                        commentHeader(aid: view.aid)
+                                        commentSection(view)
+                                        Spacer(minLength: 24)
+                                    }
+                                    .padding(.horizontal, infoPadding)
+                                    .padding(.top, 10)
                                 }
-                                .padding(.horizontal, infoPadding)
-                                .padding(.top, 10)
-                            }
-                            .autoLoadMore { await loadMoreComments(aid: view.aid) }
+                                .autoLoadMore { await loadMoreComments(aid: view.aid) }
 
-                            Divider()
-                            commentComposerBar(view)
+                                Divider()
+                                commentComposerBar(view)
+                            }
+                        } else {
+                            Spacer(minLength: 0)
                         }
                     case .related:
                         ScrollView {
@@ -702,7 +731,23 @@ struct VideoDetailView: View {
                     // iPad 宽屏左栏信息区：柔和间距 + 圆角分组面板，彻底告别直角硬分割
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
-                            iPadInfoSections(view)
+                            if let view {
+                                iPadInfoSections(view)
+                            } else if let preview = VideoPreviewRegistry.lookup(bvid), !preview.title.isEmpty {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text(preview.title)
+                                        .font(.title2.bold())
+                                    if !preview.ownerName.isEmpty {
+                                        Text(preview.ownerName)
+                                            .font(.callout.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(18)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color(uiColor: .secondarySystemGroupedBackground),
+                                            in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                            }
                             Spacer(minLength: 32)
                         }
                         .padding(.leading, 20)
@@ -717,20 +762,24 @@ struct VideoDetailView: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        videoInfoSection(view)
+                        if let view {
+                            videoInfoSection(view)
 
-                        if !wide {
-                            Divider()
+                            if !wide {
+                                Divider()
 
-                            sidePanelPicker
+                                sidePanelPicker
 
-                            if sidePanelTab == .comments {
-                                commentHeader(aid: view.aid)
-                                commentComposerBar(view)
-                                commentSection(view)
-                            } else {
-                                relatedVideosList()
+                                if sidePanelTab == .comments {
+                                    commentHeader(aid: view.aid)
+                                    commentComposerBar(view)
+                                    commentSection(view)
+                                } else {
+                                    relatedVideosList()
+                                }
                             }
+                        } else {
+                            previewInfoBanner
                         }
 
                         Spacer(minLength: 40)
@@ -739,7 +788,11 @@ struct VideoDetailView: View {
                     .padding(.horizontal, infoPadding)
                     .padding(.bottom, 24)
                 }
-                .autoLoadMore(enabled: !wide && sidePanelTab == .comments) { await loadMoreComments(aid: view.aid) }
+                .autoLoadMore(enabled: !wide && view != nil && sidePanelTab == .comments) {
+                    if let aid = view?.aid {
+                        await loadMoreComments(aid: aid)
+                    }
+                }
                 #endif
             }
             .frame(maxWidth: .infinity)
@@ -1033,7 +1086,7 @@ struct VideoDetailView: View {
     }
 
     /// 右栏：iPadOS 26 浮动圆角检视器 / macOS 独立侧栏（顶部标签切换「评论 / 相关推荐」）。
-    private func commentColumn(_ view: VideoDetailData.VideoView) -> some View {
+    private func commentColumn(_ view: VideoDetailData.VideoView?) -> some View {
         #if os(iOS)
         VStack(spacing: 0) {
             sidePanelPicker
@@ -1044,20 +1097,24 @@ struct VideoDetailView: View {
             Divider().opacity(0.45)
 
             if sidePanelTab == .comments {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        commentHeader(aid: view.aid)
-                        commentSection(view)
+                if let view {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            commentHeader(aid: view.aid)
+                            commentSection(view)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
-                }
-                .autoLoadMore { await loadMoreComments(aid: view.aid) }
+                    .autoLoadMore { await loadMoreComments(aid: view.aid) }
 
-                Divider().opacity(0.45)
-                commentComposerBar(view)
-                    .padding(.bottom, 4)
+                    Divider().opacity(0.45)
+                    commentComposerBar(view)
+                        .padding(.bottom, 4)
+                } else {
+                    Spacer(minLength: 0)
+                }
             } else {
                 ScrollView {
                     relatedVideosList()
@@ -1087,19 +1144,23 @@ struct VideoDetailView: View {
             Divider()
 
             if sidePanelTab == .comments {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        commentHeader(aid: view.aid)
-                        commentSection(view)
+                if let view {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            commentHeader(aid: view.aid)
+                            commentSection(view)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
-                }
-                .autoLoadMore { await loadMoreComments(aid: view.aid) }
+                    .autoLoadMore { await loadMoreComments(aid: view.aid) }
 
-                Divider()
-                commentComposerBar(view)
+                    Divider()
+                    commentComposerBar(view)
+                } else {
+                    Spacer(minLength: 0)
+                }
             } else {
                 ScrollView {
                     relatedVideosList()
@@ -1251,7 +1312,15 @@ struct VideoDetailView: View {
         case .idle, .loading:
             ZStack {
                 Color.black
-                PlayerPlaceholderView(content: .loading("正在加载播放地址…"))
+                if let pic = detail?.view.pic ?? VideoPreviewRegistry.lookup(bvid)?.pic, !pic.isEmpty {
+                    RemoteImage(url: Formatters.https(pic), variant: .card)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                    Color.black.opacity(0.24)
+                }
+                ProgressView()
+                    .tint(.white)
+                    .controlSize(.regular)
             }
         case .failed:
             ZStack {

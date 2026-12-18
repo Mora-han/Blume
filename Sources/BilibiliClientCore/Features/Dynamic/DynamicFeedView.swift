@@ -341,6 +341,12 @@ struct DynamicCardView: View {
     private func videoPostCard(_ archive: DynamicItem.ModuleDynamic.Major.Archive) -> some View {
         let bvid = archive.bvid ?? ""
         let aid = archive.aid.flatMap(Int.init)
+        if !bvid.isEmpty, let cover = archive.cover, !cover.isEmpty {
+            VideoPreviewRegistry.register(bvid: bvid,
+                                          pic: cover,
+                                          title: archive.title ?? "",
+                                          ownerName: item.modules.moduleAuthor?.name ?? "")
+        }
 
         return VStack(alignment: .leading, spacing: 0) {
             if !bvid.isEmpty {
@@ -458,7 +464,8 @@ struct DynamicCardView: View {
             roomId: live.roomId,
             uname: item.modules.moduleAuthor?.name,
             face: item.modules.moduleAuthor?.face,
-            title: live.title
+            title: live.title,
+            cover: live.cover
         )
         return VStack(alignment: .leading, spacing: 0) {
             BiliLink(value: route) {
