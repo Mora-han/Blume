@@ -23,6 +23,7 @@ struct VideoPlayerSurface: View {
     var subtitleCues: [VideoSubtitleCue] = []
     var chapters: [VideoChapter] = []
     var danmakuHeatmap: [CGFloat] = []
+    var posterURL: URL? = nil
     var onSelectSubtitle: @MainActor (VideoSubtitleTrack?) -> Void = { _ in }
     @AppStorage("danmakuEnabled") private var danmakuEnabled = true
 
@@ -42,7 +43,8 @@ struct VideoPlayerSurface: View {
                                  engine: engine,
                                  danmakuEnabled: danmakuEnabled,
                                  danmakuSettings: danmakuSettings,
-                                 config: controls)
+                                 config: controls,
+                                 posterURL: posterURL)
                 #endif
             }
             // 空降提示卡片不在这里画：它必须活在播放器自己的视图树里，

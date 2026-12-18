@@ -10,6 +10,7 @@ struct LivePlayerSurface: View {
     var danmakuEngine: DanmakuEngine?
     var danmakuEnabled: Bool = true
     var danmakuSettings: DanmakuSettings = .current
+    var posterURL: URL? = nil
     var onToggleDanmaku: @MainActor () -> Void = {}
 
     var body: some View {
@@ -28,7 +29,8 @@ struct LivePlayerSurface: View {
                                  engine: danmakuEngine,
                                  danmakuEnabled: danmakuEnabled,
                                  danmakuSettings: danmakuSettings,
-                                 config: controls)
+                                 config: controls,
+                                 posterURL: posterURL)
                 #endif
             }
         }

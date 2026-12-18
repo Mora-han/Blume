@@ -942,7 +942,6 @@ struct LiveDetailView: View {
                     RemoteImage(url: Formatters.https(cover), variant: .card)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .clipped()
-                    Color.black.opacity(0.24)
                 }
                 ProgressView()
                     .tint(.white)
@@ -966,6 +965,7 @@ struct LiveDetailView: View {
                         danmakuEngine: overlayDanmaku,
                         danmakuEnabled: danmakuEnabled,
                         danmakuSettings: danmakuSettings,
+                        posterURL: currentCover.flatMap { Formatters.https($0) },
                         onToggleDanmaku: {
                             danmakuEnabled.toggle()
                             if !danmakuEnabled {

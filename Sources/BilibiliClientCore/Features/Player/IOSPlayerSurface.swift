@@ -19,6 +19,7 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
     let danmakuEnabled: Bool
     let danmakuSettings: DanmakuSettings
     let config: IOSPlayerSurfaceConfig
+    var posterURL: URL? = nil
 
     func makeUIViewController(context: Context) -> IOSPlayerViewController {
         let controller = IOSPlayerViewController()
@@ -26,7 +27,8 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
                          engine: engine,
                          danmakuEnabled: danmakuEnabled,
                          danmakuSettings: danmakuSettings,
-                         config: config)
+                         config: config,
+                         posterURL: posterURL)
         return controller
     }
 
@@ -35,7 +37,8 @@ struct IOSPlayerSurface: UIViewControllerRepresentable {
                          engine: engine,
                          danmakuEnabled: danmakuEnabled,
                          danmakuSettings: danmakuSettings,
-                         config: config)
+                         config: config,
+                         posterURL: posterURL)
     }
 }
 
@@ -74,6 +77,20 @@ final class IOSPlayerViewController: UIViewController {
     /// 统一舞台容器：内嵌与全屏共用这同一棵视图（画面 + 弹幕 + 控制栏），搬运零闪断。
     private let stageView = UIView()
     private let videoView = PlayerLayerView()
+    /// 无缝首帧封面过渡层：在 `AVPlayerLayer.isReadyForDisplay` 变为 true 前稳稳盖住黑屏，
+    /// 视频第一帧就绪瞬间 0.18s 平滑淡出，彻底消除「封面 → 黑屏 → 出画面」割裂感。
+    private let posterImageView: UIImageView = {
+        let iv = UIImageView()
+        iv.contentMode = .scaleAspectFill
+        iv.clipsToBounds = true
+        iv.backgroundColor = .clear
+        iv.isUserInteractionEnabled = false
+        iv.alpha = 0
+        return iv
+    }()
+    private var currentPosterURL: URL?
+    private var posterLoadTask: Task<Void, Never>?
+    private var readyForDisplayObservation: NSKeyValueObservation?
     private var controlsHost: UIHostingController<IOSPlayerControlOverlay>?
     private var danmakuOverlay: DanmakuOverlayView?
     private weak var danmakuEngine: DanmakuEngine?
@@ -126,6 +143,17 @@ final class IOSPlayerViewController: UIViewController {
         videoView.translatesAutoresizingMaskIntoConstraints = false
         stageView.addSubview(videoView)
         pin(videoView, to: stageView)
+
+        posterImageView.translatesAutoresizingMaskIntoConstraints = false
+        stageView.addSubview(posterImageView)
+        pin(posterImageView, to: stageView)
+
+        readyForDisplayObservation = videoView.playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
+            let ready = layer.isReadyForDisplay
+            Task { @MainActor [weak self] in
+                self?.handleReadyForDisplay(ready)
+            }
+        }
 
         installControlsOverlay()
         installGestures()
@@ -202,6 +230,8 @@ final class IOSPlayerViewController: UIViewController {
         }
         pipPossibleObservation?.invalidate()
         pipActiveObservation?.invalidate()
+        readyForDisplayObservation?.invalidate()
+        posterLoadTask?.cancel()
         if isFullscreen {
             Task { @MainActor in
                 PlayerPresentationState.shared.setFullscreen(false)
@@ -215,11 +245,13 @@ final class IOSPlayerViewController: UIViewController {
                engine: DanmakuEngine?,
                danmakuEnabled: Bool,
                danmakuSettings: DanmakuSettings,
-               config: IOSPlayerSurfaceConfig) {
+               config: IOSPlayerSurfaceConfig,
+               posterURL: URL? = nil) {
         let playerChanged = self.player !== player
         self.player = player
         self.danmakuEnabled = danmakuEnabled
         self.danmakuSettings = danmakuSettings
+        updatePoster(url: posterURL)
 
         if isViewLoaded {
             if playerChanged {
@@ -239,6 +271,47 @@ final class IOSPlayerViewController: UIViewController {
         model.bind(player: player)
     }
 
+    private func updatePoster(url: URL?) {
+        let target = url.flatMap { Formatters.sized($0, .card) } ?? url
+        guard target != currentPosterURL else { return }
+        currentPosterURL = target
+        posterLoadTask?.cancel()
+        posterLoadTask = nil
+
+        guard let target else {
+            posterImageView.image = nil
+            posterImageView.alpha = 0
+            return
+        }
+        // 同步 0ms 查内存缓存：卡片刚放大进来时缓存 100% 命中，彻底避免任何 1 帧黑屏闪烁！
+        if let cached = BiliImages.cachedImage(for: target) {
+            posterImageView.image = cached
+            if !videoView.playerLayer.isReadyForDisplay {
+                posterImageView.alpha = 1
+            }
+            return
+        }
+        posterLoadTask = Task { @MainActor [weak self] in
+            let loaded = await BiliImages.loadImage(url: target, maxPixelSize: 960)
+            guard let self, !Task.isCancelled, self.currentPosterURL == target, let loaded else { return }
+            self.posterImageView.image = loaded
+            if !self.videoView.playerLayer.isReadyForDisplay {
+                self.posterImageView.alpha = 1
+            }
+        }
+    }
+
+    private func handleReadyForDisplay(_ ready: Bool) {
+        if ready {
+            guard posterImageView.alpha > 0 else { return }
+            UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                self.posterImageView.alpha = 0
+            }
+        } else if posterImageView.image != nil {
+            posterImageView.alpha = 1
+        }
+    }
+
     private func syncDanmakuOverlay(_ overlay: DanmakuOverlayView) {
         overlay.player = player
         overlay.enabled = danmakuEnabled
@@ -250,6 +323,7 @@ final class IOSPlayerViewController: UIViewController {
     private func bindPlayerToLayer(_ player: AVPlayer) {
         isDetachedForBackgroundAudio = false
         videoView.playerLayer.player = player
+        handleReadyForDisplay(videoView.playerLayer.isReadyForDisplay)
         setupPictureInPictureIfSupported()
         if let overlay = danmakuOverlay {
             syncDanmakuOverlay(overlay)

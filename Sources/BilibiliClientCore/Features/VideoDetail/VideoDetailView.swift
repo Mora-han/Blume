@@ -1362,7 +1362,6 @@ struct VideoDetailView: View {
                     RemoteImage(url: Formatters.https(pic), variant: .card)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .clipped()
-                    Color.black.opacity(0.24)
                 }
                 ProgressView()
                     .tint(.white)
@@ -2256,7 +2255,8 @@ struct VideoDetailView: View {
 
     /// 播放组件：同一份视图既放在页内，也放进按需窗口；画面区不带任何悬浮按钮。
     private func surface() -> VideoPlayerSurface {
-        VideoPlayerSurface(
+        let posterPic = detail?.view.pic ?? VideoPreviewRegistry.lookup(bvid)?.pic ?? ""
+        return VideoPlayerSurface(
             playerController: player,
             engine: danmaku,
             danmakuSettings: danmakuSettings,
@@ -2265,6 +2265,7 @@ struct VideoDetailView: View {
             subtitleCues: subtitleCues,
             chapters: chapters,
             danmakuHeatmap: danmakuHeatmap,
+            posterURL: Formatters.https(posterPic),
             onSelectSubtitle: { track in
                 Task { await selectSubtitle(track) }
             }
