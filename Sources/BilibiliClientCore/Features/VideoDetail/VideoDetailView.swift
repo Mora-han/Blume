@@ -1134,9 +1134,9 @@ struct VideoDetailView: View {
         }
     }
 
-    /// 侧栏内「评论区 ⇄ UP 主页」的弹簧 Zoom 景深动画曲线
+    /// 侧栏内「评论区 ⇄ UP 主页」的原生临界阻尼推入/退出弹簧（与 iOS NavigationStack 一致）
     private var inspectorUpAnimation: Animation {
-        reduceMotion ? .easeInOut(duration: 0.16) : .spring(response: 0.34, dampingFraction: 0.86)
+        reduceMotion ? .easeInOut(duration: 0.16) : .spring(duration: 0.32, bounce: 0.0)
     }
 
     /// 右侧检视器内嵌 UP 主页顶部栏：提供「返回评论」「恢复全屏 UP 主页」与「关闭」按钮。
@@ -1205,13 +1205,11 @@ struct VideoDetailView: View {
     }
 
     /// 右栏：iPadOS 26 浮动圆角检视器 / macOS 独立侧栏（顶部标签切换「评论 / 相关推荐」，
-    /// 点击 UP 主头像时原位以弹簧 Zoom 景深展开 UP 主页并保留评论滚动位置，
-    /// 点展开按钮时通过原生 `navigationTransition(.zoom)` 将整块侧栏放大为全屏 UP 主页）。
+    /// 点击 UP 主头像时以原生侧栏推入动效展开 UP 主页并保活评论区滚动位置；
+    /// 点展开按钮时通过原生 `navigationTransition(.zoom)` 将 UP 主页卡片放大为全屏）。
     private func commentColumn(_ view: VideoDetailData.VideoView?) -> some View {
         let showingUp = inspectorUpMid != nil
-        let upTransition: AnyTransition = reduceMotion
-            ? .opacity
-            : .scale(scale: 0.92).combined(with: .opacity)
+        let upTransition: AnyTransition = reduceMotion ? .opacity : .move(edge: .trailing)
         #if os(iOS)
         return ZStack {
             VStack(spacing: 0) {
@@ -1250,8 +1248,13 @@ struct VideoDetailView: View {
                     }
                 }
             }
-            .scaleEffect(showingUp ? 0.96 : 1.0)
-            .opacity(showingUp ? 0 : 1)
+            // 纯 GPU 视差偏移 + 轻压暗遮罩（复刻原生 UINavigationController 推入层次，零重排零重绘）
+            .offset(x: (showingUp && !reduceMotion) ? -36 : 0)
+            .overlay {
+                Color.black
+                    .opacity(showingUp ? 0.08 : 0)
+                    .allowsHitTesting(false)
+            }
             .allowsHitTesting(!showingUp)
             .accessibilityHidden(showingUp)
 
@@ -1268,11 +1271,15 @@ struct VideoDetailView: View {
                         .id(upMid)
                 }
                 .background(Color(uiColor: .secondarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .shadow(color: .black.opacity(0.10), radius: 10, x: -3, y: 0)
+                // 挂在 UP 浮层自身（mid 恒 > 0）：不改变外层评论树结构，避免评论区被销毁重建；
+                // 同时点「全屏展开」时整块 UP 主页依然享受原生 Zoom 放大到全屏与手势缩回。
+                .upHeroSource(upMid)
                 .transition(upTransition)
                 .zIndex(1)
             }
         }
-        .animation(inspectorUpAnimation, value: inspectorUpMid)
         .sensoryFeedback(.selection, trigger: inspectorUpMid)
         .background(Color(uiColor: .secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -1281,7 +1288,6 @@ struct VideoDetailView: View {
                 .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
                 .allowsHitTesting(false)
         }
-        .upHeroSource(inspectorUpMid ?? 0)
         .padding(.top, 12)
         .padding(.trailing, 20)
         .padding(.bottom, 16)
@@ -1322,8 +1328,12 @@ struct VideoDetailView: View {
                     }
                 }
             }
-            .scaleEffect(showingUp ? 0.96 : 1.0)
-            .opacity(showingUp ? 0 : 1)
+            .offset(x: (showingUp && !reduceMotion) ? -36 : 0)
+            .overlay {
+                Color.black
+                    .opacity(showingUp ? 0.06 : 0)
+                    .allowsHitTesting(false)
+            }
             .allowsHitTesting(!showingUp)
             .accessibilityHidden(showingUp)
 
@@ -1340,11 +1350,12 @@ struct VideoDetailView: View {
                         .id(upMid)
                 }
                 .background(Color(nsColor: .windowBackgroundColor))
+                .shadow(color: .black.opacity(0.10), radius: 8, x: -2, y: 0)
                 .transition(upTransition)
                 .zIndex(1)
             }
         }
-        .animation(inspectorUpAnimation, value: inspectorUpMid)
+        .clipped()
         #endif
     }
 
