@@ -284,6 +284,7 @@ struct DynamicItem: Decodable, Identifiable {
         let name: String?
         let face: String?
         let pubTime: String?
+        let pubAction: String?
     }
 
     struct ModuleDynamic: Decodable {
@@ -307,6 +308,17 @@ struct DynamicItem: Decodable, Identifiable {
                 let cover: String?
                 let desc: String?
                 let durationText: String?
+                let stat: ArchiveStat?
+                let badge: ArchiveBadge?
+
+                struct ArchiveStat: Decodable {
+                    let play: String?
+                    let danmaku: String?
+                }
+
+                struct ArchiveBadge: Decodable {
+                    let text: String?
+                }
             }
 
             struct Draw: Decodable {
@@ -333,16 +345,19 @@ struct DynamicItem: Decodable, Identifiable {
             }
 
             struct Opus: Decodable {
+                let title: String?
                 let summary: OpusSummary?
                 let pics: [OpusPic]?
 
                 enum CodingKeys: String, CodingKey {
+                    case title
                     case summary
                     case pics
                 }
 
                 init(from decoder: Decoder) throws {
                     let container = try decoder.container(keyedBy: CodingKeys.self)
+                    title = try container.decodeIfPresent(String.self, forKey: .title)
                     summary = try container.decodeIfPresent(OpusSummary.self, forKey: .summary)
                     // pics 常见为对象数组；个别接口返回字符串数组，做双格式容错
                     if let objects = (try? container.decode([Lossy<OpusPic>].self, forKey: .pics)) {
