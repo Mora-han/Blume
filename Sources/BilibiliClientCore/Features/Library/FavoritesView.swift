@@ -102,6 +102,32 @@ struct FavoritesView: View {
                     EmptyStateView(title: "这个收藏夹里还没有视频", systemImage: "bookmark")
                         .frame(maxWidth: .infinity, minHeight: 160)
                 } else {
+                    if !isEditing && !usableMedias.isEmpty {
+                        HStack {
+                            Button {
+                                let folderName = folders.first { $0.id == selectedFolderId }?.title ?? "收藏夹"
+                                let queued = usableMedias.compactMap { media -> QueuedVideo? in
+                                    guard let bvid = media.bvid, !bvid.isEmpty else { return nil }
+                                    return QueuedVideo(bvid: bvid,
+                                                       title: media.title ?? "",
+                                                       ownerName: media.upper?.name ?? "未知UP主",
+                                                       pic: media.cover ?? "",
+                                                       duration: media.duration ?? 0)
+                                }
+                                PlaybackQueueStore.shared.start(title: folderName, items: queued)
+                            } label: {
+                                Label("全部连播（\(usableMedias.count)）", systemImage: "play.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .background(Color.accentColor, in: Capsule(style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            Spacer()
+                        }
+                        .padding(.bottom, 10)
+                    }
                     VideoFeedLayout(mode: displayMode, forceSingleColumnCards: isEditing, usesHomeCustomColumns: true) {
                         ForEach(usableMedias) { media in
                             EditableFeedItem(isEditing: isEditing) {

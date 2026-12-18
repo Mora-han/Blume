@@ -91,6 +91,31 @@ struct WatchLaterView: View {
                     EmptyStateView(title: "稍后再看是空的", systemImage: "clock.badge.checkmark")
                         .frame(maxWidth: .infinity, minHeight: 160)
                 } else {
+                    if !isEditing && !usableItems.isEmpty {
+                        HStack {
+                            Button {
+                                let queued = usableItems.compactMap { item -> QueuedVideo? in
+                                    guard let bvid = item.bvid, !bvid.isEmpty else { return nil }
+                                    return QueuedVideo(bvid: bvid,
+                                                       title: item.title ?? "未知标题",
+                                                       ownerName: item.owner?.name ?? "未知UP主",
+                                                       pic: item.pic ?? "",
+                                                       duration: item.duration ?? 0)
+                                }
+                                PlaybackQueueStore.shared.start(title: "稍后再看", items: queued)
+                            } label: {
+                                Label("全部连播（\(usableItems.count)）", systemImage: "play.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .background(Color.accentColor, in: Capsule(style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            Spacer()
+                        }
+                        .padding(.bottom, 10)
+                    }
                     VideoFeedLayout(mode: displayMode, forceSingleColumnCards: isEditing, usesHomeCustomColumns: true) {
                         ForEach(usableItems) { item in
                             EditableFeedItem(isEditing: isEditing) {

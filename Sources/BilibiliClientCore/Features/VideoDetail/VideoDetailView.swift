@@ -32,6 +32,7 @@ struct VideoDetailView: View {
     }
     /// 全局唯一的播放器：页面被导航栈销毁重建时，播放位置不跟着丢（见 `PlayerController.shared`）。
     @StateObject private var player = PlayerController.shared
+    @ObservedObject private var queue = PlaybackQueueStore.shared
     @State private var danmaku = DanmakuEngine()
     /// 按需创建的播放窗口：默认不存在，画面就播在页面里
     @StateObject private var playbackWindow = PlayerWindowController()
@@ -244,14 +245,19 @@ struct VideoDetailView: View {
             if state == .ready { bindSystemPlayer() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { note in
-            guard autoPlayNextPart,
-                  let finished = note.object as? AVPlayerItem,
-                  finished === player.player?.currentItem,
-                  let pages = detail?.view.pages, pages.count > 1,
-                  let idx = pages.firstIndex(where: { $0.cid == activePageCid }),
-                  idx + 1 < pages.count else { return }
-            let nextPage = pages[idx + 1]
-            Task { await selectPart(nextPage) }
+            guard let finished = note.object as? AVPlayerItem,
+                  finished === player.player?.currentItem else { return }
+            if autoPlayNextPart,
+               let pages = detail?.view.pages, pages.count > 1,
+               let idx = pages.firstIndex(where: { $0.cid == activePageCid }),
+               idx + 1 < pages.count {
+                let nextPage = pages[idx + 1]
+                Task { await selectPart(nextPage) }
+                return
+            }
+            if let nextBvid = queue.nextBvid(after: bvid), nextBvid != bvid {
+                router.openVideo(nextBvid)
+            }
         }
         .userActivity(AppRouter.viewVideoActivityType, isActive: detail != nil) { activity in
             activity.title = detail?.view.title ?? bvid
@@ -844,6 +850,14 @@ struct VideoDetailView: View {
         .background(Color(uiColor: .secondarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 20, style: .continuous))
 
+        if queue.contains(bvid: view.bvid) {
+            queueBanner
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(uiColor: .secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+
         if let pages = view.pages, pages.count > 1 {
             partSelector(pages)
                 .padding(16)
@@ -955,6 +969,13 @@ struct VideoDetailView: View {
         actionBar(view)
 
         danmakuQuickBar
+
+        if queue.contains(bvid: view.bvid) {
+            queueBanner
+                .padding(12)
+                .background(Color.primary.opacity(0.05),
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
 
         if let pages = view.pages, pages.count > 1 {
             partSelector(pages)
@@ -2129,6 +2150,73 @@ struct VideoDetailView: View {
             toggleDanmaku: { danmakuEnabled.toggle() },
             toggleDetach: { toggleDetach() }
         )
+    }
+
+    /// 连播队列控制条（仅在当前视频属于连播队列时展示：支持切歌、切模式、退出队列）。
+    private var queueBanner: some View {
+        let currentIdx = (queue.index(of: bvid) ?? 0) + 1
+        let prevBvid = queue.previousBvid(before: bvid)
+        let nextBvid = queue.nextBvid(after: bvid)
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Label("连播 · \(queue.queueTitle)", systemImage: "music.note.list")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .lineLimit(1)
+                Text("第 \(currentIdx) / \(queue.items.count) 个 · \(queue.loopMode.title)")
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                queue.cycleLoopMode()
+            } label: {
+                Image(systemName: queue.loopMode.symbol)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .frame(width: 30, height: 30)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("切换循环模式")
+
+            Button {
+                if let prevBvid { router.openVideo(prevBvid) }
+            } label: {
+                Image(systemName: "backward.end.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(prevBvid != nil ? Color.primary : Color.secondary.opacity(0.35))
+                    .frame(width: 30, height: 30)
+            }
+            .buttonStyle(.plain)
+            .disabled(prevBvid == nil)
+            .accessibilityLabel("上一个视频")
+
+            Button {
+                if let nextBvid { router.openVideo(nextBvid) }
+            } label: {
+                Image(systemName: "forward.end.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(nextBvid != nil ? Color.primary : Color.secondary.opacity(0.35))
+                    .frame(width: 30, height: 30)
+            }
+            .buttonStyle(.plain)
+            .disabled(nextBvid == nil)
+            .accessibilityLabel("下一个视频")
+
+            Button {
+                queue.clear()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("退出连播队列")
+        }
     }
 
     /// 视频章节横向快捷跳转条（仅当视频包含章节节点时显示）。

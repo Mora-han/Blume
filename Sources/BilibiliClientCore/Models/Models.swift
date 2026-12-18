@@ -1066,6 +1066,7 @@ struct FollowedUser: Decodable, Identifiable, Hashable {
     let mid: Int
     let uname: String?
     let face: String?
+    let sign: String?
 
     var id: Int { mid }
 }

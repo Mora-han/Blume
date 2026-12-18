@@ -468,9 +468,15 @@ private struct MineView: View {
     @State private var selection = LaunchArgs.initialSegment() ?? 0
 
     var body: some View {
-        SegmentedPages(titles: ["收藏", "历史", "稍后再看"],
+        SegmentedPages(titles: ["收藏", "历史", "稍后再看", "关注", "缓存"],
                        selection: $selection,
-                       pages: [AnyView(FavoritesView()), AnyView(HistoryView()), AnyView(WatchLaterView())])
+                       pages: [
+                           AnyView(FavoritesView()),
+                           AnyView(HistoryView()),
+                           AnyView(WatchLaterView()),
+                           AnyView(FollowingListView()),
+                           AnyView(OfflineCacheView()),
+                       ])
             .navigationBarTitleDisplayMode(.inline)
     }
 }
