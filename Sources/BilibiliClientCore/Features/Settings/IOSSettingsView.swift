@@ -14,6 +14,7 @@ struct IOSSettingsView: View {
     @AppStorage("danmakuEnabled") private var danmakuEnabled = true
     @AppStorage("danmakuSpeed") private var danmakuSpeed = DanmakuSpeed.normal.rawValue
     @AppStorage("autoPlayNextPart") private var autoPlayNextPart = true
+    @AppStorage("backgroundAudioPlayback") private var backgroundAudioPlayback = true
     @AppStorage("videoDisplayMode") private var displayMode = VideoDisplayMode.card.rawValue
     @AppStorage(SettingsShared.cardTwoColumnKey) private var twoColumnCards = false
     @AppStorage("favoriteBehavior") private var favoriteBehavior = FavoriteBehavior.defaultFolder.rawValue
@@ -62,10 +63,11 @@ struct IOSSettingsView: View {
     private var playbackSection: some View {
         Section {
             Toggle("自动连播下一分 P", isOn: $autoPlayNextPart)
+            Toggle("后台继续播放音频", isOn: $backgroundAudioPlayback)
         } header: {
             Text("播放")
         } footer: {
-            Text("多 P 视频播完当前分 P 后自动切入下一分 P。")
+            Text("切回桌面或锁屏时可继续听视频与直播，并支持控制中心媒体控制。")
         }
     }
 

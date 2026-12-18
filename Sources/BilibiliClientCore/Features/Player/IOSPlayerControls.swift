@@ -26,11 +26,20 @@ struct IOSPlayerSurfaceConfig {
     var sponsorNotice: SponsorNotice?
     /// 在线人数展示文本，画在画面左上角
     var onlineText: String?
+    /// CC 外挂字幕轨道、当前选中轨道与解析后的字幕时间片
+    var subtitles: [VideoSubtitleTrack] = []
+    var currentSubtitleId: String?
+    var subtitleCues: [VideoSubtitleCue] = []
+    /// 视频章节节点
+    var chapters: [VideoChapter] = []
+    /// 弹幕高能密度曲线（0...1 归一化）
+    var danmakuHeatmap: [CGFloat] = []
 
     var onTogglePlay: @MainActor () -> Void = {}
     var onSeek: @MainActor (Double) -> Void = { _ in }
     var onToggleDanmaku: @MainActor () -> Void = {}
     var onSelectQuality: @MainActor (PlayerController.Quality) -> Void = { _ in }
+    var onSelectSubtitle: @MainActor (VideoSubtitleTrack?) -> Void = { _ in }
     var onSetSpeed: @MainActor (Float) -> Void = { _ in }
     var onSponsorUndo: @MainActor () -> Void = {}
     var onSponsorDismiss: @MainActor () -> Void = {}
@@ -57,6 +66,12 @@ final class IOSPlayerBarModel: ObservableObject {
     @Published private(set) var sponsorNotice: SponsorNotice?
     @Published private(set) var onlineText: String?
     @Published private(set) var speed: Float = 1
+    @Published private(set) var subtitles: [VideoSubtitleTrack] = []
+    @Published private(set) var currentSubtitleId: String?
+    @Published private(set) var chapters: [VideoChapter] = []
+    @Published private(set) var danmakuHeatmap: [CGFloat] = []
+    @Published private(set) var activeSubtitleText: String?
+    private var subtitleCues: [VideoSubtitleCue] = []
 
     // MARK: 从 AVPlayer 读出的状态
     @Published private(set) var position: Double = 0
@@ -105,6 +120,7 @@ final class IOSPlayerBarModel: ObservableObject {
     enum BarPanel: Hashable {
         case speed
         case quality
+        case subtitle
         case danmakuSettings
     }
 
@@ -277,6 +293,14 @@ final class IOSPlayerBarModel: ObservableObject {
             // 提示卡贴在栏上方，两者一起出现才看得见「回退」
             if sponsorNotice != nil { pokeActivity() }
         }
+        if subtitles != config.subtitles { subtitles = config.subtitles }
+        if currentSubtitleId != config.currentSubtitleId { currentSubtitleId = config.currentSubtitleId }
+        if subtitleCues != config.subtitleCues {
+            subtitleCues = config.subtitleCues
+            updateActiveSubtitle(at: displayPosition)
+        }
+        if chapters != config.chapters { chapters = config.chapters }
+        if danmakuHeatmap != config.danmakuHeatmap { danmakuHeatmap = config.danmakuHeatmap }
     }
 
     func setFullscreen(_ fullscreen: Bool) {
@@ -320,11 +344,17 @@ final class IOSPlayerBarModel: ObservableObject {
 
     private func refresh(forceTimeline: Bool = false) {
         guard let player else { return }
+        let rawSeconds = player.currentTime().seconds
+        // CC 字幕即使在控制栏隐藏时也实时同步，仅在文案确实变化时发布 @Published
+        if !subtitleCues.isEmpty, rawSeconds.isFinite {
+            updateActiveSubtitle(at: scrubPreview ?? max(rawSeconds, 0))
+        } else if activeSubtitleText != nil {
+            activeSubtitleText = nil
+        }
         // 控制栏隐藏时不推送 position/duration，避免不可见时仍以 4Hz 触发整棵控制浮层重绘
         if forceTimeline || isBarShown {
-            let seconds = player.currentTime().seconds
-            if seconds.isFinite, !isScrubbing {
-                let nextPos = max(seconds, 0)
+            if rawSeconds.isFinite, !isScrubbing {
+                let nextPos = max(rawSeconds, 0)
                 if abs(nextPos - position) > 0.05 || forceTimeline {
                     position = nextPos
                 }
@@ -351,6 +381,46 @@ final class IOSPlayerBarModel: ObservableObject {
         let bufferingNow = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
             && player.currentItem?.isPlaybackBufferEmpty == true
         if bufferingNow != isBuffering { isBuffering = bufferingNow }
+    }
+
+    private func updateActiveSubtitle(at seconds: Double) {
+        let next = VideoMetaService.activeCueText(in: subtitleCues, at: seconds)
+        if next != activeSubtitleText {
+            activeSubtitleText = next
+        }
+    }
+
+    func selectSubtitle(_ track: VideoSubtitleTrack?) {
+        currentSubtitleId = track?.id
+        if track == nil {
+            subtitleCues = []
+            activeSubtitleText = nil
+        }
+        config.onSelectSubtitle(track)
+        pokeActivity()
+    }
+
+    /// 键盘方向键快进/快退（带原生胶囊 HUD 反馈）。
+    func seekBy(_ delta: Double) {
+        guard showTimeline, duration > 0 else { return }
+        let current = scrubPreview ?? player?.currentTime().seconds ?? position
+        let target = min(max(current + delta, 0), duration)
+        position = target
+        config.onSeek(target)
+        let label = delta >= 0 ? "快进 \(Int(delta)) 秒" : "快退 \(Int(abs(delta))) 秒"
+        showTransientHUD(.toast(text: label, symbol: delta >= 0 ? "goforward.5" : "gobackward.5"))
+    }
+
+    /// 键盘 `[` / `]` 步进调整倍速。
+    func stepSpeed(delta: Int) {
+        guard showsSpeedControl else { return }
+        let options = PlayerController.speedOptions
+        let currentIdx = options.firstIndex { abs($0 - speed) < 0.01 } ?? (options.firstIndex(of: 1.0) ?? 0)
+        let nextIdx = min(max(currentIdx + delta, 0), options.count - 1)
+        let nextSpeed = options[nextIdx]
+        guard abs(nextSpeed - speed) > 0.01 else { return }
+        setSpeed(nextSpeed)
+        showTransientHUD(.toast(text: "倍速 \(PlayerController.speedText(nextSpeed))", symbol: "gauge.with.needle"))
     }
 
     // MARK: - 控制栏显隐
@@ -536,6 +606,11 @@ struct IOSPlayerControlOverlay: View {
         let safeLeading = model.isFullscreen ? max(proxy.safeAreaInsets.leading, 12) : 0
         let safeTrailing = model.isFullscreen ? max(proxy.safeAreaInsets.trailing, 12) : 0
         ZStack {
+            // 画面底部 CC 外挂字幕层：控制栏出现时自动轻柔上抬避让
+            SubtitleCaptionOverlay(text: model.activeSubtitleText,
+                                   isFullscreen: model.isFullscreen,
+                                   isBarShown: model.isBarShown && !model.isLocked)
+
             // 左上角在线人数：常驻读数，不随栏收起（锁屏时隐藏）
             if !model.isLocked {
                 topBadge(safeTop: safeTop, safeLeading: safeLeading)
@@ -666,6 +741,27 @@ struct IOSPlayerControlOverlay: View {
                      selected: quality.id == model.currentQualityId,
                      action: { [weak model] in model?.selectQuality(quality) })
                 }, onSelectComplete: { [weak model] in
+                    IOSNativeCardPresenter.shared.dismissNow()
+                    model?.closeCard()
+                }),
+                sourceView: anchor,
+                maxSize: Self.choiceCardMaxSize,
+                onDismissed: { [weak model] in model?.closeCard() })
+        case .subtitle:
+            var options: [(label: String, selected: Bool, action: () -> Void)] = [
+                (label: "关闭字幕",
+                 selected: model.currentSubtitleId == nil,
+                 action: { [weak model] in model?.selectSubtitle(nil) })
+            ]
+            for track in model.subtitles {
+                options.append((
+                    label: track.lanDoc,
+                    selected: model.currentSubtitleId == track.id,
+                    action: { [weak model] in model?.selectSubtitle(track) }
+                ))
+            }
+            IOSNativeCardPresenter.shared.present(
+                Self.choiceList(options: options, onSelectComplete: { [weak model] in
                     IOSNativeCardPresenter.shared.dismissNow()
                     model?.closeCard()
                 }),
@@ -859,6 +955,8 @@ struct IOSPlayerControlOverlay: View {
                 value: model.displayPosition,
                 duration: max(model.duration, 1),
                 markers: model.sponsorMarkers,
+                chapters: model.chapters,
+                heatmap: model.danmakuHeatmap,
                 onBegin: { model.beginScrub() },
                 onChange: { model.updateScrub($0) },
                 onEnd: { model.endScrub() }
@@ -918,6 +1016,7 @@ struct IOSPlayerControlOverlay: View {
     private var functionControlCount: Int {
         var count = 1                                  // 播放/暂停
         if model.hasDanmakuToggle { count += 2 }       // 弹幕开关 + 弹幕设置
+        if !model.subtitles.isEmpty { count += 1 }     // CC 外挂字幕
         if model.showsSpeedControl { count += 1 }      // 倍速
         // 画质槽位**常驻**（即使清晰度列表还没回来）。
         //
@@ -977,6 +1076,34 @@ struct IOSPlayerControlOverlay: View {
             }
 
             Spacer(minLength: 6)
+
+            if !model.subtitles.isEmpty {
+                let subtitleActive = model.currentSubtitleId != nil
+                cardButton(.subtitle,
+                           maxSize: Self.choiceCardMaxSize,
+                           label: { barIcon(subtitleActive ? "captions.bubble.fill" : "captions.bubble",
+                                            selected: model.presentedPanel == .subtitle,
+                                            dimmed: !subtitleActive,
+                                            width: width) },
+                           accessibility: "字幕") {
+                    var options: [(label: String, selected: Bool, action: () -> Void)] = [
+                        (label: "关闭字幕",
+                         selected: model.currentSubtitleId == nil,
+                         action: { model.selectSubtitle(nil) })
+                    ]
+                    for track in model.subtitles {
+                        options.append((
+                            label: track.lanDoc,
+                            selected: model.currentSubtitleId == track.id,
+                            action: { model.selectSubtitle(track) }
+                        ))
+                    }
+                    return Self.choiceList(options: options, onSelectComplete: {
+                        IOSNativeCardPresenter.shared.dismissNow()
+                        model.closeCard()
+                    })
+                }
+            }
 
             if model.showsSpeedControl {
                 // 倍速：原生 popover 卡片（非 1x 时高亮强调色，一眼可知当前在倍速播放）
@@ -1333,12 +1460,14 @@ private struct RoutePickerButton: UIViewRepresentable {
 
 // MARK: - 紧凑液态玻璃进度条（Apple TV / Safari iOS 26 范式）
 
-/// 纤细高质感视频进度条：平时 4pt 胶囊轨道最大化让出画面，按下/拖动时丝滑膨胀至 7pt 并浮现白点滑块，
-/// 支持点按任意位置直达与拖动随拉随放，内嵌 SponsorBlock 空降色块，并完整支持 VoiceOver 调节。
+/// 纤细高质感视频进度条：平时 4pt 胶囊轨道最大化让出画面，按下/拖动时丝滑膨胀至 7pt 并浮现白点滑块、
+/// 高能弹幕密度波形与当前章节标题，支持点按任意位置直达与拖动随拉随放，内嵌 SponsorBlock 空降色块与章节刻度。
 private struct IOSCompactScrubber: View {
     let value: Double
     let duration: Double
     let markers: [SponsorMarker]
+    let chapters: [VideoChapter]
+    let heatmap: [CGFloat]
     let onBegin: () -> Void
     let onChange: (Double) -> Void
     let onEnd: () -> Void
@@ -1350,6 +1479,10 @@ private struct IOSCompactScrubber: View {
         return CGFloat(min(max(value / duration, 0), 1))
     }
 
+    private var activeChapterTitle: String? {
+        VideoMetaService.activeChapter(in: chapters, at: value)?.title
+    }
+
     var body: some View {
         GeometryReader { geo in
             let width = max(geo.size.width, 1)
@@ -1358,7 +1491,7 @@ private struct IOSCompactScrubber: View {
             let filledWidth = width * progress
 
             ZStack(alignment: .leading) {
-                // 轨道底色 + 已播进度 + 内嵌空降色块（统一裁剪成圆角胶囊）
+                // 轨道底色 + 已播进度 + 内嵌空降色块 + 章节刻度（统一裁剪成圆角胶囊）
                 ZStack(alignment: .leading) {
                     Capsule(style: .continuous)
                         .fill(.white.opacity(0.24))
@@ -1377,6 +1510,17 @@ private struct IOSCompactScrubber: View {
                                 .offset(x: width * CGFloat(startFrac))
                         }
                     }
+
+                    // 视频章节分隔刻度点
+                    if chapters.count > 1 && duration > 0 {
+                        ForEach(chapters.dropFirst()) { chapter in
+                            let frac = min(max(chapter.from / duration, 0), 1)
+                            Rectangle()
+                                .fill(.black.opacity(0.65))
+                                .frame(width: 2, height: trackHeight)
+                                .offset(x: width * CGFloat(frac))
+                        }
+                    }
                 }
                 .frame(height: trackHeight)
                 .clipShape(Capsule(style: .continuous))
@@ -1391,6 +1535,29 @@ private struct IOSCompactScrubber: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // 拖动时在进度条上方优雅浮现：高能弹幕密度波形 + 当前章节标题
+            .overlay(alignment: .top) {
+                if isDragging && (!heatmap.isEmpty || activeChapterTitle != nil) {
+                    VStack(spacing: 4) {
+                        if let title = activeChapterTitle {
+                            Text(title)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(.black.opacity(0.72), in: Capsule(style: .continuous))
+                        }
+                        if !heatmap.isEmpty {
+                            DanmakuHeatmapWave(values: heatmap, progress: progress)
+                                .frame(width: width, height: 22)
+                        }
+                    }
+                    .offset(y: activeChapterTitle != nil ? -44 : -24)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+                    .allowsHitTesting(false)
+                }
+            }
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -1432,6 +1599,46 @@ private struct IOSCompactScrubber: View {
             }
             onEnd()
         }
+    }
+}
+
+/// 高能进度条弹幕密度波形：纯矢量平滑曲线，已播区高亮纯白、未播区半透明白。
+private struct DanmakuHeatmapWave: View {
+    let values: [CGFloat]
+    let progress: CGFloat
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let wave = wavePath(width: w, height: h)
+            ZStack {
+                wave.fill(.white.opacity(0.24))
+                wave.fill(.white.opacity(0.72))
+                    .mask(alignment: .leading) {
+                        Rectangle().frame(width: max(0, w * progress))
+                    }
+            }
+        }
+    }
+
+    private func wavePath(width: CGFloat, height: CGFloat) -> Path {
+        var path = Path()
+        guard values.count >= 2, width > 1, height > 1 else { return path }
+        let step = width / CGFloat(values.count - 1)
+        path.move(to: CGPoint(x: 0, y: height))
+        var prev = CGPoint(x: 0, y: height * (1 - values[0] * 0.92))
+        path.addLine(to: prev)
+        for i in 1..<values.count {
+            let curr = CGPoint(x: CGFloat(i) * step, y: height * (1 - values[i] * 0.92))
+            let mid = CGPoint(x: (prev.x + curr.x) / 2, y: (prev.y + curr.y) / 2)
+            path.addQuadCurve(to: mid, control: prev)
+            prev = curr
+        }
+        path.addLine(to: prev)
+        path.addLine(to: CGPoint(x: width, y: height))
+        path.closeSubpath()
+        return path
     }
 }
 #endif

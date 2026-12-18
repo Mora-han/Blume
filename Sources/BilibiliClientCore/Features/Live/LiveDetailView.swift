@@ -228,6 +228,16 @@ struct LiveDetailView: View {
                 model.updateOnlineText(Formatters.count(popularity))
             }
         }
+        .biliOnChange(of: model.state) { _, newState in
+            if newState == .ready {
+                SystemMediaCenter.shared.bindLive(
+                    model: model,
+                    title: currentTitle,
+                    artist: anchorName ?? "B站直播",
+                    artworkURL: currentCover.flatMap { Formatters.https($0) }
+                )
+            }
+        }
         // 将实时收到的直播弹幕 / SC 直接射向画面飘屏引擎
         .biliOnChange(of: danmaku.messages.last?.id) { _, _ in
             guard danmakuEnabled else {
@@ -312,6 +322,7 @@ struct LiveDetailView: View {
 
     /// 页面销毁/被覆盖时统一收尾：停流、断开弹幕并清理飘屏层。
     private func closePlayback() {
+        SystemMediaCenter.shared.liveDidStop(model)
         model.stop()
         danmaku.disconnect()
         danmaku.reset()

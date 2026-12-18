@@ -18,6 +18,12 @@ struct VideoPlayerSurface: View {
     let engine: DanmakuEngine
     /// 播放页里的弹幕设置（改动会立刻应用到在屏弹幕）
     let danmakuSettings: DanmakuSettings
+    var subtitles: [VideoSubtitleTrack] = []
+    var currentSubtitleId: String? = nil
+    var subtitleCues: [VideoSubtitleCue] = []
+    var chapters: [VideoChapter] = []
+    var danmakuHeatmap: [CGFloat] = []
+    var onSelectSubtitle: @MainActor (VideoSubtitleTrack?) -> Void = { _ in }
     @AppStorage("danmakuEnabled") private var danmakuEnabled = true
 
     var body: some View {
@@ -79,6 +85,12 @@ struct VideoPlayerSurface: View {
         config.sponsorMarkers = playerController.sponsorMarkers
         config.sponsorNotice = playerController.sponsorNotice
         config.onlineText = playerController.onlineText
+        config.subtitles = subtitles
+        config.currentSubtitleId = currentSubtitleId
+        config.subtitleCues = subtitleCues
+        config.chapters = chapters
+        config.danmakuHeatmap = danmakuHeatmap
+        config.onSelectSubtitle = onSelectSubtitle
         config.onSponsorUndo = { playerController.undoSponsorAction() }
         config.onSponsorDismiss = { playerController.dismissSponsorNotice() }
         config.onTogglePlay = { playerController.togglePlay() }

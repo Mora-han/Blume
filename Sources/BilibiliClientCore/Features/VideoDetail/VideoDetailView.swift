@@ -93,6 +93,11 @@ struct VideoDetailView: View {
     @State private var replyTarget: CommentItem?
     @State private var isPostingComment = false
     @State private var tags: [VideoTagData] = []
+    @State private var subtitles: [VideoSubtitleTrack] = []
+    @State private var currentSubtitleId: String?
+    @State private var subtitleCues: [VideoSubtitleCue] = []
+    @State private var chapters: [VideoChapter] = []
+    @State private var danmakuHeatmap: [CGFloat] = []
     @State private var isDescExpanded = false
     @State private var showUnfollowConfirm = false
     @State private var showDanmakuComposer = false
@@ -314,11 +319,12 @@ struct VideoDetailView: View {
 
             async let playerTask: Void = player.load(aid: targetAid, bvid: targetBvid, cid: targetCid)
             async let danmakuTask: Void = loadDanmaku(cid: targetCid)
+            async let metaTask: Void = loadPlayerMeta(bvid: targetBvid, cid: targetCid)
             async let commentsTask: Void = loadComments(aid: targetAid)
             async let tagsTask: Void = loadTags(aid: targetAid, bvid: targetBvid)
             async let userStateTask: Void = loadUserInteractionState(aid: targetAid, bvid: targetBvid, ownerMid: ownerMid)
 
-            _ = await (playerTask, danmakuTask, commentsTask, tagsTask, userStateTask)
+            _ = await (playerTask, danmakuTask, metaTask, commentsTask, tagsTask, userStateTask)
             isDetailLoadInFlight = false
             return
         } catch {
@@ -854,6 +860,14 @@ struct VideoDetailView: View {
                             in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
 
+        if !chapters.isEmpty {
+            chaptersSection
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(uiColor: .secondarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("简介").font(.headline)
@@ -948,6 +962,10 @@ struct VideoDetailView: View {
 
         if let season = view.ugcSeason {
             ugcSeasonSection(season, currentBvid: view.bvid)
+        }
+
+        if !chapters.isEmpty {
+            chaptersSection
         }
 
         Divider()
@@ -1270,8 +1288,15 @@ struct VideoDetailView: View {
         selectedPageCid = cid
         guard player.cid != cid || player.player == nil else { return }
         danmaku.reset()
-        await player.load(aid: view.aid, bvid: view.bvid, cid: cid)
-        await loadDanmaku(cid: cid)
+        danmakuHeatmap = []
+        subtitles = []
+        currentSubtitleId = nil
+        subtitleCues = []
+        chapters = []
+        async let playerTask: Void = player.load(aid: view.aid, bvid: view.bvid, cid: cid)
+        async let dmTask: Void = loadDanmaku(cid: cid)
+        async let metaTask: Void = loadPlayerMeta(bvid: view.bvid, cid: cid)
+        _ = await (playerTask, dmTask, metaTask)
     }
 
     /// 播放画面区域。
@@ -2106,9 +2131,56 @@ struct VideoDetailView: View {
         )
     }
 
+    /// 视频章节横向快捷跳转条（仅当视频包含章节节点时显示）。
+    private var chaptersSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("视频章节（共 \(chapters.count) 节）", systemImage: "list.bullet.rectangle")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 8) {
+                    ForEach(chapters) { chapter in
+                        Button {
+                            player.seek(to: chapter.from)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(Formatters.duration(Int(chapter.from)))
+                                    .font(.caption2.weight(.semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Color.accentColor)
+                                Text(chapter.title)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Color.primary.opacity(0.06),
+                                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
     /// 播放组件：同一份视图既放在页内，也放进按需窗口；画面区不带任何悬浮按钮。
     private func surface() -> VideoPlayerSurface {
-        VideoPlayerSurface(playerController: player, engine: danmaku, danmakuSettings: danmakuSettings)
+        VideoPlayerSurface(
+            playerController: player,
+            engine: danmaku,
+            danmakuSettings: danmakuSettings,
+            subtitles: subtitles,
+            currentSubtitleId: currentSubtitleId,
+            subtitleCues: subtitleCues,
+            chapters: chapters,
+            danmakuHeatmap: danmakuHeatmap,
+            onSelectSubtitle: { track in
+                Task { await selectSubtitle(track) }
+            }
+        )
     }
 
     /// 当前弹幕设置（与设置页共用同一批 `@AppStorage` 键，改完立刻推给渲染层）
@@ -2139,9 +2211,40 @@ struct VideoDetailView: View {
         do {
             let items = try await DanmakuService.fetch(cid: cid)
             danmaku.load(items)
+            let pageDuration = detail?.view.pages?.first { $0.cid == cid }?.duration
+                ?? detail?.view.duration
+                ?? 0
+            if pageDuration > 1 {
+                let dur = Double(pageDuration)
+                let wave = await Task.detached(priority: .utility) {
+                    DanmakuHeatmap.build(from: items, duration: dur)
+                }.value
+                if activePageCid == cid {
+                    danmakuHeatmap = wave
+                }
+            }
         } catch {
             // 弹幕拉取失败不影响播放，静默忽略
         }
+    }
+
+    private func loadPlayerMeta(bvid: String, cid: Int) async {
+        let meta = await VideoMetaService.fetchMeta(bvid: bvid, cid: cid)
+        guard activePageCid == cid else { return }
+        subtitles = meta.subtitles
+        chapters = meta.chapters
+    }
+
+    private func selectSubtitle(_ track: VideoSubtitleTrack?) async {
+        guard let track else {
+            currentSubtitleId = nil
+            subtitleCues = []
+            return
+        }
+        currentSubtitleId = track.id
+        let cues = await VideoMetaService.fetchCues(from: track.url)
+        guard currentSubtitleId == track.id else { return }
+        subtitleCues = cues
     }
 
     private func retryPlayer() async {

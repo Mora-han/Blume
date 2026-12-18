@@ -17,6 +17,7 @@ public final class SystemMediaCenter {
     public static let shared = SystemMediaCenter()
 
     private weak var player: PlayerController?
+    private weak var livePlayer: LivePlayerModel?
     private var title = ""
     private var artist = ""
     private var artwork: MPMediaItemArtwork?
@@ -66,7 +67,21 @@ public final class SystemMediaCenter {
     /// 视频页加载成功后调用：把当前播放器注册为系统“正在播放”，
     /// 之后媒体键（F7/F8/F9）都会路由到该播放器。
     func bind(player: PlayerController, title: String, artist: String, artworkURL: URL?) {
+        self.livePlayer = nil
         self.player = player
+        self.title = title
+        self.artist = artist
+        artwork = nil
+        if let artworkURL {
+            loadArtwork(artworkURL)
+        }
+        syncNowPlaying(force: true)
+    }
+
+    /// 直播间加载成功后调用：注册为系统“正在播放”（支持后台听直播与锁屏控制）。
+    func bindLive(model: LivePlayerModel, title: String, artist: String, artworkURL: URL?) {
+        self.player = nil
+        self.livePlayer = model
         self.title = title
         self.artist = artist
         artwork = nil
@@ -82,8 +97,14 @@ public final class SystemMediaCenter {
         unbind()
     }
 
+    func liveDidStop(_ model: LivePlayerModel) {
+        guard self.livePlayer === model else { return }
+        unbind()
+    }
+
     private func unbind() {
         player = nil
+        livePlayer = nil
         title = ""
         artist = ""
         artwork = nil
@@ -97,30 +118,34 @@ public final class SystemMediaCenter {
 
     /// 播放器时间节拍/状态变化时调用；内部限频（约 1 秒一次），force 用于关键状态变化。
     func syncNowPlaying(force: Bool = false) {
-        guard player != nil else { return }
+        guard player != nil || livePlayer != nil else { return }
         let now = Date()
         if !force, now.timeIntervalSince(lastProgressPush) < 1 { return }
         lastProgressPush = now
-        guard let avPlayer = player?.player, let info = makeNowPlayingInfo() else { return }
+        guard let avPlayer = player?.player ?? livePlayer?.player,
+              let info = makeNowPlayingInfo(for: avPlayer, isLive: livePlayer != nil) else { return }
         let center = MPNowPlayingInfoCenter.default()
         center.nowPlayingInfo = info
         // macOS 必须显式设置播放状态，远程控制（媒体键/控制中心）才会路由到本 App
         center.playbackState = avPlayer.timeControlStatus == .playing ? .playing : .paused
     }
 
-    private func makeNowPlayingInfo() -> [String: Any]? {
-        guard let avPlayer = player?.player else { return nil }
+    private func makeNowPlayingInfo(for avPlayer: AVPlayer, isLive: Bool) -> [String: Any]? {
         var info: [String: Any] = [:]
         if !title.isEmpty { info[MPMediaItemPropertyTitle] = title }
         if !artist.isEmpty { info[MPMediaItemPropertyArtist] = artist }
         if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
-        let duration = avPlayer.currentItem?.duration.seconds ?? 0
-        if duration.isFinite, duration > 0 {
-            info[MPMediaItemPropertyPlaybackDuration] = duration
-        }
-        let current = avPlayer.currentTime().seconds
-        if current.isFinite {
-            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(current, 0)
+        if isLive {
+            info[MPNowPlayingInfoPropertyIsLiveStream] = true
+        } else {
+            let duration = avPlayer.currentItem?.duration.seconds ?? 0
+            if duration.isFinite, duration > 0 {
+                info[MPMediaItemPropertyPlaybackDuration] = duration
+            }
+            let current = avPlayer.currentTime().seconds
+            if current.isFinite {
+                info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(current, 0)
+            }
         }
         let isPlaying = avPlayer.timeControlStatus == .playing
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? Double(avPlayer.rate) : 0
@@ -194,21 +219,36 @@ public final class SystemMediaCenter {
     }
 
     private func dispatch(_ action: Action) {
-        guard let player, player.player != nil else { return }
-        switch action {
-        case .play:
-            player.playIfPaused()
-        case .pause:
-            player.pauseIfPlaying()
-        case .toggle:
-            player.togglePlay()
-        case .skip(let seconds):
-            player.skip(by: seconds)
-        case .seek(let seconds):
-            guard seconds.isFinite, seconds >= 0 else { return }
-            player.seek(to: seconds)
+        if let player, player.player != nil {
+            switch action {
+            case .play:
+                player.playIfPaused()
+            case .pause:
+                player.pauseIfPlaying()
+            case .toggle:
+                player.togglePlay()
+            case .skip(let seconds):
+                player.skip(by: seconds)
+            case .seek(let seconds):
+                guard seconds.isFinite, seconds >= 0 else { return }
+                player.seek(to: seconds)
+            }
+            syncNowPlaying(force: true)
+            return
         }
-        syncNowPlaying(force: true)
+        if let livePlayer, let avPlayer = livePlayer.player {
+            switch action {
+            case .play:
+                avPlayer.play()
+            case .pause:
+                avPlayer.pause()
+            case .toggle:
+                livePlayer.togglePlay()
+            case .skip, .seek:
+                break
+            }
+            syncNowPlaying(force: true)
+        }
     }
 
     // MARK: - 标准功能键模式（F7/F8/F9 作为普通按键事件到达时）

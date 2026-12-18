@@ -145,9 +145,45 @@ final class IOSPlayerViewController: UIViewController {
         PlayerDebugHooks.arm(playerController: self)
     }
 
+    override var canBecomeFirstResponder: Bool { true }
+
+    override var keyCommands: [UIKeyCommand]? {
+        Self.makePlayerKeyCommands(target: self)
+    }
+
+    static func makePlayerKeyCommands(target: AnyObject) -> [UIKeyCommand] {
+        let cmds: [(String, Selector, String)] = [
+            (" ", #selector(IOSPlayerViewController.kbTogglePlay), "播放 / 暂停"),
+            (UIKeyCommand.inputLeftArrow, #selector(IOSPlayerViewController.kbSeekBack), "快退 5 秒"),
+            (UIKeyCommand.inputRightArrow, #selector(IOSPlayerViewController.kbSeekForward), "快进 5 秒"),
+            ("f", #selector(IOSPlayerViewController.kbToggleFullscreen), "切换全屏"),
+            ("d", #selector(IOSPlayerViewController.kbToggleDanmaku), "开关弹幕"),
+            ("[", #selector(IOSPlayerViewController.kbSpeedDown), "降低倍速"),
+            ("]", #selector(IOSPlayerViewController.kbSpeedUp), "提高倍速"),
+        ]
+        return cmds.map { input, action, title in
+            let cmd = UIKeyCommand(input: input, modifierFlags: [], action: action)
+            cmd.discoverabilityTitle = title
+            cmd.wantsPriorityOverSystemBehavior = true
+            return cmd
+        }
+    }
+
+    @objc func kbTogglePlay() { model.togglePlay(pokingActivity: true) }
+    @objc func kbSeekBack() { model.seekBy(-5) }
+    @objc func kbSeekForward() { model.seekBy(5) }
+    @objc func kbToggleFullscreen() { toggleFullscreen() }
+    @objc func kbToggleDanmaku() {
+        guard model.hasDanmakuToggle else { return }
+        model.toggleDanmaku()
+    }
+    @objc func kbSpeedDown() { model.stepSpeed(delta: -1) }
+    @objc func kbSpeedUp() { model.stepSpeed(delta: 1) }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         model.resumeTicking()
+        becomeFirstResponder()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -325,6 +361,7 @@ final class IOSPlayerViewController: UIViewController {
 
         let sourceFrame = view.convert(view.bounds, to: nil)
         let target = FullscreenPlayerViewController(
+            ownerController: self,
             stageView: stageView,
             controlsHost: controlsHost,
             sourceContainer: view,
@@ -614,9 +651,14 @@ final class IOSPlayerViewController: UIViewController {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     let pipActive = self.pipController?.isPictureInPictureActive ?? false
-                    if !pipActive, self.player?.timeControlStatus == .playing {
+                    guard !pipActive, self.player?.timeControlStatus == .playing else { return }
+                    let allowBackground = UserDefaults.standard.object(forKey: "backgroundAudioPlayback") as? Bool ?? true
+                    if allowBackground {
+                        // 解绑视频渲染层，让 iOS 保持后台音频续播（听视频 / 听直播）
                         self.videoView.playerLayer.player = nil
                         self.isDetachedForBackgroundAudio = true
+                    } else {
+                        self.player?.pause()
                     }
                 }
             }
@@ -701,6 +743,7 @@ extension IOSPlayerViewController: @preconcurrency AVPictureInPictureControllerD
 
 @MainActor
 private final class FullscreenPlayerViewController: UIViewController, UIViewControllerTransitioningDelegate {
+    weak var ownerController: IOSPlayerViewController?
     let stageView: UIView
     weak var controlsHost: UIViewController?
     weak var sourceContainer: UIView?
@@ -708,12 +751,14 @@ private final class FullscreenPlayerViewController: UIViewController, UIViewCont
     let onEnterComplete: () -> Void
     let onDismissComplete: () -> Void
 
-    init(stageView: UIView,
+    init(ownerController: IOSPlayerViewController,
+         stageView: UIView,
          controlsHost: UIViewController?,
          sourceContainer: UIView,
          sourceFrameInWindow: CGRect,
          onEnterComplete: @escaping () -> Void,
          onDismissComplete: @escaping () -> Void) {
+        self.ownerController = ownerController
         self.stageView = stageView
         self.controlsHost = controlsHost
         self.sourceContainer = sourceContainer
@@ -726,9 +771,32 @@ private final class FullscreenPlayerViewController: UIViewController, UIViewCont
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    override var canBecomeFirstResponder: Bool { true }
     override var prefersStatusBarHidden: Bool { true }
     override var prefersHomeIndicatorAutoHidden: Bool { true }
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .allButUpsideDown }
+
+    override var keyCommands: [UIKeyCommand]? {
+        var list = IOSPlayerViewController.makePlayerKeyCommands(target: self)
+        let esc = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(kbToggleFullscreen))
+        esc.discoverabilityTitle = "退出全屏"
+        esc.wantsPriorityOverSystemBehavior = true
+        list.append(esc)
+        return list
+    }
+
+    @objc func kbTogglePlay() { ownerController?.kbTogglePlay() }
+    @objc func kbSeekBack() { ownerController?.kbSeekBack() }
+    @objc func kbSeekForward() { ownerController?.kbSeekForward() }
+    @objc func kbToggleFullscreen() { ownerController?.kbToggleFullscreen() }
+    @objc func kbToggleDanmaku() { ownerController?.kbToggleDanmaku() }
+    @objc func kbSpeedDown() { ownerController?.kbSpeedDown() }
+    @objc func kbSpeedUp() { ownerController?.kbSpeedUp() }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        becomeFirstResponder()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
