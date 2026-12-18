@@ -22,7 +22,12 @@ struct SearchView: View {
     /// 否则 keep-alive 下会合并进当前窗口（多出刷新按钮）。
     @Environment(\.isTabVisible) private var isTabVisible
     @AppStorage("videoDisplayMode") private var displayMode = VideoDisplayMode.card
+    @State private var category: SearchCategory = .video
+    @State private var durationFilter: DurationFilter = .all
+    @State private var hotWords: [HotSearchWord] = []
     @State private var results: [SearchVideo] = []
+    @State private var userResults: [SearchUpUser] = []
+    @State private var liveResults: [SearchLiveRoom] = []
     @State private var page = 0
     /// 结果总数：接口没给（App 端端点）时为 nil，界面就不显示假的「0 个视频」。
     @State private var numResults: Int?
@@ -42,6 +47,40 @@ struct SearchView: View {
     /// 删除态（右上角「删除」进入）：每条胶囊尾部显示 x、旁边弹出「全部清空」，
     /// 与「我的」页编辑态同款交互。列表清空后自动退出。
     @State private var isDeleting = false
+
+    enum SearchCategory: Int, CaseIterable, Identifiable {
+        case video = 0
+        case user = 1
+        case live = 2
+
+        var id: Int { rawValue }
+        var title: String {
+            switch self {
+            case .video: return "视频"
+            case .user: return "UP 主"
+            case .live: return "直播"
+            }
+        }
+    }
+
+    enum DurationFilter: Int, CaseIterable, Identifiable {
+        case all = 0
+        case under10 = 1
+        case tenTo30 = 2
+        case thirtyTo60 = 3
+        case over60 = 4
+
+        var id: Int { rawValue }
+        var title: String {
+            switch self {
+            case .all: return "全部时长"
+            case .under10: return "10分钟以下"
+            case .tenTo30: return "10-30分钟"
+            case .thirtyTo60: return "30-60分钟"
+            case .over60: return "60分钟以上"
+            }
+        }
+    }
 
     enum SearchOrder: String, CaseIterable, Identifiable {
         case totalrank = "综合排序"
@@ -126,14 +165,14 @@ struct SearchView: View {
         }
         .navigationTitle("搜索")
         #endif
+        .task {
+            guard hotWords.isEmpty else { return }
+            hotWords = await SearchService().hotKeywords()
+        }
         .task(id: submitted) {
             guard !submitted.isEmpty else { return }
-            // 页面重新出现（标签切回、被盖住再回来）时 task 会重跑：同一词已有
-            // 结果就不再重搜，没手动刷新前保留现有结果；失败后（结果为空）重进
-            // 照常再试一次，换词则由 id 变化触发、不受影响。
-            if lastSearched == submitted, !results.isEmpty { return }
+            if lastSearched == submitted, !currentResultsEmpty { return }
             lastSearched = submitted
-            // 记进最近搜索（去重 + 置顶）；只在真正发起搜索时记一次
             RecentSearchStore.add(submitted)
             recent = RecentSearchStore.all
             await search(reset: true)
@@ -165,53 +204,103 @@ struct SearchView: View {
     /// 一条记录都没有时，退回原先那句空态提示。
     private var recentArea: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                if recent.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                if !recent.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: 12) {
+                            Text("最近搜索")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                            if isDeleting {
+                                Button("全部清空") {
+                                    RecentSearchStore.clear()
+                                    withAnimation(.biliSnappy(duration: 0.2)) {
+                                        recent = []
+                                        isDeleting = false
+                                    }
+                                }
+                                .font(.subheadline)
+                                .foregroundStyle(.red)
+                                .transition(.opacity.combined(with: .move(edge: .trailing)))
+                            }
+                            Button(isDeleting ? "完成" : "删除") {
+                                withAnimation(.biliSnappy(duration: 0.2)) { isDeleting.toggle() }
+                            }
+                            .font(.subheadline)
+                            .foregroundStyle(isDeleting ? Color.accentColor : Color.secondary)
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(height: 44)
+
+                        FlowLayout(spacing: 8) {
+                            ForEach(recent, id: \.self) { term in
+                                recentChip(term)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 4)
+                        .padding(.bottom, 8)
+                    }
+                }
+
+                if !hotWords.isEmpty {
+                    hotSearchSection
+                } else if recent.isEmpty {
                     EmptyStateView(title: emptyHint,
                                    systemImage: "magnifyingglass")
                         .frame(maxWidth: .infinity, minHeight: 240)
-                } else {
-                    HStack(spacing: 12) {
-                        Text("最近搜索")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Spacer(minLength: 0)
-                        // 删除态下「全部清空」挨着按钮弹出
-                        if isDeleting {
-                            Button("全部清空") {
-                                RecentSearchStore.clear()
-                                withAnimation(.biliSnappy(duration: 0.2)) {
-                                    recent = []
-                                    isDeleting = false
-                                }
-                            }
-                            .font(.subheadline)
-                            .foregroundStyle(.red)
-                            .transition(.opacity.combined(with: .move(edge: .trailing)))
-                        }
-                        // 「我的」编辑态同款：进入删除态后按钮变「完成」供退出
-                        Button(isDeleting ? "完成" : "删除") {
-                            withAnimation(.biliSnappy(duration: 0.2)) { isDeleting.toggle() }
-                        }
-                        .font(.subheadline)
-                        .foregroundStyle(isDeleting ? Color.accentColor : Color.secondary)
-                    }
-                    .padding(.horizontal, 16)
-                    .frame(height: 44)
-
-                    FlowLayout(spacing: 8) {
-                        ForEach(recent, id: \.self) { term in
-                            recentChip(term)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 4)
-                    .padding(.bottom, 16)
                 }
             }
+            .contentWidth(alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, 24)
         }
         .biliScrollDismissesKeyboard()
+    }
+
+    private var hotSearchSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "flame.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.orange)
+                Text("B 站热搜")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+                      spacing: 10) {
+                ForEach(Array(hotWords.enumerated()), id: \.element.id) { index, item in
+                    Button {
+                        searchRecent(item.keyword)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text("\(index + 1)")
+                                .font(.caption.weight(.bold))
+                                .monospacedDigit()
+                                .foregroundStyle(index < 3 ? Color.orange : Color.secondary)
+                                .frame(width: 18, alignment: .center)
+                            Text(item.displayTitle)
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(Color.primary.opacity(0.05),
+                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
     }
 
     /// 一条最近搜索的胶囊：常态点按搜索；删除态点按整颗胶囊即可删除（扩大热区 ≥44pt）。
@@ -266,59 +355,108 @@ struct SearchView: View {
         }
     }
 
+    private var currentResultsEmpty: Bool {
+        switch category {
+        case .video: return results.isEmpty
+        case .user: return userResults.isEmpty
+        case .live: return liveResults.isEmpty
+        }
+    }
+
     private var header: some View {
-        HStack(spacing: 12) {
-            Text(submitted)
-                .font(.headline)
-                .lineLimit(1)
-            if let numResults {
-                Text("找到 \(Formatters.count(numResults)) 个视频")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("搜索结果")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Menu {
-                ForEach(SearchOrder.allCases) { item in
-                    Button {
-                        guard order != item else { return }
-                        order = item
-                        Task { await search(reset: true) }
-                    } label: {
-                        if item == order {
-                            Label(item.rawValue, systemImage: "checkmark")
-                        } else {
-                            Text(item.rawValue)
-                        }
+        VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                Picker("搜索分类", selection: $category) {
+                    ForEach(SearchCategory.allCases) { item in
+                        Text(item.title).tag(item)
                     }
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(order.rawValue)
-                        .font(.callout)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption2)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 240)
+                #if os(iOS)
+                .sensoryFeedback(.selection, trigger: category)
+                #endif
+                .biliOnChange(of: category) { _, _ in
+                    Task { await search(reset: true) }
                 }
-                .foregroundStyle(.secondary)
+
+                Spacer(minLength: 4)
+
+                if category == .video {
+                    Menu {
+                        ForEach(SearchOrder.allCases) { item in
+                            Button {
+                                guard order != item else { return }
+                                order = item
+                                Task { await search(reset: true) }
+                            } label: {
+                                if item == order {
+                                    Label(item.rawValue, systemImage: "checkmark")
+                                } else {
+                                    Text(item.rawValue)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(order.rawValue)
+                                .font(.caption.weight(.medium))
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 9))
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.primary.opacity(0.06), in: Capsule(style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+
+                    Menu {
+                        ForEach(DurationFilter.allCases) { item in
+                            Button {
+                                guard durationFilter != item else { return }
+                                durationFilter = item
+                                Task { await search(reset: true) }
+                            } label: {
+                                if item == durationFilter {
+                                    Label(item.title, systemImage: "checkmark")
+                                } else {
+                                    Text(item.title)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(durationFilter == .all ? "时长" : durationFilter.title)
+                                .font(.caption.weight(.medium))
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 9))
+                        }
+                        .foregroundStyle(durationFilter == .all ? Color.secondary : Color.accentColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            durationFilter == .all ? Color.primary.opacity(0.06) : Color.accentColor.opacity(0.14),
+                            in: Capsule(style: .continuous)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                }
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
         }
-        .padding(14)
-        .frame(maxWidth: 760)
-        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .contentWidth()
     }
 
     @ViewBuilder
     private var resultArea: some View {
         if submitted.isEmpty {
-            // 空词 → 最近搜索列表（没有记录时退回原先的空态提示）
             recentArea
-        } else if isLoading && results.isEmpty {
-            // 先用与结果区同宽同列的空白占位，避免「搜索中」白屏
+        } else if isLoading && currentResultsEmpty {
             ScrollView {
                 VideoFeedSkeleton(mode: displayMode)
                     .contentWidth()
@@ -326,7 +464,7 @@ struct SearchView: View {
             }
             .biliScrollDisabled(true)
             .biliHideScrollIndicators()
-        } else if let errorMessage, results.isEmpty {
+        } else if let errorMessage, currentResultsEmpty {
             VStack(spacing: 14) {
                 LoadErrorView(message: errorMessage) {
                     await search(reset: true)
@@ -342,52 +480,23 @@ struct SearchView: View {
                 autoRetryAt = nil
                 Task { await search(reset: true) }
             }
-        } else if results.isEmpty {
-            EmptyStateView(title: "没有找到相关视频",
+        } else if currentResultsEmpty {
+            EmptyStateView(title: "没有找到相关\(category.title)",
                            systemImage: "magnifyingglass")
                 .frame(maxWidth: .infinity, minHeight: 200)
         } else {
             ScrollView {
                 VStack(spacing: 0) {
-                    VideoFeedLayout(mode: displayMode) {
-                        ForEach(results) { video in
-                            if let bvid = video.bvid, !bvid.isEmpty {
-                                BiliLink(value: bvid) {
-                                    VideoCardView(
-                                        bvid: bvid,
-                                        title: video.cleanTitle,
-                                        pic: video.pic ?? "",
-                                        duration: Formatters.seconds(fromDurationText: video.duration),
-                                        ownerName: video.author ?? "未知UP主",
-                                        viewCount: video.play ?? 0,
-                                        badgeText: nil
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                                .videoHeroSource(bvid)
-                                .videoContextMenu(bvid: bvid,
-                                                  aid: video.aid,
-                                                  title: video.cleanTitle,
-                                                  upName: video.author)
-                            }
-                        }
-                    } rowContent: {
-                        ForEach(results) { video in
-                            if let bvid = video.bvid, !bvid.isEmpty {
-                                BiliLink(value: bvid) {
-                                    row(video)
-                                }
-                                .buttonStyle(.plain)
-                                .videoHeroSource(bvid)
-                                .videoContextMenu(bvid: bvid,
-                                                  aid: video.aid,
-                                                  title: video.cleanTitle,
-                                                  upName: video.author)
-                            }
-                        }
+                    switch category {
+                    case .video:
+                        videoResultsGrid
+                    case .user:
+                        userResultsList
+                    case .live:
+                        liveResultsList
                     }
 
-                    if !results.isEmpty {
+                    if !currentResultsEmpty {
                         LoadMoreFooter(isBusy: isLoadingMore, hasMore: hasMore, failed: loadMoreFailed) {
                             await search(reset: false)
                         }
@@ -401,13 +510,129 @@ struct SearchView: View {
                 .padding(20)
                 #endif
             }
-            // 与首页信息流完全一致（默认 threshold 2000）：滚动到离底部还有约两屏时
-            // 就预取下一页，内容始终领着滚动走，基本看不到底部「加载中」。
-            // 请求风暴的根因是 LoadMoreFooter 的 onAppear 自循环和「停在顶部就预取」，
-            // 已由 autoLoadMore 的三道闸门（滚动过才触发 / 单飞 / 每次贴底最多 5 页）
-            // 拦住，不再靠缩小阈值来防。
             .autoLoadMore {
                 await search(reset: false)
+            }
+        }
+    }
+
+    private var videoResultsGrid: some View {
+        VideoFeedLayout(mode: displayMode, usesHomeCustomColumns: true) {
+            ForEach(results) { video in
+                if let bvid = video.bvid, !bvid.isEmpty {
+                    BiliLink(value: bvid) {
+                        VideoCardView(
+                            bvid: bvid,
+                            title: video.cleanTitle,
+                            pic: video.pic ?? "",
+                            duration: Formatters.seconds(fromDurationText: video.duration),
+                            ownerName: video.author ?? "未知UP主",
+                            viewCount: video.play ?? 0,
+                            badgeText: nil
+                        )
+                        .equatable()
+                    }
+                    .buttonStyle(.plain)
+                    .videoHeroSource(bvid)
+                    .videoContextMenu(bvid: bvid,
+                                      aid: video.aid,
+                                      title: video.cleanTitle,
+                                      upName: video.author)
+                }
+            }
+        } rowContent: {
+            ForEach(results) { video in
+                if let bvid = video.bvid, !bvid.isEmpty {
+                    BiliLink(value: bvid) {
+                        row(video)
+                    }
+                    .buttonStyle(.plain)
+                    .videoHeroSource(bvid)
+                    .videoContextMenu(bvid: bvid,
+                                      aid: video.aid,
+                                      title: video.cleanTitle,
+                                      upName: video.author)
+                }
+            }
+        }
+    }
+
+    private var userResultsList: some View {
+        LazyVStack(spacing: 10) {
+            ForEach(userResults) { user in
+                BiliLink(value: UpRoute(mid: user.mid)) {
+                    HStack(spacing: 12) {
+                        RemoteImage(url: Formatters.https(user.avatarURL), variant: .avatar)
+                            .frame(width: 48, height: 48)
+                            .clipShape(Circle())
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(user.uname)
+                                    .font(.callout.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                if user.isLive == 1 {
+                                    Text("直播中")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.red.opacity(0.9), in: Capsule(style: .continuous))
+                                }
+                            }
+                            HStack(spacing: 10) {
+                                if let fans = user.fans {
+                                    Text("粉丝 \(Formatters.count(fans))")
+                                }
+                                if let videos = user.videos {
+                                    Text("投稿 \(Formatters.count(videos))")
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                            if let sign = user.usign, !sign.isEmpty {
+                                Text(sign)
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(12)
+                    .background(Color.primary.opacity(0.05),
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var liveResultsList: some View {
+        LazyVStack(spacing: 12) {
+            ForEach(liveResults) { room in
+                BiliLink(value: LiveRoute(roomId: room.roomid,
+                                          uname: room.uname,
+                                          title: room.displayTitle,
+                                          cover: room.displayCover)) {
+                    MediaListRow(
+                        coverURL: room.displayCover,
+                        title: room.displayTitle,
+                        line2: room.uname ?? "未知主播",
+                        line3: [room.cateName, room.online.map { "\($0 > 0 ? "\(Formatters.count($0)) 人气" : "")" }]
+                            .compactMap { $0 }
+                            .filter { !$0.isEmpty }
+                            .joined(separator: " · "),
+                        durationText: room.liveStatus == 1 ? "直播中" : nil
+                    )
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -434,44 +659,89 @@ struct SearchView: View {
     private func search(reset: Bool, keepingResults: Bool = false) async {
         let trimmed = submitted.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        let targetCategory = category
         if reset {
             guard !isLoading else { return }
             page = 0
             if !keepingResults {
-                results = []
-                numResults = nil
+                switch targetCategory {
+                case .video:
+                    results = []
+                    numResults = nil
+                case .user:
+                    userResults = []
+                case .live:
+                    liveResults = []
+                }
             }
             hasMore = true
             loadMoreFailed = false
             errorMessage = nil
             isLoading = true
         } else {
-            guard !isLoadingMore, hasMore, !results.isEmpty else { return }
+            guard !isLoadingMore, hasMore, !currentResultsEmpty else { return }
             isLoadingMore = true
             loadMoreFailed = false
         }
 
         do {
             let targetPage = reset ? 1 : page + 1
-            let data = try await SearchService().videos(keyword: trimmed, page: targetPage, order: order.apiValue)
-            var addedCount = 0
-            if reset {
-                results = data.result
-                BiliImages.prefetch(data.result.map(\.pic), variant: .card)
-                page = 1
-                addedCount = results.count
-            } else {
-                let fresh = results.appendUnique(data.result)
-                BiliImages.prefetch(fresh.map(\.pic), variant: .card)
-                page = targetPage
-                addedCount = fresh.count
+            switch targetCategory {
+            case .video:
+                let data = try await SearchService().videos(
+                    keyword: trimmed,
+                    page: targetPage,
+                    order: order.apiValue,
+                    duration: durationFilter.rawValue
+                )
+                var addedCount = 0
+                if reset {
+                    results = data.result
+                    BiliImages.prefetch(data.result.map(\.pic), variant: .card)
+                    page = 1
+                    addedCount = results.count
+                } else {
+                    let fresh = results.appendUnique(data.result)
+                    BiliImages.prefetch(fresh.map(\.pic), variant: .card)
+                    page = targetPage
+                    addedCount = fresh.count
+                }
+                autoRetryAt = nil
+                numResults = data.numResults
+                hasMore = addedCount > 0
+                    && results.count < (numResults ?? Int.max)
+                    && (data.numPages ?? 1) > targetPage
+
+            case .user:
+                let list = try await SearchService().users(keyword: trimmed, page: targetPage)
+                let addedCount: Int
+                if reset {
+                    userResults = list
+                    page = 1
+                    addedCount = userResults.count
+                } else {
+                    let fresh = userResults.appendUnique(list)
+                    page = targetPage
+                    addedCount = fresh.count
+                }
+                autoRetryAt = nil
+                hasMore = addedCount >= 10
+
+            case .live:
+                let list = try await SearchService().liveRooms(keyword: trimmed, page: targetPage)
+                let addedCount: Int
+                if reset {
+                    liveResults = list
+                    page = 1
+                    addedCount = liveResults.count
+                } else {
+                    let fresh = liveResults.appendUnique(list)
+                    page = targetPage
+                    addedCount = fresh.count
+                }
+                autoRetryAt = nil
+                hasMore = addedCount >= 10
             }
-            autoRetryAt = nil
-            numResults = data.numResults
-            // 本页没有新增内容时停止，避免无限重复请求；总数未知就只看「有没有新增」
-            hasMore = addedCount > 0
-                && results.count < (numResults ?? Int.max)
-                && (data.numPages ?? 1) > targetPage
         } catch {
             autoRetryAt = SearchService.rateLimitRetryAt
             if reset {
@@ -482,8 +752,6 @@ struct SearchView: View {
         }
         isLoading = false
         isLoadingMore = false
-        // 打字期间上一轮还在跑时，新词的那次调用会被上面的 isLoading 守卫跳过：
-        // 等这轮结束对比一下当前词，不是同一个就补搜最新词，保证「最新输入必达」。
         if reset, submitted.trimmingCharacters(in: .whitespacesAndNewlines) != trimmed {
             await search(reset: true)
         }

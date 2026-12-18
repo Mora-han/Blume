@@ -84,7 +84,7 @@ struct SearchService {
         stateLock.withLock { lastGood }
     }
 
-    func videos(keyword: String, page: Int = 1, order: String = "totalrank") async throws -> SearchData {
+    func videos(keyword: String, page: Int = 1, order: String = "totalrank", duration: Int = 0) async throws -> SearchData {
         await APIClient.shared.ensureFingerprint()
         // 退避窗口内不发任何请求：秒失败 + 明确文案，等窗口结束自动重试
         if Self.rateLimitRetryAt != nil {
@@ -101,7 +101,7 @@ struct SearchService {
             }
             attempted = true
             do {
-                let data = try await run(endpoint, keyword: keyword, page: page, sort: order)
+                let data = try await run(endpoint, keyword: keyword, page: page, sort: order, duration: duration)
                 if !data.result.isEmpty {
                     Self.clearRateLimit()
                     return data
@@ -121,7 +121,7 @@ struct SearchService {
         if !attempted, let endpoint = Self.currentLastGood() ?? Endpoint.allCases.first {
             // 全都在冷却期：硬试一条最可能通的，绝不出现「怎么点都是失败」
             do {
-                return try await run(endpoint, keyword: keyword, page: page, sort: order)
+                return try await run(endpoint, keyword: keyword, page: page, sort: order, duration: duration)
             } catch {
                 if case APIError.http(412) = error { saw412 = true }
                 lastError = error
@@ -145,16 +145,17 @@ struct SearchService {
     private func run(_ endpoint: Endpoint,
                      keyword: String,
                      page: Int,
-                     sort: String) async throws -> SearchData {
+                     sort: String,
+                     duration: Int) async throws -> SearchData {
         do {
             let data: SearchData
             switch endpoint {
             case .webType:
-                data = try await webType(keyword: keyword, page: page, sort: sort)
+                data = try await webType(keyword: keyword, page: page, sort: sort, duration: duration)
             case .webWbiType:
-                data = try await webWbiType(keyword: keyword, page: page, sort: sort)
+                data = try await webWbiType(keyword: keyword, page: page, sort: sort, duration: duration)
             case .webAll:
-                data = try await webAll(keyword: keyword, page: page, sort: sort)
+                data = try await webAll(keyword: keyword, page: page, sort: sort, duration: duration)
             case .app:
                 data = try await appSearch(keyword: keyword, page: page, sort: sort)
             }
@@ -174,40 +175,110 @@ struct SearchService {
 
     // MARK: - 网页端点
 
-    private func webType(keyword: String, page: Int, sort: String) async throws -> SearchData {
-        try await APIClient.shared.get("/x/web-interface/search/type", query: [
+    private func webType(keyword: String, page: Int, sort: String, duration: Int) async throws -> SearchData {
+        var query: [String: String] = [
             "search_type": "video",
             "keyword": keyword,
             "order": sort,
             "page": "\(page)",
             "page_size": "20",
-        ])
+        ]
+        if duration > 0 { query["duration"] = "\(duration)" }
+        return try await APIClient.shared.get("/x/web-interface/search/type", query: query)
     }
 
-    private func webWbiType(keyword: String, page: Int, sort: String) async throws -> SearchData {
-        try await APIClient.shared.get("/x/web-interface/wbi/search/type", query: [
+    private func webWbiType(keyword: String, page: Int, sort: String, duration: Int) async throws -> SearchData {
+        var query: [String: String] = [
             "search_type": "video",
             "keyword": keyword,
             "order": sort,
             "page": "\(page)",
             "page_size": "20",
-        ], wbi: true)
+        ]
+        if duration > 0 { query["duration"] = "\(duration)" }
+        return try await APIClient.shared.get("/x/web-interface/wbi/search/type", query: query, wbi: true)
     }
 
-    private func webAll(keyword: String, page: Int, sort: String) async throws -> SearchData {
-        let all: SearchAllData = try await APIClient.shared.get("/x/web-interface/search/all/v2", query: [
+    private func webAll(keyword: String, page: Int, sort: String, duration: Int) async throws -> SearchData {
+        var query: [String: String] = [
             "search_type": "video",
             "keyword": keyword,
             "order": sort,
             "page": "\(page)",
             "page_size": "20",
-        ])
+        ]
+        if duration > 0 { query["duration"] = "\(duration)" }
+        let all: SearchAllData = try await APIClient.shared.get("/x/web-interface/search/all/v2", query: query)
         return SearchData(
             numResults: all.numResults,
             numPages: all.numPages,
             result: all.videos,
             voucher: all.voucher
         )
+    }
+
+    // MARK: - UP 主搜索 / 直播间搜索 / 热搜词
+
+    func users(keyword: String, page: Int = 1) async throws -> [SearchUpUser] {
+        await APIClient.shared.ensureFingerprint()
+        let query: [String: String] = [
+            "search_type": "bili_user",
+            "keyword": keyword,
+            "page": "\(page)",
+            "page_size": "20",
+        ]
+        if let data: SearchUserResponse = try? await APIClient.shared.get(
+            "/x/web-interface/wbi/search/type",
+            query: query,
+            wbi: true
+        ) {
+            return data.result ?? []
+        }
+        let fallback: SearchUserResponse = try await APIClient.shared.get(
+            "/x/web-interface/search/type",
+            query: query
+        )
+        return fallback.result ?? []
+    }
+
+    func liveRooms(keyword: String, page: Int = 1) async throws -> [SearchLiveRoom] {
+        await APIClient.shared.ensureFingerprint()
+        let query: [String: String] = [
+            "search_type": "live_room",
+            "keyword": keyword,
+            "page": "\(page)",
+            "page_size": "20",
+        ]
+        if let data: SearchLiveResponse = try? await APIClient.shared.get(
+            "/x/web-interface/wbi/search/type",
+            query: query,
+            wbi: true
+        ) {
+            return data.result ?? []
+        }
+        let fallback: SearchLiveResponse = try await APIClient.shared.get(
+            "/x/web-interface/search/type",
+            query: query
+        )
+        return fallback.result ?? []
+    }
+
+    func hotKeywords() async -> [HotSearchWord] {
+        await APIClient.shared.ensureFingerprint()
+        if let data: HotSearchSquareData = try? await APIClient.shared.get(
+            "/x/web-interface/wbi/search/square",
+            query: ["limit": "12"],
+            wbi: true
+        ) {
+            return data.trending?.list ?? []
+        }
+        if let fallback: HotSearchSquareData = try? await APIClient.shared.get(
+            "/x/web-interface/search/square",
+            query: ["limit": "12"]
+        ) {
+            return fallback.trending?.list ?? []
+        }
+        return []
     }
 
     // MARK: - App 端点
@@ -261,4 +332,70 @@ struct SearchService {
         let encoded = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
         return encoded.replacingOccurrences(of: "%20", with: "+")
     }
+}
+
+// MARK: - 扩展搜索模型（热搜 / UP 主 / 直播间）
+
+struct HotSearchWord: Decodable, Identifiable, Hashable {
+    let keyword: String
+    let showName: String?
+
+    var id: String { keyword }
+    var displayTitle: String {
+        if let showName, !showName.isEmpty { return showName }
+        return keyword
+    }
+}
+
+private struct HotSearchSquareData: Decodable {
+    let trending: Trending?
+    struct Trending: Decodable {
+        let list: [HotSearchWord]?
+    }
+}
+
+struct SearchUpUser: Decodable, Identifiable, Hashable {
+    let mid: Int
+    let uname: String
+    let upic: String?
+    let usign: String?
+    let fans: Int?
+    let videos: Int?
+    let isLive: Int?
+    let roomId: Int?
+
+    var id: Int { mid }
+    var avatarURL: String {
+        guard let upic else { return "" }
+        return upic.hasPrefix("//") ? "https:\(upic)" : upic
+    }
+}
+
+private struct SearchUserResponse: Decodable {
+    let result: [SearchUpUser]?
+}
+
+struct SearchLiveRoom: Decodable, Identifiable, Hashable {
+    let roomid: Int
+    let uid: Int?
+    let uname: String?
+    let title: String?
+    let userCover: String?
+    let cover: String?
+    let cateName: String?
+    let online: Int?
+    let liveStatus: Int?
+
+    var id: Int { roomid }
+    var displayTitle: String {
+        (title ?? "直播间").replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+    }
+    var displayCover: String {
+        let raw = (userCover?.isEmpty == false ? userCover : cover) ?? ""
+        return raw.hasPrefix("//") ? "https:\(raw)" : raw
+    }
+}
+
+private struct SearchLiveResponse: Decodable {
+    let result: [SearchLiveRoom]?
 }
