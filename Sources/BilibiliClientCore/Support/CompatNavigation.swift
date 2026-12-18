@@ -49,7 +49,6 @@ extension RouteKey {
                     .videoHeroDestination(bvid, in: heroNS)
             case .up(let mid):
                 UpProfileView(mid: mid)
-                    .upHeroDestination(mid, in: heroNS)
             case .partition(let tid, let name):
                 PartitionVideosView(zone: BiliZone(id: tid, name: name, icon: "play.rectangle"))
             case .search(let query):

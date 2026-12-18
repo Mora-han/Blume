@@ -1134,16 +1134,11 @@ struct VideoDetailView: View {
         }
     }
 
-    /// 侧栏内「评论区 ⇄ UP 主页」的原生临界阻尼推入/退出弹簧（与 iOS NavigationStack 一致）
-    private var inspectorUpAnimation: Animation {
-        reduceMotion ? .easeInOut(duration: 0.16) : .spring(duration: 0.32, bounce: 0.0)
-    }
-
     /// 右侧检视器内嵌 UP 主页顶部栏：提供「返回评论」「恢复全屏 UP 主页」与「关闭」按钮。
     private func inspectorUpHeader(mid: Int) -> some View {
         HStack(spacing: 10) {
             Button {
-                withAnimation(inspectorUpAnimation) {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
                     inspectorUpMid = nil
                     inspectorUpName = nil
                 }
@@ -1186,7 +1181,7 @@ struct VideoDetailView: View {
             .accessibilityLabel("全屏打开 UP 主页")
 
             Button {
-                withAnimation(inspectorUpAnimation) {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) {
                     inspectorUpMid = nil
                     inspectorUpName = nil
                 }
@@ -1205,14 +1200,22 @@ struct VideoDetailView: View {
     }
 
     /// 右栏：iPadOS 26 浮动圆角检视器 / macOS 独立侧栏（顶部标签切换「评论 / 相关推荐」，
-    /// 点击 UP 主头像时以原生侧栏推入动效展开 UP 主页并保活评论区滚动位置；
-    /// 点展开按钮时通过原生 `navigationTransition(.zoom)` 将 UP 主页卡片放大为全屏）。
+    /// 点击 UP 主头像时原位展开 UP 主页，支持全屏展开与一键返回评论）。
     private func commentColumn(_ view: VideoDetailData.VideoView?) -> some View {
-        let showingUp = inspectorUpMid != nil
-        let upTransition: AnyTransition = reduceMotion ? .opacity : .move(edge: .trailing)
         #if os(iOS)
-        return ZStack {
-            VStack(spacing: 0) {
+        VStack(spacing: 0) {
+            if let upMid = inspectorUpMid {
+                inspectorUpHeader(mid: upMid)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 12)
+                    .padding(.bottom, 10)
+
+                Divider().opacity(0.45)
+
+                UpProfileView(mid: upMid, isEmbeddedInInspector: true)
+                    .id(upMid)
+                    .transition(.opacity)
+            } else {
                 sidePanelPicker
                     .padding(.horizontal, 16)
                     .padding(.top, 14)
@@ -1248,37 +1251,6 @@ struct VideoDetailView: View {
                     }
                 }
             }
-            // 纯 GPU 视差偏移 + 轻压暗遮罩（复刻原生 UINavigationController 推入层次，零重排零重绘）
-            .offset(x: (showingUp && !reduceMotion) ? -36 : 0)
-            .overlay {
-                Color.black
-                    .opacity(showingUp ? 0.08 : 0)
-                    .allowsHitTesting(false)
-            }
-            .allowsHitTesting(!showingUp)
-            .accessibilityHidden(showingUp)
-
-            if let upMid = inspectorUpMid {
-                VStack(spacing: 0) {
-                    inspectorUpHeader(mid: upMid)
-                        .padding(.horizontal, 14)
-                        .padding(.top, 12)
-                        .padding(.bottom, 10)
-
-                    Divider().opacity(0.45)
-
-                    UpProfileView(mid: upMid, isEmbeddedInInspector: true)
-                        .id(upMid)
-                }
-                .background(Color(uiColor: .secondarySystemGroupedBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .shadow(color: .black.opacity(0.10), radius: 10, x: -3, y: 0)
-                // 挂在 UP 浮层自身（mid 恒 > 0）：不改变外层评论树结构，避免评论区被销毁重建；
-                // 同时点「全屏展开」时整块 UP 主页依然享受原生 Zoom 放大到全屏与手势缩回。
-                .upHeroSource(upMid)
-                .transition(upTransition)
-                .zIndex(1)
-            }
         }
         .sensoryFeedback(.selection, trigger: inspectorUpMid)
         .background(Color(uiColor: .secondarySystemGroupedBackground))
@@ -1292,8 +1264,19 @@ struct VideoDetailView: View {
         .padding(.trailing, 20)
         .padding(.bottom, 16)
         #else
-        return ZStack {
-            VStack(spacing: 0) {
+        VStack(spacing: 0) {
+            if let upMid = inspectorUpMid {
+                inspectorUpHeader(mid: upMid)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 10)
+
+                Divider()
+
+                UpProfileView(mid: upMid, isEmbeddedInInspector: true)
+                    .id(upMid)
+                    .transition(.opacity)
+            } else {
                 sidePanelPicker
                     .padding(.horizontal, 20)
                     .padding(.top, 14)
@@ -1328,34 +1311,7 @@ struct VideoDetailView: View {
                     }
                 }
             }
-            .offset(x: (showingUp && !reduceMotion) ? -36 : 0)
-            .overlay {
-                Color.black
-                    .opacity(showingUp ? 0.06 : 0)
-                    .allowsHitTesting(false)
-            }
-            .allowsHitTesting(!showingUp)
-            .accessibilityHidden(showingUp)
-
-            if let upMid = inspectorUpMid {
-                VStack(spacing: 0) {
-                    inspectorUpHeader(mid: upMid)
-                        .padding(.horizontal, 16)
-                        .padding(.top, 12)
-                        .padding(.bottom, 10)
-
-                    Divider()
-
-                    UpProfileView(mid: upMid, isEmbeddedInInspector: true)
-                        .id(upMid)
-                }
-                .background(Color(nsColor: .windowBackgroundColor))
-                .shadow(color: .black.opacity(0.10), radius: 8, x: -2, y: 0)
-                .transition(upTransition)
-                .zIndex(1)
-            }
         }
-        .clipped()
         #endif
     }
 
@@ -1695,7 +1651,7 @@ struct VideoDetailView: View {
         if isWideLayout {
             let isShowingInInspector = inspectorUpMid == view.owner.mid
             Button {
-                withAnimation(inspectorUpAnimation) {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
                     if isShowingInInspector {
                         inspectorUpMid = nil
                         inspectorUpName = nil
@@ -1732,7 +1688,6 @@ struct VideoDetailView: View {
                 }
             }
             .buttonStyle(.plain)
-            .upHeroSource(view.owner.mid)
             .simultaneousGesture(TapGesture().onEnded {
                 // 点 UP 主是「被新页面盖住」，不是离开播放页：暂停就好（进度留着），
                 // 从 UP 主页返回时会接着刚才的位置继续放。

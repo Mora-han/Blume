@@ -1,5 +1,5 @@
 // 由 scripts/build_app.sh / scripts/build_ios_app.sh 自动生成，请勿手改。
 public enum BuildInfo {
-    public static let version = "1.12.42"
-    public static let build = "307"
+    public static let version = "1.12.43"
+    public static let build = "308"
 }
