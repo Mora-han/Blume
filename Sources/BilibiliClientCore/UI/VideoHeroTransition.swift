@@ -20,6 +20,10 @@ struct VideoHeroID: Hashable {
     let bvid: String
 }
 
+struct UpHeroID: Hashable {
+    let mid: Int
+}
+
 /// 轻量视频预览注册表（内存缓存 `bvid → 封面/标题/UP主`）：
 /// 点击卡片进入 `VideoDetailView` 的第 0 毫秒（详情接口尚未返回前），即可在 16:9 播放器内
 /// 同步 0ms 铺出内存缓存封面与标题，彻底消除平滑放大转场后的空白骨架占位页。
@@ -76,6 +80,16 @@ extension View {
     func videoHeroDestination(_ bvid: String, in ns: Namespace.ID) -> some View {
         navigationTransition(.zoom(sourceID: VideoHeroID(bvid: bvid), in: ns))
     }
+
+    /// UP 主页源端：挂在侧栏 UP 检视器面板或头像链接上，声明「全屏 UP 主页 zoom 从这里出发」。
+    func upHeroSource(_ mid: Int) -> some View {
+        modifier(UpHeroSource(mid: mid))
+    }
+
+    /// UP 主页目的端：挂在 `navigationDestination` 里的 `UpProfileView` 上，声明「zoom 落到这里」。
+    func upHeroDestination(_ mid: Int, in ns: Namespace.ID) -> some View {
+        navigationTransition(.zoom(sourceID: UpHeroID(mid: mid), in: ns))
+    }
 }
 
 private struct VideoHeroSource: ViewModifier {
@@ -86,6 +100,20 @@ private struct VideoHeroSource: ViewModifier {
     func body(content: Content) -> some View {
         if let ns, !bvid.isEmpty {
             content.matchedTransitionSource(id: VideoHeroID(bvid: bvid), in: ns)
+        } else {
+            content
+        }
+    }
+}
+
+private struct UpHeroSource: ViewModifier {
+    let mid: Int
+    @Environment(\.videoHeroNS) private var ns
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let ns, mid > 0 {
+            content.matchedTransitionSource(id: UpHeroID(mid: mid), in: ns)
         } else {
             content
         }
@@ -103,5 +131,7 @@ extension EnvironmentValues {
 extension View {
     func videoHeroSource(_ bvid: String) -> some View { self }
     func videoHeroDestination(_ bvid: String, in ns: Namespace.ID) -> some View { self }
+    func upHeroSource(_ mid: Int) -> some View { self }
+    func upHeroDestination(_ mid: Int, in ns: Namespace.ID) -> some View { self }
 }
 #endif
