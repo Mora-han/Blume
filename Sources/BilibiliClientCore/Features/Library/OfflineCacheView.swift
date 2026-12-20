@@ -108,7 +108,7 @@ struct OfflineCacheView: View {
         #else
         .sheet(item: $playingTarget) { target in
             OfflineNativePlayer(target: target)
-                .frame(minWidth: 820, minHeight: 500)
+                .frame(minWidth: 960, minHeight: 580)
         }
         #endif
     }
@@ -739,55 +739,15 @@ private struct OfflineNativePlayer: View {
                 #endif
             }
 
-            // 简洁返回/关闭按钮 + 离线标题（放在左上角，与控制栏互不遮挡）
-            VStack {
-                HStack(spacing: 10) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
-                            .biliGlass(Circle(), interactive: true)
-                    }
-                    .buttonStyle(.plain)
-                    .keyboardShortcut(.cancelAction)
-                    .accessibilityLabel("关闭播放器")
-
-                    if let task = managedTask {
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.down.circle.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.green)
-                            Text(task.request.displayName)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                        .biliGlass(Capsule(), interactive: false)
-                    } else if case .legacy(let item) = target {
-                        Text(item.title)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .biliGlass(Capsule(), interactive: false)
-                    }
-
-                    Spacer()
-                }
-                .padding(.horizontal, 16)
-                #if os(iOS)
-                .padding(.top, 52)
-                #else
-                .padding(.top, 14)
-                #endif
-                Spacer()
-            }
+            #if os(macOS)
+            // macOS 保留 Esc 关闭离线播放弹窗（不占画面视觉）
+            Button("") { dismiss() }
+                .labelsHidden()
+                .opacity(0)
+                .frame(width: 0, height: 0)
+                .keyboardShortcut(.cancelAction)
+                .allowsHitTesting(false)
+            #endif
         }
         .background(Color.black)
         .onAppear(perform: setup)
@@ -825,6 +785,8 @@ private struct OfflineNativePlayer: View {
         config.subtitleCues = subtitleCues
         config.chapters = chapters
         config.danmakuHeatmap = danmakuHeatmap
+        config.isEmbeddedFullscreen = true
+        config.onExitEmbeddedFullscreen = { dismiss() }
         config.onSelectSubtitle = { selectSubtitle($0) }
         config.onTogglePlay = { togglePlay() }
         config.onSeek = { seek(to: $0) }

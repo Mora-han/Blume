@@ -105,6 +105,8 @@ final class IOSPlayerViewController: UIViewController {
     private var wasPlayingBeforeInterruption = false
 
     private(set) var isFullscreen = false
+    private var isEmbeddedFullscreen = false
+    private var onExitEmbeddedFullscreen: (@MainActor () -> Void)?
     private weak var fullscreenVC: FullscreenPlayerViewController?
     private var audioSessionObservers: [NSObjectProtocol] = []
     private var lifecycleObservers: [NSObjectProtocol] = []
@@ -255,6 +257,8 @@ final class IOSPlayerViewController: UIViewController {
         self.player = player
         self.danmakuEnabled = danmakuEnabled
         self.danmakuSettings = danmakuSettings
+        self.isEmbeddedFullscreen = config.isEmbeddedFullscreen
+        self.onExitEmbeddedFullscreen = config.onExitEmbeddedFullscreen
         updatePoster(url: posterURL)
 
         if isViewLoaded {
@@ -272,6 +276,9 @@ final class IOSPlayerViewController: UIViewController {
         }
 
         model.apply(config)
+        if config.isEmbeddedFullscreen {
+            model.setFullscreen(true)
+        }
         model.bind(player: player)
     }
 
@@ -408,6 +415,10 @@ final class IOSPlayerViewController: UIViewController {
     // MARK: - 公开 API 全屏进出
 
     func toggleFullscreen() {
+        if isEmbeddedFullscreen {
+            onExitEmbeddedFullscreen?()
+            return
+        }
         if isFullscreen {
             exitFullscreen()
         } else {

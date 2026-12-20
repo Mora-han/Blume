@@ -34,6 +34,11 @@ struct IOSPlayerSurfaceConfig {
     var chapters: [VideoChapter] = []
     /// 弹幕高能密度曲线（0...1 归一化）
     var danmakuHeatmap: [CGFloat] = []
+    /// 宿主自身已以全屏容器呈现（如离线缓存播放器 `.fullScreenCover`）：
+    /// 首帧即以全屏控制栏形态渲染，点击「退出全屏」直接触发 `onExitEmbeddedFullscreen` 关掉容器，
+    /// 避免再叠一层同样大小的全屏页。
+    var isEmbeddedFullscreen = false
+    var onExitEmbeddedFullscreen: (@MainActor () -> Void)? = nil
 
     var onTogglePlay: @MainActor () -> Void = {}
     var onSeek: @MainActor (Double) -> Void = { _ in }
