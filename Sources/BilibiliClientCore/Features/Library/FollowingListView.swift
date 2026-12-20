@@ -9,8 +9,10 @@ struct FollowingListView: View {
     @State private var hasMore = true
     @State private var isLoading = false
     @State private var isLoadingMore = false
+    @State private var loadToken = 0
     @State private var hasLoaded = false
     @State private var errorMessage: String?
+    @State private var refreshNotice: RefreshNotice?
     @State private var filterText = ""
     @State private var pendingUnfollow: FollowedUser?
     @State private var actionError: String?
@@ -78,7 +80,8 @@ struct FollowingListView: View {
             .padding(20)
             #endif
         }
-        .feedRefreshable { await load() }
+        .feedRefreshable { await refresh() }
+        .refreshNoticeOverlay($refreshNotice)
         .autoLoadMore {
             if filterText.isEmpty {
                 await loadMore()
@@ -182,6 +185,41 @@ struct FollowingListView: View {
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
+    private func refresh() async {
+        guard session.loggedIn else { return }
+        if session.user == nil {
+            await session.refreshUser()
+        }
+        guard let mid = session.user?.mid else { return }
+        hasLoaded = true
+        loadToken &+= 1
+        let token = loadToken
+        let hadItems = !users.isEmpty
+        isLoading = !hadItems
+        isLoadingMore = false
+        errorMessage = nil
+        do {
+            let data = try await RelationService().followings(mid: mid, page: 1, pageSize: 50)
+            guard token == loadToken else { return }
+            users = data.list
+            total = data.total
+            page = 1
+            hasMore = data.list.count >= 50 && (data.total.map { users.count < $0 } ?? true)
+            if !data.list.isEmpty {
+                RefreshHaptics.succeeded()
+            }
+        } catch {
+            guard token == loadToken else { return }
+            errorMessage = error.localizedDescription
+            if hadItems {
+                refreshNotice = .failed(error)
+            }
+        }
+        if token == loadToken {
+            isLoading = false
+        }
+    }
+
     private func load() async {
         guard !isLoading, session.loggedIn else { return }
         if session.user == nil {
@@ -190,25 +228,34 @@ struct FollowingListView: View {
         guard let mid = session.user?.mid else { return }
         hasLoaded = true
         isLoading = true
+        isLoadingMore = false
         errorMessage = nil
+        loadToken &+= 1
+        let token = loadToken
         do {
             let data = try await RelationService().followings(mid: mid, page: 1, pageSize: 50)
+            guard token == loadToken else { return }
             users = data.list
             total = data.total
             page = 1
             hasMore = data.list.count >= 50 && (data.total.map { users.count < $0 } ?? true)
         } catch {
+            guard token == loadToken else { return }
             errorMessage = error.localizedDescription
         }
-        isLoading = false
+        if token == loadToken {
+            isLoading = false
+        }
     }
 
     private func loadMore() async {
         guard !isLoadingMore, hasMore, !users.isEmpty, let mid = session.user?.mid else { return }
         isLoadingMore = true
+        let token = loadToken
         do {
             let nextPage = page + 1
             let data = try await RelationService().followings(mid: mid, page: nextPage, pageSize: 50)
+            guard token == loadToken else { return }
             let fresh = users.appendUnique(data.list)
             page = nextPage
             total = data.total ?? total
@@ -216,7 +263,9 @@ struct FollowingListView: View {
         } catch {
             // 静默保留现有数据
         }
-        isLoadingMore = false
+        if token == loadToken {
+            isLoadingMore = false
+        }
     }
 
     private func unfollow(_ user: FollowedUser) async {

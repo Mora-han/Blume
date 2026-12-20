@@ -12,8 +12,10 @@ struct HistoryView: View {
     @State private var isLoadingMore = false
     /// 上一次翻页是否失败（失败时底部显示可点重试行）
     @State private var loadMoreFailed = false
+    @State private var loadToken = 0
     @State private var hasMore = true
     @State private var errorMessage: String?
+    @State private var refreshNotice: RefreshNotice?
     @State private var hasLoaded = false
     @State private var showLogin = false
     @State private var isEditing = false
@@ -53,7 +55,7 @@ struct HistoryView: View {
                 // 独立刷新按钮只留 macOS；iOS 用下拉刷新（见 RecommendView 同处说明）
                 ToolbarItem {
                     Button {
-                        Task { await load() }
+                        Task { await refresh() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -151,7 +153,8 @@ struct HistoryView: View {
             // 宽屏上「我的」列数就比首页少、右边还空一块（产品要求与首页统一）。
             .padding(20)
         }
-        .feedRefreshable { await load() }
+        .feedRefreshable { await refresh() }
+        .refreshNoticeOverlay($refreshNotice)
         .autoLoadMore { await loadMore() }
         .homeFeedPinchZoom(enabled: displayMode == .card && !isEditing)
     }
@@ -178,23 +181,63 @@ struct HistoryView: View {
         await load()
     }
 
+    private func refresh() async {
+        hasLoaded = true
+        loadToken &+= 1
+        let token = loadToken
+        let hadItems = !items.isEmpty
+        isLoading = !hadItems
+        isLoadingMore = false
+        loadMoreFailed = false
+        errorMessage = nil
+        do {
+            let data = try await LibraryService().history()
+            guard token == loadToken else { return }
+            items = []
+            items.appendUnique(data.list)
+            BiliImages.prefetch(data.list.map(\.cover), variant: .card)
+            cursor = data.cursor
+            hasMore = !data.list.isEmpty
+            if !data.list.isEmpty {
+                RefreshHaptics.succeeded()
+            }
+        } catch {
+            guard token == loadToken else { return }
+            errorMessage = error.localizedDescription
+            if hadItems {
+                refreshNotice = .failed(error)
+            }
+        }
+        if token == loadToken {
+            isLoading = false
+        }
+    }
+
     private func load() async {
         // 单飞 + 「已尝试过」即置位（与首页/直播页同一套语义）
         guard !isLoading else { return }
         hasLoaded = true
         isLoading = true
+        isLoadingMore = false
+        loadMoreFailed = false
         errorMessage = nil
+        loadToken &+= 1
+        let token = loadToken
         do {
             let data = try await LibraryService().history()
+            guard token == loadToken else { return }
             items = []
             items.appendUnique(data.list)
             BiliImages.prefetch(data.list.map(\.cover), variant: .card)
             cursor = data.cursor
             hasMore = !data.list.isEmpty
         } catch {
+            guard token == loadToken else { return }
             errorMessage = error.localizedDescription
         }
-        isLoading = false
+        if token == loadToken {
+            isLoading = false
+        }
     }
 
     /// 删除一条历史：仅当服务端成功删除后才同步移除本地条目，失败不静默丢数据。
@@ -214,19 +257,23 @@ struct HistoryView: View {
         guard !isLoadingMore, hasMore, !items.isEmpty, let cursor else { return }
         isLoadingMore = true
         loadMoreFailed = false
+        let token = loadToken
         do {
             let data = try await LibraryService().history(
                 max: cursor.max ?? 0,
                 business: cursor.business ?? "",
                 viewAt: cursor.viewAt ?? 0
             )
+            guard token == loadToken else { return }
             let fresh = items.appendUnique(data.list)
             BiliImages.prefetch(fresh.map(\.cover), variant: .card)
             self.cursor = data.cursor
             hasMore = !fresh.isEmpty
         } catch {
-            loadMoreFailed = true
+            if token == loadToken { loadMoreFailed = true }
         }
-        isLoadingMore = false
+        if token == loadToken {
+            isLoadingMore = false
+        }
     }
 }

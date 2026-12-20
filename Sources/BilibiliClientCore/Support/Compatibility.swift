@@ -103,7 +103,15 @@ struct BiliScrollGeometry {
 
 extension View {
     func feedRefreshable(_ action: @escaping @Sendable () async -> Void) -> some View {
-        refreshable(action: action)
+        refreshable {
+            // 用非结构化 Task 解耦 SwiftUI `.refreshable` 的取消令牌：
+            // 松手回弹、布局变化或滚动惯性瞬间，系统可能取消外层 refreshable 任务，
+            // 若直接 await action() 会触发 APIClient 的 onCancel 中止 HTTP 请求导致静默失效。
+            let task = Task {
+                await action()
+            }
+            await task.value
+        }
     }
 
     func biliHideScrollIndicators() -> some View {

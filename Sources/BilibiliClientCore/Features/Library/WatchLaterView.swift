@@ -9,7 +9,9 @@ struct WatchLaterView: View {
     @AppStorage("videoDisplayMode") private var displayMode = VideoDisplayMode.card
     @State private var items: [ToViewItem] = []
     @State private var isLoading = false
+    @State private var loadToken = 0
     @State private var errorMessage: String?
+    @State private var refreshNotice: RefreshNotice?
     @State private var hasLoaded = false
     @State private var showLogin = false
     @State private var isEditing = false
@@ -48,7 +50,7 @@ struct WatchLaterView: View {
                 // 独立刷新按钮只留 macOS；iOS 用下拉刷新（见 RecommendView 同处说明）
                 ToolbarItem {
                     Button {
-                        Task { await load() }
+                        Task { await refresh() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -186,7 +188,8 @@ struct WatchLaterView: View {
             // 宽屏上「我的」列数就比首页少、右边还空一块（产品要求与首页统一）。
             .padding(20)
         }
-        .feedRefreshable { await load() }
+        .feedRefreshable { await refresh() }
+        .refreshNoticeOverlay($refreshNotice)
         .homeFeedPinchZoom(enabled: displayMode == .card && !isEditing)
     }
 
@@ -228,19 +231,52 @@ struct WatchLaterView: View {
         await load()
     }
 
+    private func refresh() async {
+        hasLoaded = true
+        loadToken &+= 1
+        let token = loadToken
+        let hadItems = !items.isEmpty
+        isLoading = !hadItems
+        errorMessage = nil
+        do {
+            let data = try await LibraryService().watchLater()
+            guard token == loadToken else { return }
+            items = data.list
+            BiliImages.prefetch(data.list.map(\.pic), variant: .card)
+            if !data.list.isEmpty {
+                RefreshHaptics.succeeded()
+            }
+        } catch {
+            guard token == loadToken else { return }
+            errorMessage = error.localizedDescription
+            if hadItems {
+                refreshNotice = .failed(error)
+            }
+        }
+        if token == loadToken {
+            isLoading = false
+        }
+    }
+
     private func load() async {
         // 单飞 + 「已尝试过」即置位（与首页/直播页同一套语义）
         guard !isLoading else { return }
         hasLoaded = true
         isLoading = true
         errorMessage = nil
+        loadToken &+= 1
+        let token = loadToken
         do {
             let data = try await LibraryService().watchLater()
+            guard token == loadToken else { return }
             items = data.list
             BiliImages.prefetch(data.list.map(\.pic), variant: .card)
         } catch {
+            guard token == loadToken else { return }
             errorMessage = error.localizedDescription
         }
-        isLoading = false
+        if token == loadToken {
+            isLoading = false
+        }
     }
 }

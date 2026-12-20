@@ -14,7 +14,9 @@ struct LiveFeedView: View {
     @State private var isLoadingMore = false
     /// 上一次翻页是否失败（失败时底部显示可点重试行）
     @State private var loadMoreFailed = false
+    @State private var loadToken = 0
     @State private var errorMessage: String?
+    @State private var refreshNotice: RefreshNotice?
     @State private var hasLoaded = false
 
     /// 每页条数：与 `LiveService.recommend` 的默认值保持一致（“本页不足一页”判据用它）。
@@ -66,7 +68,7 @@ struct LiveFeedView: View {
         .navigationTitle("直播")
         #endif
         .autoLoadMore { await loadMore() }
-        .feedRefreshable { await load() }
+        .feedRefreshable { await refresh() }
         .homeFeedPinchZoom(enabled: displayMode == .card)
         #if os(macOS)
         // 独立刷新按钮只留 macOS；iOS 用下拉刷新（见 RecommendView 同处说明）
@@ -74,7 +76,7 @@ struct LiveFeedView: View {
             if isTabVisible {
                 ToolbarItem {
                     Button {
-                        Task { await load() }
+                        Task { await refresh() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -90,6 +92,7 @@ struct LiveFeedView: View {
                 }
             }
         }
+        .refreshNoticeOverlay($refreshNotice)
         .task {
             guard !hasLoaded else { return }
             await load()
@@ -104,6 +107,37 @@ struct LiveFeedView: View {
         return "\(Formatters.count(online)) 人在看"
     }
 
+    private func refresh() async {
+        hasLoaded = true
+        loadToken &+= 1
+        let token = loadToken
+        let hadItems = !rooms.isEmpty
+        isLoading = !hadItems
+        isLoadingMore = false
+        loadMoreFailed = false
+        errorMessage = nil
+        do {
+            let fresh = try await LiveService().recommend(page: 1)
+            guard token == loadToken else { return }
+            rooms = fresh
+            BiliImages.prefetch(fresh.map(\.cover), variant: .card)
+            page = 1
+            hasMore = true
+            if !fresh.isEmpty {
+                RefreshHaptics.succeeded()
+            }
+        } catch {
+            guard token == loadToken else { return }
+            errorMessage = error.localizedDescription
+            if hadItems {
+                refreshNotice = .failed(error)
+            }
+        }
+        if token == loadToken {
+            isLoading = false
+        }
+    }
+
     private func load() async {
         // 单飞：刷新按钮连点 / 重试与 .task 撞车时只发一个请求
         guard !isLoading else { return }
@@ -111,32 +145,45 @@ struct LiveFeedView: View {
         // 等用户点重试 / 下拉刷新（避免 keep-alive 反复进出页面撞风控）
         hasLoaded = true
         isLoading = true
+        isLoadingMore = false
+        loadMoreFailed = false
         errorMessage = nil
+        loadToken &+= 1
+        let token = loadToken
         do {
-            rooms = try await LiveService().recommend(page: 1)
-            BiliImages.prefetch(rooms.map(\.cover), variant: .card)
+            let fresh = try await LiveService().recommend(page: 1)
+            guard token == loadToken else { return }
+            rooms = fresh
+            BiliImages.prefetch(fresh.map(\.cover), variant: .card)
             page = 1
             hasMore = true
         } catch {
+            guard token == loadToken else { return }
             errorMessage = error.localizedDescription
         }
-        isLoading = false
+        if token == loadToken {
+            isLoading = false
+        }
     }
 
     private func loadMore() async {
         guard !isLoadingMore, hasMore, !rooms.isEmpty else { return }
         isLoadingMore = true
         loadMoreFailed = false
+        let token = loadToken
         do {
             let fresh = try await LiveService().recommend(page: page + 1)
+            guard token == loadToken else { return }
             rooms.appendUnique(fresh)
             page += 1
             // 推荐接口没有明确的“到底”标记：本页不足一页即视为没有更多
             hasMore = fresh.count >= Self.pageSize
         } catch {
-            loadMoreFailed = true
+            if token == loadToken { loadMoreFailed = true }
         }
-        isLoadingMore = false
+        if token == loadToken {
+            isLoadingMore = false
+        }
     }
 }
 

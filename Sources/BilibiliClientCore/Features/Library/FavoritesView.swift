@@ -14,8 +14,10 @@ struct FavoritesView: View {
     @State private var isLoadingMore = false
     /// 上一次翻页是否失败（失败时底部显示可点重试行）
     @State private var loadMoreFailed = false
+    @State private var loadToken = 0
     @State private var hasMore = true
     @State private var errorMessage: String?
+    @State private var refreshNotice: RefreshNotice?
     @State private var hasLoaded = false
     @State private var showLogin = false
     @State private var isEditing = false
@@ -53,7 +55,7 @@ struct FavoritesView: View {
                 // 独立刷新按钮只留 macOS；iOS 用下拉刷新（见 RecommendView 同处说明）
                 ToolbarItem {
                     Button {
-                        Task { await load() }
+                        Task { await refresh() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -208,7 +210,8 @@ struct FavoritesView: View {
             // 宽屏上「我的」列数就比首页少、右边还空一块（产品要求与首页统一）。
             .padding(20)
         }
-        .feedRefreshable { await load() }
+        .feedRefreshable { await refresh() }
+        .refreshNoticeOverlay($refreshNotice)
         .autoLoadMore { await loadMore() }
         .homeFeedPinchZoom(enabled: displayMode == .card && !isEditing)
     }
@@ -251,6 +254,18 @@ struct FavoritesView: View {
         await load()
     }
 
+    private func refresh() async {
+        hasLoaded = true
+        guard session.loggedIn else { return }
+        guard let mid = session.user?.mid else {
+            await session.refreshUser()
+            guard let mid = session.user?.mid else { return }
+            await loadFolders(mid: mid, isRefresh: true)
+            return
+        }
+        await loadFolders(mid: mid, isRefresh: true)
+    }
+
     private func load() async {
         // 「已尝试过」即置位（失败也算）：切走再回来不自动重拉，避免 keep-alive
         // 反复进出页面反复打请求（与首页/直播页同一套语义）。
@@ -258,20 +273,26 @@ struct FavoritesView: View {
         guard let mid = session.user?.mid else {
             await session.refreshUser()
             guard let mid = session.user?.mid else { return }
-            await loadFolders(mid: mid)
+            await loadFolders(mid: mid, isRefresh: false)
             return
         }
-        await loadFolders(mid: mid)
+        await loadFolders(mid: mid, isRefresh: false)
     }
 
-    private func loadFolders(mid: Int) async {
-        // 单飞：.task 与下拉刷新撞车时只发一次收藏夹请求
-        guard !isLoading else { return }
-        isLoading = true
+    private func loadFolders(mid: Int, isRefresh: Bool) async {
+        // 非强制刷新时单飞：.task 与下拉刷新撞车时只发一次收藏夹请求
+        guard isRefresh || !isLoading else { return }
+        loadToken &+= 1
+        let token = loadToken
+        let hadItems = !medias.isEmpty
+        if !isRefresh || !hadItems {
+            isLoading = true
+        }
         errorMessage = nil
         var targetFolderId: Int?
         do {
             let data = try await LibraryService().favoriteFolders(mid: mid)
+            guard token == loadToken else { return }
             folders = data.list ?? []
             if let current = selectedFolderId, folders.contains(where: { $0.id == current }) {
                 targetFolderId = current
@@ -283,12 +304,18 @@ struct FavoritesView: View {
                 targetFolderId = first.id
             }
         } catch {
+            guard token == loadToken else { return }
             errorMessage = error.localizedDescription
+            if isRefresh && hadItems {
+                refreshNotice = .failed(error)
+            }
         }
-        isLoading = false
+        if token == loadToken {
+            isLoading = false
+        }
         // 在 isLoading 复位之后串行 await 拉取内容，避免切夹/刷新竞态被 guard !isLoading 吞掉
-        if let targetFolderId {
-            await loadFolderResources(mediaId: targetFolderId)
+        if let targetFolderId, token == loadToken {
+            await loadFolderResources(mediaId: targetFolderId, isRefresh: isRefresh)
         }
     }
 
@@ -298,27 +325,40 @@ struct FavoritesView: View {
         medias = []
         page = 0
         hasMore = true
-        Task { await loadFolderResources(mediaId: folder.id) }
+        Task { await loadFolderResources(mediaId: folder.id, isRefresh: false) }
     }
 
-    private func loadFolderResources(mediaId: Int) async {
-        isLoading = true
+    private func loadFolderResources(mediaId: Int, isRefresh: Bool) async {
+        loadToken &+= 1
+        let token = loadToken
+        let hadItems = !medias.isEmpty
+        if !isRefresh || !hadItems {
+            isLoading = true
+        }
+        isLoadingMore = false
+        loadMoreFailed = false
         errorMessage = nil
         do {
             let data = try await LibraryService().favoriteResources(mediaId: mediaId, page: 1)
             // 防止快速连续切换收藏夹时旧请求晚到覆盖新夹子
-            guard selectedFolderId == mediaId else { return }
+            guard selectedFolderId == mediaId, token == loadToken else { return }
             medias = []
             medias.appendUnique(data.medias)
             BiliImages.prefetch(data.medias.map { $0.cover }, variant: .card)
             page = 1
             hasMore = data.hasMore ?? false
+            if isRefresh {
+                RefreshHaptics.succeeded()
+            }
         } catch {
-            if selectedFolderId == mediaId {
+            if selectedFolderId == mediaId, token == loadToken {
                 errorMessage = error.localizedDescription
+                if isRefresh && hadItems {
+                    refreshNotice = .failed(error)
+                }
             }
         }
-        if selectedFolderId == mediaId {
+        if selectedFolderId == mediaId, token == loadToken {
             isLoading = false
         }
     }
@@ -345,11 +385,12 @@ struct FavoritesView: View {
         guard !isLoadingMore, hasMore, !medias.isEmpty, let folderId = selectedFolderId else { return }
         isLoadingMore = true
         loadMoreFailed = false
+        let token = loadToken
         do {
             let data = try await LibraryService().favoriteResources(mediaId: folderId, page: page + 1)
-            // 防止切换收藏夹后旧翻页响应污染新收藏夹列表
-            guard selectedFolderId == folderId, !Task.isCancelled else {
-                isLoadingMore = false
+            // 防止切换收藏夹或下拉刷新后旧翻页响应污染新列表
+            guard selectedFolderId == folderId, token == loadToken, !Task.isCancelled else {
+                if token == loadToken { isLoadingMore = false }
                 return
             }
             let fresh = medias.appendUnique(data.medias)
@@ -357,11 +398,11 @@ struct FavoritesView: View {
             page += 1
             hasMore = (data.hasMore ?? false) && !fresh.isEmpty
         } catch {
-            if selectedFolderId == folderId {
+            if selectedFolderId == folderId, token == loadToken {
                 loadMoreFailed = true
             }
         }
-        if selectedFolderId == folderId {
+        if selectedFolderId == folderId, token == loadToken {
             isLoadingMore = false
         }
     }

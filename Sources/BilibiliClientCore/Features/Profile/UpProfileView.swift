@@ -28,8 +28,11 @@ struct UpProfileView: View {
     @State private var hasLoaded = false
     /// 上一次翻页是否失败（失败时底部显示可点重试行）
     @State private var loadMoreFailed = false
+    @State private var videoLoadToken = 0
+    @State private var dynamicLoadToken = 0
     @State private var infoError: String?
     @State private var videoError: String?
+    @State private var refreshNotice: RefreshNotice?
     @State private var isFollowing = false
     @State private var isTogglingFollow = false
     @State private var showUnfollowConfirm = false
@@ -157,6 +160,7 @@ struct UpProfileView: View {
             }
         }
         .feedRefreshable { await refreshCurrentTab() }
+        .refreshNoticeOverlay($refreshNotice)
         .biliOnChange(of: selectedTab) { _, tab in
             if tab == .dynamics && !hasLoadedDynamics {
                 Task { await loadDynamics() }
@@ -458,35 +462,56 @@ struct UpProfileView: View {
         isLoadingInfo = false
     }
 
-    private func loadVideos() async {
-        isLoadingVideos = true
+    private func loadVideos(isRefresh: Bool = false) async {
+        videoLoadToken &+= 1
+        let token = videoLoadToken
+        let hadItems = !videos.isEmpty
+        if !isRefresh || !hadItems {
+            isLoadingVideos = true
+        }
+        isLoadingMore = false
+        loadMoreFailed = false
         videoError = nil
         do {
             let data = try await UpService().videos(mid: mid, page: 1, order: order.apiValue)
+            guard token == videoLoadToken else { return }
             videos = data.archives
             BiliImages.prefetch(data.archives.compactMap(\.pic), variant: .card)
             page = 1
             hasMore = data.archives.count >= 30
+            if isRefresh && !data.archives.isEmpty {
+                RefreshHaptics.succeeded()
+            }
         } catch {
+            guard token == videoLoadToken else { return }
             videoError = error.localizedDescription
+            if isRefresh && hadItems {
+                refreshNotice = .failed(error)
+            }
         }
-        isLoadingVideos = false
+        if token == videoLoadToken {
+            isLoadingVideos = false
+        }
     }
 
     private func loadMore() async {
         guard !isLoadingMore, hasMore, !videos.isEmpty else { return }
         isLoadingMore = true
         loadMoreFailed = false
+        let token = videoLoadToken
         do {
             let data = try await UpService().videos(mid: mid, page: page + 1, order: order.apiValue)
+            guard token == videoLoadToken else { return }
             let fresh = videos.appendUnique(data.archives)
             BiliImages.prefetch(fresh.compactMap(\.pic), variant: .card)
             page += 1
             hasMore = !fresh.isEmpty && data.archives.count >= 30
         } catch {
-            loadMoreFailed = true
+            if token == videoLoadToken { loadMoreFailed = true }
         }
-        isLoadingMore = false
+        if token == videoLoadToken {
+            isLoadingMore = false
+        }
     }
 
     private func toggleFollow() {
@@ -545,34 +570,54 @@ struct UpProfileView: View {
 
     private func refreshCurrentTab() async {
         if selectedTab == .videos {
-            await load()
+            async let info: Void = loadInfo()
+            async let vids: Void = loadVideos(isRefresh: true)
+            _ = await (info, vids)
         } else {
-            await loadDynamics()
+            await loadDynamics(isRefresh: true)
         }
     }
 
-    private func loadDynamics() async {
-        guard !isLoadingDynamics else { return }
-        isLoadingDynamics = true
+    private func loadDynamics(isRefresh: Bool = false) async {
+        guard isRefresh || !isLoadingDynamics else { return }
+        dynamicLoadToken &+= 1
+        let token = dynamicLoadToken
+        let hadItems = !dynamicItems.isEmpty
+        if !isRefresh || !hadItems {
+            isLoadingDynamics = true
+        }
+        isLoadingMoreDynamics = false
         hasLoadedDynamics = true
         dynamicError = nil
         do {
             let data = try await DynamicService().feed(hostMid: mid)
+            guard token == dynamicLoadToken else { return }
             dynamicItems = data.items
             BiliImages.prefetchDynamic(data.items)
             dynamicOffset = data.offset
             hasMoreDynamics = data.hasMore ?? false
+            if isRefresh && !data.items.isEmpty {
+                RefreshHaptics.succeeded()
+            }
         } catch {
+            guard token == dynamicLoadToken else { return }
             dynamicError = error.localizedDescription
+            if isRefresh && hadItems {
+                refreshNotice = .failed(error)
+            }
         }
-        isLoadingDynamics = false
+        if token == dynamicLoadToken {
+            isLoadingDynamics = false
+        }
     }
 
     private func loadMoreDynamics() async {
         guard !isLoadingMoreDynamics, let dynamicOffset, hasMoreDynamics, !dynamicItems.isEmpty else { return }
         isLoadingMoreDynamics = true
+        let token = dynamicLoadToken
         do {
             let data = try await DynamicService().feed(offset: dynamicOffset, hostMid: mid)
+            guard token == dynamicLoadToken else { return }
             let fresh = dynamicItems.appendUnique(data.items)
             BiliImages.prefetchDynamic(fresh)
             self.dynamicOffset = data.offset
@@ -580,7 +625,9 @@ struct UpProfileView: View {
         } catch {
             // 翻页失败静默保留现有列表
         }
-        isLoadingMoreDynamics = false
+        if token == dynamicLoadToken {
+            isLoadingMoreDynamics = false
+        }
     }
 }
 

@@ -11,7 +11,9 @@ struct PartitionVideosView: View {
     @State private var videos: [PopularVideo] = []
     @State private var isLoading = false
     @State private var hasLoaded = false
+    @State private var loadToken = 0
     @State private var errorMessage: String?
+    @State private var refreshNotice: RefreshNotice?
 
     private var usableVideos: [PopularVideo] {
         videos.filter { !($0.bvid ?? "").isEmpty }
@@ -91,7 +93,7 @@ struct PartitionVideosView: View {
             if isTabVisible {
                 ToolbarItem {
                     Button {
-                        Task { await load() }
+                        Task { await refresh() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -103,11 +105,39 @@ struct PartitionVideosView: View {
         .navigationTitle("\(zone.name) 排行榜")
         // iOS 15 默认会按大标题排版，标题区吃掉近百 pt；压成 inline
         .modifier(InlineNavTitle())
-        .feedRefreshable { await load() }
+        .feedRefreshable { await refresh() }
+        .refreshNoticeOverlay($refreshNotice)
         .homeFeedPinchZoom(enabled: displayMode == .card)
         .task {
             guard !hasLoaded else { return }
             await load()
+        }
+    }
+
+    private func refresh() async {
+        hasLoaded = true
+        loadToken &+= 1
+        let token = loadToken
+        let hadItems = !videos.isEmpty
+        isLoading = !hadItems
+        errorMessage = nil
+        do {
+            let data = try await HomeService().ranking(rid: zone.id, type: "all")
+            guard token == loadToken else { return }
+            videos = data.list
+            BiliImages.prefetch(data.list.map(\.pic), variant: .card)
+            if !data.list.isEmpty {
+                RefreshHaptics.succeeded()
+            }
+        } catch {
+            guard token == loadToken else { return }
+            errorMessage = error.localizedDescription
+            if hadItems {
+                refreshNotice = .failed(error)
+            }
+        }
+        if token == loadToken {
+            isLoading = false
         }
     }
 
@@ -117,13 +147,19 @@ struct PartitionVideosView: View {
         hasLoaded = true
         isLoading = true
         errorMessage = nil
+        loadToken &+= 1
+        let token = loadToken
         do {
             let data = try await HomeService().ranking(rid: zone.id, type: "all")
+            guard token == loadToken else { return }
             videos = data.list
             BiliImages.prefetch(data.list.map(\.pic), variant: .card)
         } catch {
+            guard token == loadToken else { return }
             errorMessage = error.localizedDescription
         }
-        isLoading = false
+        if token == loadToken {
+            isLoading = false
+        }
     }
 }

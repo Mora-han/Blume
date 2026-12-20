@@ -37,6 +37,7 @@ struct DynamicFeedView: View {
     /// 请求代次：每次重新加载自增，用来丢弃过期请求的结果
     @State private var loadToken = 0
     @State private var errorMessage: String?
+    @State private var refreshNotice: RefreshNotice?
     @State private var hasLoaded = false
     /// 上一次 `prepare()` 时的登录状态：用来区分「登录态变了要重拉」和
     /// 「标签切回来 task 又跑了一遍」，后者绝不能重新请求。
@@ -88,7 +89,7 @@ struct DynamicFeedView: View {
                 }
                 ToolbarItem {
                     Button {
-                        Task { await load() }
+                        Task { await refresh() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -100,10 +101,11 @@ struct DynamicFeedView: View {
         .overlay {
             if !isLoading, let errorMessage, items.isEmpty {
                 LoadErrorView(message: errorMessage) {
-                    await load()
+                    await load(force: true)
                 }
             }
         }
+        .refreshNoticeOverlay($refreshNotice)
         // 登录状态变化要重新拉一次动态流（未登录与登录看到的关注动态不同）：
         // 扫码登录走的是 sheet，不会让本页 disappear，裸 `.task` 不会重跑。
         // 反方向同样要守住：已登录时旧守卫（`!hasLoaded || session.loggedIn`）恒真，
@@ -192,7 +194,7 @@ struct DynamicFeedView: View {
                 containerWidth = newWidth
             }
         }
-        .feedRefreshable { await load() }
+        .feedRefreshable { await refresh() }
         .autoLoadMore { await loadMore() }
     }
 
@@ -348,13 +350,63 @@ struct DynamicFeedView: View {
         }
     }
 
+    /// 下拉/按钮刷新：打断过期在途请求，同步刷新关注 UP 红点条与动态流；
+    /// 已有内容时保留列表不闪骨架，失败时弹出顶部轻提示而非静默吞错。
+    private func refresh() async {
+        hasLoaded = true
+        loadToken &+= 1
+        let token = loadToken
+        let hostMid = selectedUpMid
+        let loggedIn = session.loggedIn
+        let hadItems = !items.isEmpty
+        errorMessage = nil
+        isLoading = !hadItems
+        isLoadingMore = false
+        loadMoreFailed = false
+
+        let upsTask: Task<[DynamicPortalUp]?, Never>? = loggedIn
+            ? Task { await DynamicService().portalUpList() }
+            : nil
+
+        do {
+            let data = try await DynamicService().feed(hostMid: hostMid)
+            if let ups = await upsTask?.value, token == loadToken, !ups.isEmpty {
+                portalUps = ups
+            }
+            guard token == loadToken else { return }
+            if !data.items.isEmpty || !hadItems {
+                items = data.items
+                BiliImages.prefetchDynamic(data.items)
+                offset = data.offset
+                hasMore = data.hasMore ?? false
+                if !data.items.isEmpty {
+                    RefreshHaptics.succeeded()
+                }
+            } else {
+                refreshNotice = .info("暂时没有新动态")
+            }
+        } catch {
+            upsTask?.cancel()
+            guard token == loadToken else { return }
+            errorMessage = error.localizedDescription
+            if hadItems {
+                refreshNotice = .failed(error)
+            }
+        }
+        if token == loadToken {
+            isLoading = false
+        }
+    }
+
     private func load(force: Bool = false) async {
         guard force || !isLoading else { return }
         // 「已尝试过」即置位（失败也算）：与其余信息流页同一套语义
         hasLoaded = true
         isLoading = true
+        isLoadingMore = false
+        loadMoreFailed = false
         errorMessage = nil
-        loadToken += 1
+        loadToken &+= 1
         let token = loadToken
         let hostMid = selectedUpMid
         do {
@@ -382,10 +434,7 @@ struct DynamicFeedView: View {
         let hostMid = selectedUpMid
         do {
             let data = try await DynamicService().feed(offset: offset, hostMid: hostMid)
-            guard token == loadToken else {
-                isLoadingMore = false
-                return
-            }
+            guard token == loadToken else { return }
             let fresh = items.appendUnique(data.items)
             BiliImages.prefetchDynamic(fresh)
             self.offset = data.offset
@@ -393,7 +442,9 @@ struct DynamicFeedView: View {
         } catch {
             if token == loadToken { loadMoreFailed = true }
         }
-        isLoadingMore = false
+        if token == loadToken {
+            isLoadingMore = false
+        }
     }
 }
 

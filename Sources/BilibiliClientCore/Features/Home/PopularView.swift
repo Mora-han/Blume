@@ -13,7 +13,9 @@ struct PopularView: View {
     @State private var isLoadingMore = false
     /// 上一次翻页是否失败（失败时底部显示可点重试行）
     @State private var loadMoreFailed = false
+    @State private var loadToken = 0
     @State private var errorMessage: String?
+    @State private var refreshNotice: RefreshNotice?
     @State private var hasLoaded = false
 
     private var usableVideos: [PopularVideo] {
@@ -90,7 +92,7 @@ struct PopularView: View {
         .navigationTitle("热门")
         #endif
         .autoLoadMore { await loadMore() }
-        .feedRefreshable { await load() }
+        .feedRefreshable { await refresh() }
         .homeFeedPinchZoom(enabled: displayMode == .card)
         #if os(macOS)
         // 独立刷新按钮只留 macOS；iOS 用下拉刷新（见 RecommendView 同处说明）
@@ -98,7 +100,7 @@ struct PopularView: View {
             if isTabVisible {
                 ToolbarItem {
                     Button {
-                        Task { await load() }
+                        Task { await refresh() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -114,9 +116,41 @@ struct PopularView: View {
                 }
             }
         }
+        .refreshNoticeOverlay($refreshNotice)
         .task {
             guard !hasLoaded else { return }
             await load()
+        }
+    }
+
+    private func refresh() async {
+        hasLoaded = true
+        loadToken &+= 1
+        let token = loadToken
+        let hadItems = !videos.isEmpty
+        isLoading = !hadItems
+        isLoadingMore = false
+        loadMoreFailed = false
+        errorMessage = nil
+        do {
+            let data = try await HomeService().popular(page: 1, pageSize: 20)
+            guard token == loadToken else { return }
+            videos = data.list
+            BiliImages.prefetch(data.list.map(\.pic), variant: .card)
+            page = 1
+            hasMore = !(data.noMore ?? false)
+            if !data.list.isEmpty {
+                RefreshHaptics.succeeded()
+            }
+        } catch {
+            guard token == loadToken else { return }
+            errorMessage = error.localizedDescription
+            if hadItems {
+                refreshNotice = .failed(error)
+            }
+        }
+        if token == loadToken {
+            isLoading = false
         }
     }
 
@@ -125,32 +159,44 @@ struct PopularView: View {
         guard !isLoading else { return }
         hasLoaded = true
         isLoading = true
+        isLoadingMore = false
+        loadMoreFailed = false
         errorMessage = nil
+        loadToken &+= 1
+        let token = loadToken
         do {
             let data = try await HomeService().popular(page: 1, pageSize: 20)
+            guard token == loadToken else { return }
             videos = data.list
             BiliImages.prefetch(data.list.map(\.pic), variant: .card)
             page = 1
             hasMore = !(data.noMore ?? false)
         } catch {
+            guard token == loadToken else { return }
             errorMessage = error.localizedDescription
         }
-        isLoading = false
+        if token == loadToken {
+            isLoading = false
+        }
     }
 
     private func loadMore() async {
         guard !isLoadingMore, hasMore, !videos.isEmpty else { return }
         isLoadingMore = true
         loadMoreFailed = false
+        let token = loadToken
         do {
             let data = try await HomeService().popular(page: page + 1, pageSize: 20)
+            guard token == loadToken else { return }
             let fresh = videos.appendUnique(data.list)
             BiliImages.prefetch(fresh.map(\.pic), variant: .card)
             page += 1
             hasMore = !(data.noMore ?? false) && !fresh.isEmpty
         } catch {
-            loadMoreFailed = true
+            if token == loadToken { loadMoreFailed = true }
         }
-        isLoadingMore = false
+        if token == loadToken {
+            isLoadingMore = false
+        }
     }
 }

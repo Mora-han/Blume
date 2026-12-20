@@ -37,6 +37,7 @@ struct SearchView: View {
     /// 上一次翻页是否失败（失败时底部显示可点重试行）
     @State private var loadMoreFailed = false
     @State private var errorMessage: String?
+    @State private var refreshNotice: RefreshNotice?
     @State private var order: SearchOrder = .totalrank
     /// 上一次真正搜过的词：同词重入不重搜（见 `.task(id: submitted)` 的守卫）。
     @State private var lastSearched: String?
@@ -114,6 +115,7 @@ struct SearchView: View {
                 .feedRefreshable {
                     await search(reset: true, keepingResults: true)
                 }
+                .refreshNoticeOverlay($refreshNotice)
         }
         #if os(iOS)
         .navigationTitle("搜索")
@@ -753,12 +755,19 @@ struct SearchView: View {
                 hasMore = addedCount >= 10
             }
         } catch is CancellationError {
+            if token == searchToken {
+                isLoading = false
+                isLoadingMore = false
+            }
             return
         } catch {
             guard token == searchToken, !Task.isCancelled else { return }
             autoRetryAt = SearchService.rateLimitRetryAt
             if reset {
                 errorMessage = error.localizedDescription
+                if keepingResults && !currentResultsEmpty {
+                    refreshNotice = .failed(error)
+                }
             } else {
                 loadMoreFailed = true
             }
