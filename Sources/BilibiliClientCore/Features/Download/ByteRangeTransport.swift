@@ -417,6 +417,80 @@ final class ByteRangeTransport: @unchecked Sendable {
         self.session = DownloadSessionPool.session(allowsCellular: options.allowsCellular)
     }
 
+    // MARK: - 镜像并发微测速与诊断日志
+
+    /// 对原始节点 + 派生的官方 `upos` 镜像并发拉取 256KB 样本，实测筛选出最快的可达节点并打印诊断日志。
+    /// 若所有派生镜像均不可达（例如签名锁定 host），自动无感保留全部原始地址。
+    func raceAndRankURLs(_ urls: [URL], label: String) async -> (urls: [URL], summary: String) {
+        let candidates = Array(DownloadPlanner.rankCDNURLs(urls).prefix(8))
+        guard candidates.count > 1 else {
+            let host = candidates.first?.host ?? "-"
+            return (urls, host)
+        }
+
+        let probeRange = "bytes=0-262143" // 256 KB
+        let results: [(url: URL, bytesPerSecond: Double)] = await withTaskGroup(of: (URL, Double)?.self) { group in
+            for url in candidates {
+                group.addTask { [self] in
+                    let started = Date()
+                    var req = URLRequest(url: url)
+                    req.timeoutInterval = 2.5
+                    self.applyCommonHeaders(to: &req)
+                    req.setValue(probeRange, forHTTPHeaderField: "Range")
+                    do {
+                        let (data, response) = try await self.session.data(for: req)
+                        guard let http = response as? HTTPURLResponse,
+                              (http.statusCode == 206 || http.statusCode == 200),
+                              data.count >= 16 * 1024 else {
+                            CDNHealthTracker.shared.recordFailure(url: url)
+                            return nil
+                        }
+                        let elapsed = max(Date().timeIntervalSince(started), 0.02)
+                        let speed = Double(data.count) / elapsed
+                        CDNHealthTracker.shared.recordSuccess(url: url, bytes: Int64(data.count), elapsed: elapsed)
+                        return (url, speed)
+                    } catch {
+                        if !(error is CancellationError) {
+                            CDNHealthTracker.shared.recordFailure(url: url)
+                        }
+                        return nil
+                    }
+                }
+            }
+            var wins: [(URL, Double)] = []
+            for await item in group {
+                if let item { wins.append(item) }
+            }
+            return wins
+        }
+
+        let sortedWinners = results.sorted { $0.bytesPerSecond > $1.bytesPerSecond }
+        let winnerURLs = sortedWinners.map(\.url)
+
+        // 日志：一眼看清到底命中了哪个镜像以及实测吞吐
+        let winnerDesc = sortedWinners.prefix(3).map { pair -> String in
+            let host = pair.url.host ?? "-"
+            let mbps = String(format: "%.1fMB/s", pair.bytesPerSecond / (1024 * 1024))
+            return "\(host)(\(mbps))"
+        }.joined(separator: ", ")
+        let rawDesc = urls.prefix(3).compactMap(\.host).joined(separator: ",")
+        AppLog.player.info("下载CDN测速 [\(label)]：候选=\(candidates.count) 命中=\(sortedWinners.count) | 最快=[\(winnerDesc.isEmpty ? "无" : winnerDesc)] | 候选前3=[\(rawDesc)]")
+
+        guard !winnerURLs.isEmpty else {
+            return (urls, urls.first?.host ?? "-")
+        }
+        // 只保留实测可达的节点在前面，并把未进测速或剩余的原始 URL 追加在末尾作为兜底
+        var ordered = winnerURLs
+        let winnerSet = Set(winnerURLs.map { ($0.host ?? "").lowercased() })
+        for url in urls where !winnerSet.contains((url.host ?? "").lowercased()) {
+            ordered.append(url)
+        }
+        let bestHost = sortedWinners.first?.url.host ?? "-"
+        let bestSpeed = sortedWinners.first.map { DownloadFormat.speed($0.bytesPerSecond) } ?? ""
+        let shortHost = bestHost.replacingOccurrences(of: ".bilivideo.com", with: "")
+        return (ordered, bestSpeed.isEmpty ? shortHost : "\(shortHost) · \(bestSpeed)")
+    }
+
     // MARK: - 探测（先 HEAD，再 Range GET）
 
     func probe(_ urls: [URL]) async throws -> ResourceInfo {

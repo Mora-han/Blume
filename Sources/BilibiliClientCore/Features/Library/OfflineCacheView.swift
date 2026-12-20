@@ -267,6 +267,13 @@ struct OfflineCacheView: View {
                 }
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
+
+                if task.status == .downloading, let detail = task.statusDetail, !detail.isEmpty {
+                    Text(detail)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
             }
 
             VStack(spacing: 6) {

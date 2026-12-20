@@ -319,6 +319,47 @@ struct DownloadPlanner {
         return tier0 + tier1 + tier2
     }
 
+    /// B 站官方高速 `upos` 镜像池（同一 `/upgcxcode/` 签名路径可直接替换 host，避免被 `mcdn`/`pcdn` 限速）。
+    static let officialUPOSMirrors: [String] = [
+        "upos-sz-mirrorcos.bilivideo.com",
+        "upos-sz-mirrorali.bilivideo.com",
+        "upos-sz-mirrorhw.bilivideo.com",
+        "upos-sz-mirrorbos.bilivideo.com",
+        "upos-sz-mirror08c.bilivideo.com",
+    ]
+
+    /// 基于原始流 URL 扩展官方 `upos` 镜像候选（仅在路径为标准 `/upgcxcode/` 时安全替换 host，保留原节点兜底）。
+    static func expandWithUPOSMirrors(_ urls: [URL]) -> [URL] {
+        var result: [URL] = []
+        var seenHosts = Set<String>()
+
+        func appendUnique(_ url: URL) {
+            let host = (url.host ?? "").lowercased()
+            guard !host.isEmpty, seenHosts.insert(host).inserted else { return }
+            result.append(url)
+        }
+
+        // 先放全部已按分级排序的原始 URL
+        for url in rankCDNURLs(urls) {
+            appendUnique(url)
+        }
+
+        // 找到标准 /upgcxcode/ 模板 URL，派生官方高速镜像候选
+        if let template = urls.first(where: { $0.path.hasPrefix("/upgcxcode/") }),
+           var comps = URLComponents(url: template, resolvingAgainstBaseURL: false) {
+            comps.scheme = "https"
+            comps.port = nil
+            for mirrorHost in officialUPOSMirrors {
+                if seenHosts.contains(mirrorHost) { continue }
+                comps.host = mirrorHost
+                if let mirrorURL = comps.url {
+                    appendUnique(mirrorURL)
+                }
+            }
+        }
+        return result
+    }
+
     private static func stream(from raw: PlayURLData.DashStream) -> DownloadPlan.Stream {
         var urls: [URL] = []
         // B 站 CDN 有时返回 http，仅替换协议前缀升级到 https 以免被 ATS 拦掉
@@ -326,7 +367,7 @@ struct DownloadPlanner {
         for backup in raw.backupUrl ?? [] {
             if let url = URL(string: upgradeToHTTPS(backup)), !urls.contains(url) { urls.append(url) }
         }
-        urls = rankCDNURLs(urls)
+        urls = expandWithUPOSMirrors(urls)
         return DownloadPlan.Stream(
             id: raw.id,
             urls: urls,

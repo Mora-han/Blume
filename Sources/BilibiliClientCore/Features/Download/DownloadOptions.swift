@@ -44,8 +44,8 @@ struct DownloadOptions: Sendable {
 
     // MARK: - 传输
 
-    /// 每条流的并发连接数（跨多 CDN 轮询散列，打破 B 站单节点限速）。
-    var concurrency = 12
+    /// 每条流的并发连接数（跨多高速 CDN 镜像轮询散列，打破 B 站单节点限速）。
+    var concurrency = 16
 
     /// 每个分块的字节数。越大越省请求，越小越利于断点与重试。
     var chunkSize: Int64 = 4 << 20
