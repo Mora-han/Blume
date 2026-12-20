@@ -26,6 +26,7 @@ struct VideoCardView: View, Equatable {
     let viewCount: Int
     var badgeText: String?
     var rank: Int?
+    var relativeTime: String?
     @Environment(\.videoCardCompact) private var compact
 
     init(bvid: String,
@@ -35,7 +36,8 @@ struct VideoCardView: View, Equatable {
          ownerName: String,
          viewCount: Int,
          badgeText: String? = nil,
-         rank: Int? = nil) {
+         rank: Int? = nil,
+         relativeTime: String? = nil) {
         self.bvid = bvid
         self.title = title
         self.pic = pic
@@ -44,6 +46,7 @@ struct VideoCardView: View, Equatable {
         self.viewCount = viewCount
         self.badgeText = badgeText
         self.rank = rank
+        self.relativeTime = relativeTime
         VideoPreviewRegistry.register(bvid: bvid, pic: pic, title: title, ownerName: ownerName)
     }
 
@@ -56,6 +59,7 @@ struct VideoCardView: View, Equatable {
             && lhs.viewCount == rhs.viewCount
             && lhs.badgeText == rhs.badgeText
             && lhs.rank == rhs.rank
+            && lhs.relativeTime == rhs.relativeTime
     }
 
     private var titleFont: Font {
@@ -80,7 +84,7 @@ struct VideoCardView: View, Equatable {
             // 确定性单次水平布局：彻底替代会触发双重测量的 `ViewThatFits`，
             // 确保双指捏合切换列数与 120Hz 快速滚动时每张卡片布局零额外试探开销。
             HStack(spacing: 4) {
-                Text(ownerName.isEmpty ? "未知UP主" : ownerName)
+                Text(metaOwnerText)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 4)
@@ -107,6 +111,14 @@ struct VideoCardView: View, Equatable {
         #endif
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
+    }
+
+    private var metaOwnerText: String {
+        let owner = ownerName.isEmpty ? "未知UP主" : ownerName
+        if let relativeTime, !relativeTime.isEmpty {
+            return "\(owner) · \(relativeTime)"
+        }
+        return owner
     }
 
     private var accessibilityText: String {

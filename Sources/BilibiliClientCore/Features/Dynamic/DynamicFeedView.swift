@@ -39,6 +39,8 @@ struct DynamicFeedView: View {
     @State private var errorMessage: String?
     @State private var refreshNotice: RefreshNotice?
     @State private var hasLoaded = false
+    @State private var showComposer = false
+    @State private var pendingDeleteItem: DynamicItem?
     /// 上一次 `prepare()` 时的登录状态：用来区分「登录态变了要重拉」和
     /// 「标签切回来 task 又跑了一遍」，后者绝不能重新请求。
     @State private var preparedLoginState: Bool?
@@ -81,11 +83,31 @@ struct DynamicFeedView: View {
                 filterPicker
             }
             .sharedBackgroundVisibility(.hidden)
+            if session.loggedIn {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showComposer = true
+                    } label: {
+                        Image(systemName: "square.and.pencil")
+                    }
+                    .accessibilityLabel("发布动态")
+                }
+            }
             #else
             if isTabVisible {
                 ToolbarItem(placement: .principal) {
                     filterPicker
                         .frame(maxWidth: 240)
+                }
+                if session.loggedIn {
+                    ToolbarItem {
+                        Button {
+                            showComposer = true
+                        } label: {
+                            Image(systemName: "square.and.pencil")
+                        }
+                        .help("发布动态")
+                    }
                 }
                 ToolbarItem {
                     Button {
@@ -106,6 +128,27 @@ struct DynamicFeedView: View {
             }
         }
         .refreshNoticeOverlay($refreshNotice)
+        .sheet(isPresented: $showComposer) {
+            DynamicComposerSheet {
+                refreshNotice = .info("动态已发布")
+                Task { await refresh() }
+            }
+        }
+        .confirmationDialog(
+            "确定删除这条动态？",
+            isPresented: Binding(
+                get: { pendingDeleteItem != nil },
+                set: { if !$0 { pendingDeleteItem = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("删除动态", role: .destructive) {
+                if let target = pendingDeleteItem {
+                    Task { await deleteDynamic(target) }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        }
         // 登录状态变化要重新拉一次动态流（未登录与登录看到的关注动态不同）：
         // 扫码登录走的是 sheet，不会让本页 disappear，裸 `.task` 不会重跑。
         // 反方向同样要守住：已登录时旧守卫（`!hasLoaded || session.loggedIn`）恒真，
@@ -155,7 +198,11 @@ struct DynamicFeedView: View {
                         ForEach(0..<columnCount, id: \.self) { colIndex in
                             LazyVStack(spacing: 12) {
                                 ForEach(columns[colIndex]) { item in
-                                    DynamicCardView(item: item)
+                                    DynamicCardView(
+                                        item: item,
+                                        onRequestDelete: canDelete(item) ? { pendingDeleteItem = item } : nil,
+                                        onReposted: { refreshNotice = .info("已转发") }
+                                    )
                                 }
                             }
                             .frame(maxWidth: .infinity)
@@ -164,7 +211,11 @@ struct DynamicFeedView: View {
                 } else {
                     LazyVStack(spacing: 12) {
                         ForEach(filteredItems) { item in
-                            DynamicCardView(item: item)
+                            DynamicCardView(
+                                item: item,
+                                onRequestDelete: canDelete(item) ? { pendingDeleteItem = item } : nil,
+                                onReposted: { refreshNotice = .info("已转发") }
+                            )
                         }
                     }
                     .frame(maxWidth: 640)
@@ -446,6 +497,24 @@ struct DynamicFeedView: View {
             isLoadingMore = false
         }
     }
+
+    private func canDelete(_ item: DynamicItem) -> Bool {
+        guard session.loggedIn, let myMid = session.user?.mid, myMid > 0 else { return false }
+        return item.modules.moduleAuthor?.mid == myMid
+    }
+
+    private func deleteDynamic(_ item: DynamicItem) async {
+        do {
+            try await DynamicService().delete(dynamicID: item.idStr)
+            withAnimation(.snappy(duration: 0.22)) {
+                items.removeAll { $0.idStr == item.idStr }
+            }
+            RefreshHaptics.succeeded()
+            refreshNotice = .info("已删除动态")
+        } catch {
+            refreshNotice = .failed(error)
+        }
+    }
 }
 
 /// 动态卡片：
@@ -454,6 +523,8 @@ struct DynamicFeedView: View {
 /// - 图文 / 文字 / 转发动态：单行紧凑作者栏 + 图文标题 + 清晰正文 + 紧凑配图/引用块 + 轻量互动栏。
 struct DynamicCardView: View {
     let item: DynamicItem
+    var onRequestDelete: (() -> Void)?
+    var onReposted: (() -> Void)?
 
     var body: some View {
         Group {
@@ -835,14 +906,46 @@ struct DynamicCardView: View {
         }
     }
 
+    private var repostTarget: DynamicRepostTarget {
+        let preview = dynamicText
+            ?? item.modules.moduleDynamic?.major?.archive?.title
+            ?? item.modules.moduleDynamic?.major?.resolvedLive?.title
+            ?? ""
+        return DynamicRepostTarget(
+            id: item.idStr,
+            authorName: item.modules.moduleAuthor?.name ?? "未知用户",
+            authorAvatar: item.modules.moduleAuthor?.face,
+            previewText: preview
+        )
+    }
+
     private var footer: some View {
         HStack(spacing: 16) {
             DynamicLikeButton(dynamicID: item.idStr,
                               initialLiked: stat?.like?.status ?? false,
                               initialCount: stat?.like?.count ?? 0)
             Label(Formatters.count(stat?.comment?.count ?? 0), systemImage: "bubble.right")
-            Label(Formatters.count(stat?.forward?.count ?? 0), systemImage: "arrowshape.turn.up.right")
+            DynamicRepostButton(target: repostTarget,
+                                initialCount: stat?.forward?.count ?? 0,
+                                onReposted: onReposted)
             Spacer()
+            if let onRequestDelete {
+                Menu {
+                    Button(role: .destructive) {
+                        onRequestDelete()
+                    } label: {
+                        Label("删除动态", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .accessibilityLabel("更多操作")
+            }
             BiliLink(value: DynamicRoute(id: item.idStr)) {
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))

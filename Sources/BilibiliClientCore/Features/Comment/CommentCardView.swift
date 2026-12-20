@@ -76,6 +76,9 @@ struct CommentCardView: View {
                         CommentEmoteStrip(emotes: unmatchedEmotes)
                     }
 
+                    // 若评论含真正多帧动态的大表情贴纸（size >= 2），轻量播放动图
+                    AnimatedLargeEmoteStrip(emotes: inlineEmotes)
+
                     // 评论配图缩略图网格
                     if let pictures = comment.content?.pictures, !pictures.isEmpty {
                         let urls = pictures.prefix(9).compactMap { Formatters.https($0.imgSrc) }

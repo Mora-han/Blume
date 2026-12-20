@@ -11,6 +11,8 @@ struct InlineEmote: Hashable, Sendable {
     let url: URL
     /// `meta.size >= 2` / `emoji.size >= 2` 代表大表情贴纸（如热词、装扮、UP 主专属表情）。
     let isLarge: Bool
+    /// 若接口下发了动图 URL（`gif_url` / `webp_url`），大贴纸可按需播放轻量多帧动画。
+    var animatedURL: URL? = nil
 }
 
 /// B 站全局表情词典与行内缩略图缓存。
@@ -171,7 +173,12 @@ final class BiliEmoteCatalog: @unchecked Sendable {
                       let url = Formatters.https(rawURL) else {
                     continue
                 }
-                batch[token] = InlineEmote(text: token, url: url, isLarge: (item.meta?.size ?? 1) >= 2)
+                batch[token] = InlineEmote(
+                    text: token,
+                    url: url,
+                    isLarge: (item.meta?.size ?? 1) >= 2,
+                    animatedURL: item.preferredAnimatedURL
+                )
             }
         }
         register(batch)

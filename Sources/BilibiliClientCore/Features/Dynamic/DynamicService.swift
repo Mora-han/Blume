@@ -67,4 +67,79 @@ struct DynamicService {
             ]
         )
     }
+
+    /// 发布纯文字动态（`scene = 1`）。
+    func createText(text: String) async throws {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw APIError.biz(code: -400, message: "动态内容不能为空")
+        }
+        try await APIClient.shared.postJSON(
+            path: "/x/dynamic/feed/create/dyn",
+            json: [
+                "dyn_req": [
+                    "content": [
+                        "contents": [
+                            [
+                                "raw_text": trimmed,
+                                "type": 1,
+                                "biz_id": "",
+                            ],
+                        ],
+                    ],
+                    "scene": 1,
+                ],
+            ],
+            query: [
+                "platform": "web",
+                "csrf": APIClient.shared.cookies.biliJct ?? "",
+            ]
+        )
+    }
+
+    /// 转发动态（`scene = 4` + `web_repost_src`），支持留空纯转发。
+    func repost(dynamicID: String, text: String) async throws {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let contents: [[String: Any]] = trimmed.isEmpty ? [] : [
+            [
+                "raw_text": trimmed,
+                "type": 1,
+                "biz_id": "",
+            ],
+        ]
+        try await APIClient.shared.postJSON(
+            path: "/x/dynamic/feed/create/dyn",
+            json: [
+                "dyn_req": [
+                    "content": [
+                        "contents": contents,
+                    ],
+                    "scene": 4,
+                    "attach_card": NSNull(),
+                ],
+                "web_repost_src": [
+                    "dyn_id_str": dynamicID,
+                ],
+            ],
+            query: [
+                "platform": "web",
+                "csrf": APIClient.shared.cookies.biliJct ?? "",
+            ]
+        )
+    }
+
+    /// 删除自己发布的动态。
+    func delete(dynamicID: String) async throws {
+        try await APIClient.shared.postJSON(
+            path: "/x/dynamic/feed/operate/remove",
+            json: [
+                "dyn_id_str": dynamicID,
+                "rid_str": dynamicID,
+            ],
+            query: [
+                "platform": "web",
+                "csrf": APIClient.shared.cookies.biliJct ?? "",
+            ]
+        )
+    }
 }

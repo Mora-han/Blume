@@ -163,6 +163,87 @@ enum VideoMetaService {
 // MARK: - 高能进度条（弹幕密度曲线）
 
 enum DanmakuHeatmap {
+    private struct PBPResponse: Decodable {
+        let events: PBPEvents?
+        let modules: [PBPModule]?
+
+        struct PBPEvents: Decodable {
+            let `default`: [Double]?
+        }
+
+        struct PBPModule: Decodable {
+            let name: String?
+            let params: PBPParams?
+
+            struct PBPParams: Decodable {
+                let data: PBPData?
+
+                struct PBPData: Decodable {
+                    let events: PBPEvents?
+                }
+            }
+        }
+
+        var defaultSeries: [Double] {
+            if let module = modules?.first(where: { $0.name == "pbp" }),
+               let values = module.params?.data?.events?.default,
+               !values.isEmpty {
+                return values
+            }
+            return events?.default ?? []
+        }
+    }
+
+    /// 拉取 B 站官方高能进度条（PBP）曲线并重采样为 0.0...1.0 归一化波形。
+    /// 兼容新版 `modules[].params.data.events.default` 与旧版顶层 `events.default`。
+    static func fetchOfficialPBP(aid: Int, bvid: String, cid: Int, buckets: Int = 48) async -> [CGFloat] {
+        guard cid > 0, buckets >= 8 else { return [] }
+        var components = URLComponents(string: "https://bvc.bilivideo.com/pbp/data")!
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "r", value: "loader"),
+            URLQueryItem(name: "cid", value: "\(cid)"),
+        ]
+        if aid > 0 { items.append(URLQueryItem(name: "aid", value: "\(aid)")) }
+        if !bvid.isEmpty { items.append(URLQueryItem(name: "bvid", value: bvid)) }
+        components.queryItems = items
+        guard let url = components.url else { return [] }
+
+        var req = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 8)
+        req.setValue(APIConstants.userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue(APIConstants.referer, forHTTPHeaderField: "Referer")
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let decoded = try? JSONDecoder().decode(PBPResponse.self, from: data) else {
+            return []
+        }
+        return normalize(decoded.defaultSeries, buckets: buckets)
+    }
+
+    /// 将任意长度的正数热度序列重采样 + 3 点平滑为固定桶数的归一化波形。
+    static func normalize(_ raw: [Double], buckets: Int = 48) -> [CGFloat] {
+        guard raw.count >= 2, buckets >= 8 else { return [] }
+        var resampled = Array(repeating: 0.0, count: buckets)
+        let lastIndex = Double(raw.count - 1)
+        for i in 0..<buckets {
+            let pos = (Double(i) / Double(buckets - 1)) * lastIndex
+            let lo = Int(floor(pos))
+            let hi = min(raw.count - 1, lo + 1)
+            let frac = pos - Double(lo)
+            let v = max(0, raw[lo]) * (1 - frac) + max(0, raw[hi]) * frac
+            resampled[i] = v
+        }
+        var smoothed = Array(repeating: 0.0, count: buckets)
+        for i in 0..<buckets {
+            let prev = i > 0 ? resampled[i - 1] : resampled[i]
+            let curr = resampled[i]
+            let next = i + 1 < buckets ? resampled[i + 1] : resampled[i]
+            smoothed[i] = (prev + curr * 2.0 + next) / 4.0
+        }
+        guard let maxVal = smoothed.max(), maxVal > 0 else { return [] }
+        return smoothed.map { CGFloat(min(max($0 / maxVal, 0.04), 1.0)) }
+    }
+
     /// 将全量弹幕按时间轴均匀分桶并做 3 点平滑，输出 0.0...1.0 归一化高能密度曲线。
     static func build(from items: [DanmakuItem], duration: Double, buckets: Int = 48) -> [CGFloat] {
         guard !items.isEmpty, duration > 1, buckets >= 8 else { return [] }
@@ -171,16 +252,7 @@ enum DanmakuHeatmap {
             let idx = min(buckets - 1, max(0, Int((item.time / duration) * Double(buckets))))
             counts[idx] += 1
         }
-        // 3 点滑动平滑，让波形呈自然圆润的连续山峰
-        var smoothed = Array(repeating: 0.0, count: buckets)
-        for i in 0..<buckets {
-            let prev = i > 0 ? Double(counts[i - 1]) : Double(counts[i])
-            let curr = Double(counts[i])
-            let next = i + 1 < buckets ? Double(counts[i + 1]) : Double(counts[i])
-            smoothed[i] = (prev + curr * 2.0 + next) / 4.0
-        }
-        guard let maxVal = smoothed.max(), maxVal > 0 else { return [] }
-        return smoothed.map { CGFloat(min(max($0 / maxVal, 0.04), 1.0)) }
+        return normalize(counts.map(Double.init), buckets: buckets)
     }
 }
 

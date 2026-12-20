@@ -6,7 +6,10 @@ struct DynamicDetailView: View {
     let id: String
 
     @EnvironmentObject private var session: SessionStore
+    @Environment(\.dismiss) private var dismiss
     @State private var item: DynamicItem?
+    @State private var showDeleteConfirm = false
+    @State private var refreshNotice: RefreshNotice?
     @State private var isLoading = true
     /// 详情请求在途标志（`isLoading` 初值是 true，不能拿来当单飞守卫），见 `VideoDetailView` 同名处。
     @State private var isDetailLoadInFlight = false
@@ -51,6 +54,28 @@ struct DynamicDetailView: View {
         .navigationTitle("动态详情")
         // iOS 15 默认会按大标题排版，标题区吃掉近百 pt；压成 inline
         .modifier(InlineNavTitle())
+        .toolbar {
+            if let item, session.loggedIn,
+               let myMid = session.user?.mid, myMid > 0,
+               item.modules.moduleAuthor?.mid == myMid {
+                ToolbarItem {
+                    Button(role: .destructive) {
+                        showDeleteConfirm = true
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .help("删除动态")
+                    .accessibilityLabel("删除动态")
+                }
+            }
+        }
+        .confirmationDialog("确定删除这条动态？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+            Button("删除动态", role: .destructive) {
+                Task { await deleteCurrent() }
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .refreshNoticeOverlay($refreshNotice)
         .task {
             guard item == nil else { return }
             await load()
@@ -78,11 +103,13 @@ struct DynamicDetailView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if let text = mainText(item), !text.isEmpty {
+                        let dynamicEmotes = item.modules.moduleDynamic?.inlineEmotes ?? [:]
                         RichText(text: text,
                                  font: .body,
                                  lineSpacing: 3,
-                                 emotes: item.modules.moduleDynamic?.inlineEmotes ?? [:])
+                                 emotes: dynamicEmotes)
                             .fixedSize(horizontal: false, vertical: true)
+                        AnimatedLargeEmoteStrip(emotes: dynamicEmotes, maxCount: 6, stickerSize: 64)
                     }
 
                     imageArea(item)
@@ -198,17 +225,41 @@ struct DynamicDetailView: View {
     }
 
     private func statBar(_ item: DynamicItem) -> some View {
-        HStack(spacing: 24) {
+        let preview = mainText(item)
+            ?? item.modules.moduleDynamic?.major?.archive?.title
+            ?? item.modules.moduleDynamic?.major?.resolvedLive?.title
+            ?? ""
+        let target = DynamicRepostTarget(
+            id: item.idStr,
+            authorName: item.modules.moduleAuthor?.name ?? "未知用户",
+            authorAvatar: item.modules.moduleAuthor?.face,
+            previewText: preview
+        )
+        return HStack(spacing: 24) {
             DynamicLikeButton(dynamicID: item.idStr,
                               initialLiked: stat(item)?.like?.status ?? false,
                               initialCount: stat(item)?.like?.count ?? 0)
             Label(Formatters.count(stat(item)?.comment?.count ?? 0), systemImage: "bubble.right")
                 .foregroundStyle(.secondary)
-            Label(Formatters.count(stat(item)?.forward?.count ?? 0), systemImage: "arrowshape.turn.up.right")
-                .foregroundStyle(.secondary)
+            DynamicRepostButton(target: target,
+                                initialCount: stat(item)?.forward?.count ?? 0) {
+                refreshNotice = .info("已转发")
+            }
+            .foregroundStyle(.secondary)
             Spacer()
         }
         .font(.callout)
+    }
+
+    private func deleteCurrent() async {
+        guard let item else { return }
+        do {
+            try await DynamicService().delete(dynamicID: item.idStr)
+            RefreshHaptics.succeeded()
+            dismiss()
+        } catch {
+            postError = error.localizedDescription
+        }
     }
 
     private func stat(_ item: DynamicItem) -> DynamicItem.ModuleStat? {

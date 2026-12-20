@@ -355,7 +355,12 @@ struct DynamicItem: Decodable, Identifiable {
                 let rawToken = emoji.text ?? node.text ?? ""
                 let token = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !token.isEmpty else { continue }
-                target[token] = InlineEmote(text: token, url: url, isLarge: (emoji.size ?? 1) >= 2)
+                target[token] = InlineEmote(
+                    text: token,
+                    url: url,
+                    isLarge: (emoji.size ?? 1) >= 2,
+                    animatedURL: emoji.preferredAnimatedURL
+                )
             }
         }
 
@@ -375,6 +380,12 @@ struct DynamicItem: Decodable, Identifiable {
                     if let iconUrl, !iconUrl.isEmpty { return iconUrl }
                     if let webpUrl, !webpUrl.isEmpty { return webpUrl }
                     if let gifUrl, !gifUrl.isEmpty { return gifUrl }
+                    return nil
+                }
+
+                var preferredAnimatedURL: URL? {
+                    if let gifUrl, !gifUrl.isEmpty, let u = Formatters.https(gifUrl) { return u }
+                    if let webpUrl, !webpUrl.isEmpty, let u = Formatters.https(webpUrl) { return u }
                     return nil
                 }
             }
@@ -731,7 +742,12 @@ struct CommentItem: Decodable, Identifiable {
                 let token = (item.text?.isEmpty == false ? item.text! : key)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !token.isEmpty else { continue }
-                result[token] = InlineEmote(text: token, url: url, isLarge: (item.meta?.size ?? 1) >= 2)
+                result[token] = InlineEmote(
+                    text: token,
+                    url: url,
+                    isLarge: (item.meta?.size ?? 1) >= 2,
+                    animatedURL: item.preferredAnimatedURL
+                )
             }
             return result
         }
@@ -747,6 +763,12 @@ struct CommentItem: Decodable, Identifiable {
                 if let url, !url.isEmpty { return url }
                 if let webpUrl, !webpUrl.isEmpty { return webpUrl }
                 if let gifUrl, !gifUrl.isEmpty { return gifUrl }
+                return nil
+            }
+
+            var preferredAnimatedURL: URL? {
+                if let gifUrl, !gifUrl.isEmpty, let u = Formatters.https(gifUrl) { return u }
+                if let webpUrl, !webpUrl.isEmpty, let u = Formatters.https(webpUrl) { return u }
                 return nil
             }
 

@@ -24,6 +24,7 @@ struct PartitionVideosView: View {
     /// 否则 keep-alive 下会合并进当前窗口（多出刷新按钮）。
     @Environment(\.isTabVisible) private var isTabVisible
     @AppStorage("videoDisplayMode") private var displayMode = VideoDisplayMode.card
+    @AppStorage("partitionShowsPubTime") private var showsPubTime = true
     @State private var window: RankWindow = .days3
     @State private var videos: [PopularVideo] = []
     @State private var page = 1
@@ -44,14 +45,37 @@ struct PartitionVideosView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if zone.id != 0 {
-                    Picker("时间范围", selection: $window) {
-                        ForEach(RankWindow.allCases) { item in
-                            Text(item.title).tag(item)
+                    HStack(spacing: 10) {
+                        Picker("时间范围", selection: $window) {
+                            ForEach(RankWindow.allCases) { item in
+                                Text(item.title).tag(item)
+                            }
                         }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(maxWidth: 300)
+
+                        Spacer(minLength: 0)
+
+                        Button {
+                            withAnimation(.snappy(duration: 0.18)) {
+                                showsPubTime.toggle()
+                            }
+                        } label: {
+                            Label("发布时间", systemImage: showsPubTime ? "clock.fill" : "clock")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(showsPubTime ? Color.accentColor : Color.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    showsPubTime ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.05),
+                                    in: Capsule(style: .continuous)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help(showsPubTime ? "隐藏相对发布时间" : "显示相对发布时间")
+                        .accessibilityLabel(showsPubTime ? "隐藏相对发布时间" : "显示相对发布时间")
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(maxWidth: 300)
                 }
 
                 // 与其余列表页同一套判据：只有「正在加载/出错且手上没内容」才换掉列表，
@@ -77,7 +101,8 @@ struct PartitionVideosView: View {
                                     duration: video.duration ?? 0,
                                     ownerName: video.owner?.name ?? "",
                                     viewCount: video.stat?.view ?? 0,
-                                    rank: index + 1
+                                    rank: index + 1,
+                                    relativeTime: relativeTimeText(video.pubdate)
                                 )
                                 .equatable()
                             }
@@ -97,7 +122,7 @@ struct PartitionVideosView: View {
                                     coverURL: video.pic ?? "",
                                     title: video.title ?? "未知标题",
                                     line2: "#\(index + 1) \(video.owner?.name ?? "未知UP主")",
-                                    line3: "播放 \(Formatters.count(video.stat?.view ?? 0))",
+                                    line3: listMetaLine(video),
                                     durationText: Formatters.duration(video.duration ?? 0)
                                 )
                             }
@@ -250,5 +275,18 @@ struct PartitionVideosView: View {
         if token == loadToken {
             isLoadingMore = false
         }
+    }
+
+    private func relativeTimeText(_ pubdate: Int?) -> String? {
+        guard showsPubTime, let pubdate, pubdate > 0 else { return nil }
+        return Formatters.timeAgo(pubdate)
+    }
+
+    private func listMetaLine(_ video: PopularVideo) -> String {
+        let playText = "播放 \(Formatters.count(video.stat?.view ?? 0))"
+        if let rel = relativeTimeText(video.pubdate) {
+            return "\(playText) · \(rel)"
+        }
+        return playText
     }
 }
