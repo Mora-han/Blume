@@ -44,20 +44,20 @@ struct DownloadOptions: Sendable {
 
     // MARK: - 传输
 
-    /// 每条流的并发连接数。
-    var concurrency = 8
+    /// 每条流的并发连接数（跨多 CDN 轮询散列，打破 B 站单节点限速）。
+    var concurrency = 12
 
     /// 每个分块的字节数。越大越省请求，越小越利于断点与重试。
     var chunkSize: Int64 = 4 << 20
 
     /// 单个分块最多重试几次（含备用 CDN 切换）。
-    var maxRetries = 4
+    var maxRetries = 5
 
     /// 重试退避基数（秒）：实际等待 = 基数 × 2^(已重试次数)。
-    var retryBackoff: TimeInterval = 1.5
+    var retryBackoff: TimeInterval = 0.8
 
-    /// 单次请求的空闲超时（秒）。
-    var requestTimeout: TimeInterval = 30
+    /// 单次请求的空闲超时（秒）：慢/死节点 15s 快速切换备用 CDN。
+    var requestTimeout: TimeInterval = 15
 
     /// 全局限速（字节/秒）。nil = 不限速。
     var speedLimit: Int64?
@@ -183,7 +183,7 @@ struct DownloadOptions: Sendable {
     /// 把各选项夹到合法区间，避免调用方传入 0 并发、负数分块之类的值把引擎拖死。
     func normalized() -> DownloadOptions {
         var copy = self
-        copy.concurrency = min(max(concurrency, 1), 16)
+        copy.concurrency = min(max(concurrency, 1), 24)
         copy.chunkSize = min(max(chunkSize, 256 << 10), 64 << 20)
         copy.maxRetries = min(max(maxRetries, 0), 10)
         copy.retryBackoff = min(max(retryBackoff, 0.2), 30)

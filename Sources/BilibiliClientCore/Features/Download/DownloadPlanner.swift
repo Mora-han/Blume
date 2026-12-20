@@ -292,6 +292,33 @@ struct DownloadPlanner {
         rawURL.hasPrefix("http://") ? "https://" + rawURL.dropFirst("http://".count) : rawURL
     }
 
+    /// 将官方 `upos-*` 高速 CDN 排到最前，把限速严重的 `mcdn` / `pcdn` / `szbdyd` / 镜像端口降权到末尾兜底。
+    static func rankCDNURLs(_ urls: [URL]) -> [URL] {
+        guard urls.count > 1 else { return urls }
+        var tier0: [URL] = [] // upos 官方节点
+        var tier1: [URL] = [] // 普通 CDN
+        var tier2: [URL] = [] // mcdn / pcdn / 低速镜像
+
+        for url in urls {
+            let host = (url.host ?? "").lowercased()
+            let port = url.port ?? 0
+            let isSlowMirror = host.contains("mcdn")
+                || host.contains("pcdn")
+                || host.contains("szbdyd")
+                || host.contains("xycdn")
+                || host.contains("bcache")
+                || [8082, 8080, 4480, 8000].contains(port)
+            if isSlowMirror {
+                tier2.append(url)
+            } else if host.contains("upos-") {
+                tier0.append(url)
+            } else {
+                tier1.append(url)
+            }
+        }
+        return tier0 + tier1 + tier2
+    }
+
     private static func stream(from raw: PlayURLData.DashStream) -> DownloadPlan.Stream {
         var urls: [URL] = []
         // B 站 CDN 有时返回 http，仅替换协议前缀升级到 https 以免被 ATS 拦掉
@@ -299,7 +326,7 @@ struct DownloadPlanner {
         for backup in raw.backupUrl ?? [] {
             if let url = URL(string: upgradeToHTTPS(backup)), !urls.contains(url) { urls.append(url) }
         }
-        urls = DASHStreamEngine.shared.prioritize(urls)
+        urls = rankCDNURLs(urls)
         return DownloadPlan.Stream(
             id: raw.id,
             urls: urls,
