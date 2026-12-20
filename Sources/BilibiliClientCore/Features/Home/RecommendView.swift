@@ -15,9 +15,11 @@ struct RecommendView: View {
     @State private var errorMessage: String?
     @State private var hasLoaded = false
     @State private var hasMore = true
-    /// 推荐流刷新批次号（`brush`）：每次下拉刷新 +1，接口才会返回新内容。
-    /// 见 `FeedService.recommend(pageSize:brush:)` 的说明。
+    /// 推荐流刷新批次号（同步用于 `brush` 与 `fresh_idx` / `fresh_idx_1h`）：
+    /// 每次刷新与翻页均递增，确保接口返回全新一批推荐。
     @State private var brush = 1
+    /// 刷新代次：允许用户主动刷新直接打断冷启动/旧批次请求并丢弃过期响应。
+    @State private var loadToken = 0
 
     var body: some View {
         ScrollView {
@@ -132,55 +134,81 @@ struct RecommendView: View {
         }
     }
 
-    /// 下拉刷新：换一个 brush 再拉首屏，接口才会给一批新的推荐。
+    /// 下拉/按钮刷新：递增 `brush` 与 `fresh_idx`，让 B 站接口真的换一批全新推荐；
+    /// 即使首屏请求仍在途，也允许用户主动刷新立即发起新一轮（靠 `loadToken` 丢弃过期结果）。
     private func refresh() async {
-        guard !isLoading else { return }
         brush += 1
-        page = 0
         hasMore = true
-        await load()
+        await load(force: true)
     }
 
-    private func load() async {
-        // 单飞 + 「已尝试过」即置位（失败后重新出现不再自动重拉，见直播页注释）
-        guard !isLoading else { return }
+    private func load(force: Bool = false) async {
+        guard force || !isLoading else { return }
         hasLoaded = true
+        loadToken &+= 1
+        let token = loadToken
+        let requestIdx = brush
         isLoading = true
+        defer {
+            if token == loadToken {
+                isLoading = false
+            }
+        }
         errorMessage = nil
         var loadedSuccess = false
         do {
-            let newItems = try await FeedService().recommend(page: 1, brush: brush)
+            let newItems = try await FeedService().recommend(page: requestIdx, brush: requestIdx)
+            guard token == loadToken, !Task.isCancelled else { return }
             items = newItems
             BiliImages.prefetch(newItems.map(\.pic), variant: .card)
-            page = 1
+            page = requestIdx
             hasMore = !newItems.isEmpty
             loadedSuccess = true
             // 成功才刷新快照：失败时保留上一次的，下次冷启动仍有内容可铺。
-            RecommendSnapshot.save(newItems, brush: brush)
+            RecommendSnapshot.save(newItems, brush: requestIdx)
+        } catch is CancellationError {
+            return
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            return
         } catch {
+            guard token == loadToken else { return }
             errorMessage = error.localizedDescription
         }
+        guard token == loadToken else { return }
         isLoading = false
-        // 仅在首屏真正成功后再预载下一页，避免离线失败时仍发无效 page=2 请求
+        // 仅在首屏真正成功后再预载下一页，避免离线失败时仍发无效请求
         if loadedSuccess && hasMore && !items.isEmpty {
             Task { await loadMore() }
         }
     }
 
     private func loadMore() async {
-        guard !isLoadingMore, hasMore, !items.isEmpty else { return }
+        guard !isLoading, !isLoadingMore, hasMore, !items.isEmpty else { return }
+        let token = loadToken
+        let nextIdx = max(page, brush) + 1
         isLoadingMore = true
+        defer {
+            if token == loadToken {
+                isLoadingMore = false
+            }
+        }
         loadMoreFailed = false
         do {
-            let newItems = try await FeedService().recommend(page: page + 1, brush: brush)
+            let newItems = try await FeedService().recommend(page: nextIdx, brush: brush)
+            guard token == loadToken, !Task.isCancelled else { return }
             let fresh = items.appendUnique(newItems)
             BiliImages.prefetch(fresh.map(\.pic), variant: .card)
-            page += 1
+            page = nextIdx
+            brush = nextIdx
             // 本页没有新增内容（接口翻页返回重复或空）时停止自动加载，避免无限转圈
             hasMore = !fresh.isEmpty
+        } catch is CancellationError {
+            return
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            return
         } catch {
+            guard token == loadToken else { return }
             loadMoreFailed = true
         }
-        isLoadingMore = false
     }
 }
