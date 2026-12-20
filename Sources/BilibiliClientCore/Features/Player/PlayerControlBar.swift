@@ -687,7 +687,7 @@ struct PlayerControlBar: View {
         }
     }
 
-    // MARK: 进度排（支持悬停预览 + 点击直跳）
+    // MARK: 进度排（章节分段 + 悬停预览 + 点击直跳 + 拖动）
 
     private var progressRow: some View {
         HStack(spacing: 10) {
@@ -696,28 +696,17 @@ struct PlayerControlBar: View {
                 .monospacedDigit()
                 .frame(width: 48, alignment: .leading)
 
-            VStack(spacing: 2) {
-                GeometryReader { geo in
-                    slider
-                        .onContinuousHover { phase in
-                            switch phase {
-                            case .active(let loc):
-                                guard geo.size.width > 16 else { return }
-                                let f = (loc.x - 8) / (geo.size.width - 16)
-                                model.setHoverFraction(f)
-                            case .ended:
-                                model.setHoverFraction(nil)
-                            }
-                        }
-                }
-                .frame(height: 18)
-
-                if !model.sponsorMarkers.isEmpty {
-                    SponsorMarkerStrip(markers: model.sponsorMarkers, duration: model.duration)
-                        .transition(.opacity)
-                }
-            }
-            .animation(.easeOut(duration: 0.18), value: model.sponsorMarkers.isEmpty)
+            MacSegmentedScrubBar(
+                value: model.displayPosition,
+                duration: max(model.duration, 1),
+                markers: model.sponsorMarkers,
+                chapters: model.chapters,
+                onHoverFraction: { model.setHoverFraction($0) },
+                onBegin: { model.beginScrub() },
+                onChange: { model.updateScrub($0) },
+                onEnd: { model.endScrub() }
+            )
+            .frame(height: 18)
 
             Text(Formatters.duration(Int(model.duration)))
                 .font(.system(size: 11, weight: .medium))
@@ -725,24 +714,6 @@ struct PlayerControlBar: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 48, alignment: .trailing)
         }
-    }
-
-    private var slider: some View {
-        Slider(
-            value: Binding(
-                get: { model.displayPosition },
-                set: { model.updateScrub($0) }
-            ),
-            in: 0...max(model.duration, 1)
-        ) { editing in
-            if editing {
-                model.beginScrub()
-            } else {
-                model.endScrub()
-            }
-        }
-        .controlSize(.small)
-        .tint(.primary)
     }
 
     // MARK: 音量滑块与静音
@@ -930,38 +901,113 @@ extension View {
     }
 }
 
-// MARK: - 空降片段标记
-
-private struct SponsorMarkerStrip: View {
-    let markers: [SponsorMarker]
+/// macOS 章节分段进度条（支持悬停高亮、章节间隙分段、内嵌空降色块、点击直跳与拖动 scrub）。
+private struct MacSegmentedScrubBar: View {
+    let value: Double
     let duration: Double
+    let markers: [SponsorMarker]
+    let chapters: [VideoChapter]
+    let onHoverFraction: (Double?) -> Void
+    let onBegin: () -> Void
+    let onChange: (Double) -> Void
+    let onEnd: () -> Void
+
+    @State private var isDragging = false
+    @State private var isHovering = false
+
+    private var progress: CGFloat {
+        guard duration > 0 else { return 0 }
+        return CGFloat(min(max(value / duration, 0), 1))
+    }
 
     var body: some View {
-        GeometryReader { geometry in
+        GeometryReader { geo in
+            let width = max(geo.size.width, 1)
+            let active = isDragging || isHovering
+            let trackHeight: CGFloat = isDragging ? 7 : (isHovering ? 6 : 4)
+            let thumbDiameter: CGFloat = active ? 12 : 0
+            let filledWidth = width * progress
+
             ZStack(alignment: .leading) {
-                ForEach(markers) { marker in
-                    RoundedRectangle(cornerRadius: 1.5)
-                        .fill(Color(hex: marker.category.markerColorHex) ?? .accentColor)
-                        .frame(width: max(2, geometry.size.width * fraction(marker)), height: 3)
-                        .offset(x: geometry.size.width * startFraction(marker))
+                ZStack(alignment: .leading) {
+                    Capsule(style: .continuous)
+                        .fill(.white.opacity(0.24))
+
+                    Capsule(style: .continuous)
+                        .fill(.white)
+                        .frame(width: max(filledWidth, 0))
+
+                    if !markers.isEmpty && duration > 0 {
+                        ForEach(markers) { marker in
+                            let startFrac = min(max(marker.start / duration, 0), 1)
+                            let lenFrac = min(max((marker.end - marker.start) / duration, 0), 1)
+                            Rectangle()
+                                .fill(Color(hex: marker.category.markerColorHex) ?? .accentColor)
+                                .frame(width: max(2, width * CGFloat(lenFrac)), height: trackHeight)
+                                .offset(x: width * CGFloat(startFrac))
+                        }
+                    }
+
+                    // 章节自动分段：在每个章节起点切开一条清晰间隙（与 iOS / YouTube 分段条一致）
+                    if chapters.count > 1 && duration > 0 {
+                        ForEach(chapters.dropFirst()) { chapter in
+                            let frac = min(max(chapter.from / duration, 0), 1)
+                            Rectangle()
+                                .fill(.black.opacity(0.75))
+                                .frame(width: 2.5, height: trackHeight + 1)
+                                .offset(x: width * CGFloat(frac) - 1.25)
+                        }
+                    }
+                }
+                .frame(height: trackHeight)
+                .clipShape(Capsule(style: .continuous))
+                .animation(.snappy(duration: 0.16), value: trackHeight)
+
+                if thumbDiameter > 0 {
+                    Circle()
+                        .fill(.white)
+                        .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                        .frame(width: thumbDiameter, height: thumbDiameter)
+                        .offset(x: min(max(filledWidth - thumbDiameter / 2, 0), max(width - thumbDiameter, 0)))
+                        .transition(.scale.combined(with: .opacity))
                 }
             }
-            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let loc):
+                    if !isHovering { isHovering = true }
+                    onHoverFraction(min(max(loc.x / width, 0), 1))
+                case .ended:
+                    isHovering = false
+                    if !isDragging { onHoverFraction(nil) }
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { gesture in
+                        let fraction = min(max(gesture.location.x / width, 0), 1)
+                        if !isDragging {
+                            withAnimation(.snappy(duration: 0.14)) {
+                                isDragging = true
+                            }
+                            onBegin()
+                        }
+                        onHoverFraction(fraction)
+                        onChange(Double(fraction) * duration)
+                    }
+                    .onEnded { gesture in
+                        let fraction = min(max(gesture.location.x / width, 0), 1)
+                        onChange(Double(fraction) * duration)
+                        onEnd()
+                        withAnimation(.snappy(duration: 0.18)) {
+                            isDragging = false
+                        }
+                        if !isHovering { onHoverFraction(nil) }
+                    }
+            )
         }
-        .frame(height: 3)
-        .padding(.horizontal, 8)
-        .allowsHitTesting(false)
-        .help("进度条上的色块：空降助手标记的可跳过片段")
-    }
-
-    private func startFraction(_ marker: SponsorMarker) -> Double {
-        guard duration > 0 else { return 0 }
-        return min(max(marker.start / duration, 0), 1)
-    }
-
-    private func fraction(_ marker: SponsorMarker) -> Double {
-        guard duration > 0 else { return 0 }
-        return min(max((marker.end - marker.start) / duration, 0), 1)
     }
 }
 

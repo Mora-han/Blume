@@ -1010,7 +1010,7 @@ struct VideoDetailView: View {
 
                         Spacer(minLength: 40)
                     }
-                    .contentWidth(alignment: wide ? .leading : .center)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, infoPadding)
                     .padding(.bottom, 24)
                 }
@@ -1039,6 +1039,10 @@ struct VideoDetailView: View {
             .clipped()
         }
         .coordinateSpace(name: "videoDetailSplit")
+        #if os(macOS)
+        // 拖动分栏时 1:1 跟手零延迟；松手、双击复位或窗口缩放时平滑过渡，告别瞬移
+        .animation(isDraggingSplitDivider ? nil : .snappy(duration: 0.24), value: commentWidth)
+        #endif
         #if os(iOS)
         .background(wide ? Color(uiColor: .systemGroupedBackground) : Color(uiColor: .systemBackground))
         #endif

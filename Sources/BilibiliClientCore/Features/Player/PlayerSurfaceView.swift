@@ -83,6 +83,8 @@ final class DanmakuPlayerView: AVPlayerView {
     private var keyMonitor: NSEventMonitor?
     /// AVKit 原生全屏期间，播放器在 AVKit 自己的全屏窗口里
     private var isNativeFullscreen = false
+    /// 正在执行原生进出全屏过渡动画：拦截重复触发，保证动画全程零打断
+    private var isTransitioningFullscreen = false
     private var holdTask: Task<Void, Never>?
     private var rightKeyHeld = false
     private var holdTriggered = false
@@ -367,35 +369,29 @@ final class DanmakuPlayerView: AVPlayerView {
         return isNativeFullscreen || (window?.styleMask.contains(.fullScreen) == true)
     }
 
-    /// 交给 AVKit 自己的全屏入口——退出时若 `exitFullScreen:` 未生效，自动回退窗口级 `toggleFullScreen:`。
+    /// 交给 AVKit 自己的原生全屏入口：单次触发、绝不在过渡中补发冲突的 toggleFullScreen:，
+    /// 保证进出全屏动画与系统完全一致、丝滑零卡顿。
     func toggleNativeFullscreen() -> Bool {
+        guard !isTransitioningFullscreen else { return true }
         let currentlyFull = liveIsFullscreen
         let name = currentlyFull ? "exitFullScreen:" : "enterFullScreen:"
         let selector = NSSelectorFromString(name)
-        if responds(to: selector) {
-            _ = perform(selector, with: self)
-            if currentlyFull {
-                // AVKit 部分系统版本上 exitFullScreen: 可能忽略调用，短延时兜底走窗口级退出
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-                    guard let self, self.liveIsFullscreen else { return }
-                    self.window?.toggleFullScreen(nil)
-                }
-            }
-            return true
+        guard responds(to: selector) else { return false }
+        isTransitioningFullscreen = true
+        _ = perform(selector, with: self)
+        // 安全兜底：极端情况下若 delegate 未回调，1.2s 后自动复位过渡锁
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            self?.isTransitioningFullscreen = false
         }
-        return false
+        return true
     }
 
-    /// 控制栏的全屏按钮：优先 AVKit 原生全屏，不可用时回退窗口全屏。
+    /// 控制栏的全屏按钮：优先 AVKit 原生全屏，不可用时才回退窗口全屏。
+    /// 不在此处提前改 controlsModel.isFullscreen，交给 delegate 与系统动画同步更新。
     func performToggleFullscreen() {
-        let targetFull = !liveIsFullscreen
         guard toggleNativeFullscreen() else {
             window?.toggleFullScreen(nil)
             return
-        }
-        if !targetFull {
-            controlsModel.setFullscreen(false)
-            PlaybackMenuState.shared.setFullscreen(false)
         }
     }
 
@@ -426,6 +422,7 @@ extension DanmakuPlayerView: AVPlayerViewDelegate {
     /// 全屏动画开始：弹幕层冻结推进、整层缩放跟随，并开始预热目标尺寸的文字位图。
     /// 这条路径由 AVKit 精确开合，比轮询尺寸判断可靠得多。
     func playerViewWillEnterFullScreen(_ playerView: AVPlayerView) {
+        isTransitioningFullscreen = true
         isNativeFullscreen = true
         PlaybackMenuState.shared.setFullscreen(true)
         controlsModel.setFullscreen(true)
@@ -434,14 +431,17 @@ extension DanmakuPlayerView: AVPlayerViewDelegate {
     }
 
     func playerViewDidEnterFullScreen(_ playerView: AVPlayerView) {
+        isTransitioningFullscreen = false
         danmakuView?.endSizeTransition()
     }
 
     func playerViewWillExitFullScreen(_ playerView: AVPlayerView) {
+        isTransitioningFullscreen = true
         danmakuView?.beginSizeTransition(target: nil)
     }
 
     func playerViewDidExitFullScreen(_ playerView: AVPlayerView) {
+        isTransitioningFullscreen = false
         isNativeFullscreen = false
         PlaybackMenuState.shared.setFullscreen(false)
         controlsModel.setFullscreen(false)

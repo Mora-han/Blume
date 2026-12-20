@@ -232,31 +232,49 @@ private struct CommentEmoteStrip: View {
     }
 }
 
-/// 评论配图缩略图网格：点按看大图。
+/// 评论配图缩略图网格：自适应列宽与换行（窄栏自动缩小不溢出），点按看大图。
 private struct CommentPictureGrid: View {
     let pictures: [CommentItem.Content.Picture]
     let onTap: (URL) -> Void
 
     private var columns: [GridItem] {
-        let count = min(pictures.count, 3)
-        return Array(repeating: GridItem(.fixed(84), spacing: 6), count: max(count, 1))
+        // 窄栏（如 macOS/iPad 分栏缩到 280pt）自动缩图并换行，宽栏封顶 104pt 保持清爽比例
+        [GridItem(.adaptive(minimum: 64, maximum: 104), spacing: 6)]
     }
 
     var body: some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: 6) {
-            ForEach(pictures.prefix(9)) { pic in
-                if let httpsURL = Formatters.https(pic.imgSrc) {
-                    Button {
-                        onTap(httpsURL)
-                    } label: {
-                        RemoteImage(url: httpsURL, variant: .keepAspect)
-                            .frame(width: 84, height: 84)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        let items = Array(pictures.prefix(9))
+        if items.count == 1, let single = items.first, let httpsURL = Formatters.https(single.imgSrc) {
+            Button {
+                onTap(httpsURL)
+            } label: {
+                RemoteImage(url: httpsURL, variant: .keepAspect)
+                    .frame(maxWidth: 180, maxHeight: 140)
+                    .aspectRatio(contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("查看评论配图")
+        } else {
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 6) {
+                ForEach(items) { pic in
+                    if let httpsURL = Formatters.https(pic.imgSrc) {
+                        Button {
+                            onTap(httpsURL)
+                        } label: {
+                            Color.clear
+                                .aspectRatio(1, contentMode: .fit)
+                                .overlay {
+                                    RemoteImage(url: httpsURL, variant: .keepAspect)
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("查看评论配图")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("查看评论配图")
                 }
             }
+            .frame(maxWidth: 330, alignment: .leading)
         }
     }
 }
