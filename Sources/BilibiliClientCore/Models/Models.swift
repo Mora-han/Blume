@@ -119,6 +119,16 @@ struct VideoDetailData: Decodable {
         }
     }
 
+    struct StaffMember: Decodable, Identifiable, Hashable {
+        let mid: Int
+        let title: String
+        let name: String
+        let face: String?
+        let follower: Int?
+
+        var id: Int { mid }
+    }
+
     struct VideoView: Decodable {
         let bvid: String
         let aid: Int
@@ -133,6 +143,8 @@ struct VideoDetailData: Decodable {
         let pages: [VideoPage]?
         let ugcSeason: UGCSeason?
         let dimension: VideoDimension?
+        /// 联合投稿成员列表（仅合作视频返回，含各自角色如「UP主」「剪辑」「配音」等）。
+        let staff: [StaffMember]?
     }
 
     struct UGCSeason: Decodable, Identifiable {

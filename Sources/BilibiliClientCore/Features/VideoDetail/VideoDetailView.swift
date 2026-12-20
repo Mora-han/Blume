@@ -1830,11 +1830,19 @@ struct VideoDetailView: View {
     }
 
     private func infoRow(_ view: VideoDetailData.VideoView) -> some View {
-        // iPhone 的宽度放不下「UP主 + 关注 + 发布时间 + 三项统计」，
-        // 紧凑宽度下拆成两行：上排 UP主 与关注，下排发布时间与统计。
-        // macOS 的 horizontalSizeClass 是 nil，布局与改造前一致。
+        // 联合投稿视频：顶部横向展示全部创作团队成员（头像/昵称/分工/粉丝数），点击直达对应 UP 主页；
+        // 发布时间与播放统计收在下方保持整洁。
         Group {
-            if horizontalSizeClass == .compact {
+            if let staff = view.staff, staff.count > 1 {
+                VStack(alignment: .leading, spacing: 10) {
+                    staffSection(staff)
+                    HStack(spacing: 14) {
+                        publishTimeTag(view.pubdate)
+                        statsSection(view)
+                        Spacer(minLength: 0)
+                    }
+                }
+            } else if horizontalSizeClass == .compact {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 10) {
                         ownerSection(view)
@@ -1854,6 +1862,98 @@ struct VideoDetailView: View {
                     statsSection(view)
                 }
             }
+        }
+    }
+
+    /// 联合投稿创作团队横向列表：支持点击任意成员查看主页（宽屏在右侧检视器原位展开，窄屏推入页面）。
+    private func staffSection(_ staff: [VideoDetailData.StaffMember]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("联合投稿 · \(staff.count) 人", systemImage: "person.2.fill")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(staff) { member in
+                        staffChip(member)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func staffChip(_ member: VideoDetailData.StaffMember) -> some View {
+        let isShowingInInspector = isWideLayout && inspectorUpMid == member.mid
+        let content = HStack(spacing: 8) {
+            RemoteImage(url: Formatters.https(member.face ?? ""), variant: .avatar)
+                .frame(width: 32, height: 32)
+                .clipShape(Circle())
+                .overlay(
+                    Circle()
+                        .strokeBorder(isShowingInInspector ? Color.accentColor : .clear, lineWidth: 2)
+                )
+
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 5) {
+                    Text(member.name)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(isShowingInInspector ? Color.accentColor : .primary)
+                        .lineLimit(1)
+                    if !member.title.isEmpty {
+                        Text(member.title)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(isShowingInInspector ? Color.accentColor : .secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(
+                                (isShowingInInspector ? Color.accentColor : Color.primary).opacity(0.08),
+                                in: Capsule(style: .continuous)
+                            )
+                    }
+                }
+                if let follower = member.follower, follower > 0 {
+                    Text("\(Formatters.count(follower)) 粉丝")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            isShowingInInspector ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.05),
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+        if isWideLayout {
+            Button {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) {
+                    if isShowingInInspector {
+                        inspectorUpMid = nil
+                        inspectorUpName = nil
+                    } else {
+                        inspectorUpMid = member.mid
+                        inspectorUpName = member.name
+                    }
+                }
+            } label: {
+                content
+            }
+            .buttonStyle(.plain)
+            .help(isShowingInInspector ? "返回评论区" : "在侧栏查看 \(member.name) 的主页")
+        } else {
+            BiliLink(value: UpRoute(mid: member.mid)) {
+                content
+            }
+            .buttonStyle(.plain)
+            .simultaneousGesture(TapGesture().onEnded {
+                player.pauseForNavigation()
+                danmaku.reset()
+            })
         }
     }
 
