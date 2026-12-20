@@ -241,7 +241,7 @@ extension VideoDetailView {
                 .help(danmakuEnabled ? "关闭弹幕（⌘D）" : "开启弹幕（⌘D）")
 
                 Button {
-                    showDanmakuSettings = true
+                    showDanmakuSettings.toggle()
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 14, weight: .medium))
@@ -251,9 +251,8 @@ extension VideoDetailView {
                 }
                 .buttonStyle(.plain)
                 .help("弹幕设置")
-                .popover(isPresented: $showDanmakuSettings, arrowEdge: .bottom) {
+                .anchoredCardPopover(isPresented: $showDanmakuSettings, direction: .down) {
                     DanmakuSettingsCard()
-                        .biliPresentationCompactPopover()
                 }
 
                 Button {
@@ -296,7 +295,7 @@ extension VideoDetailView {
                     }
                     .buttonStyle(.plain)
                     .help("视频章节")
-                    .popover(isPresented: $showChapterPopover, arrowEdge: .bottom) {
+                    .anchoredCardPopover(isPresented: $showChapterPopover, direction: .down) {
                         PlayerOptionCardPopover(
                             title: "视频章节",
                             systemImage: "list.bullet",
@@ -330,7 +329,7 @@ extension VideoDetailView {
                     }
                     .buttonStyle(.plain)
                     .help("字幕")
-                    .popover(isPresented: $showSubtitlePopover, arrowEdge: .bottom) {
+                    .anchoredCardPopover(isPresented: $showSubtitlePopover, direction: .down) {
                         PlayerOptionCardPopover(
                             title: "CC 字幕",
                             systemImage: "captions.bubble",
@@ -362,7 +361,7 @@ extension VideoDetailView {
                 }
                 .buttonStyle(.plain)
                 .help("播放速度（Z/X/C）")
-                .popover(isPresented: $showSpeedPopover, arrowEdge: .bottom) {
+                .anchoredCardPopover(isPresented: $showSpeedPopover, direction: .down) {
                     let items: [PlayerChoiceItem<Float>] = PlayerController.speedOptions.map {
                         PlayerChoiceItem(id: "\($0)", title: PlayerController.speedText($0), value: $0)
                     }
@@ -393,7 +392,7 @@ extension VideoDetailView {
                     }
                     .buttonStyle(.plain)
                     .help("清晰度")
-                    .popover(isPresented: $showQualityPopover, arrowEdge: .bottom) {
+                    .anchoredCardPopover(isPresented: $showQualityPopover, direction: .down) {
                         PlayerOptionCardPopover(
                             title: "清晰度",
                             systemImage: "sparkles.tv",

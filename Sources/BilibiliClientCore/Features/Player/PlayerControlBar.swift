@@ -629,8 +629,8 @@ struct PlayerControlBar: View {
             }
         }
         .onHover { model.setHoveringBar($0) }
-        // 全屏控制栏贴在屏幕底边，arrowEdge 用 .top 让所有弹出卡片直接向上展开，绝不翻转闪跳
-        .popover(isPresented: $showDanmakuSettings, arrowEdge: .top) {
+        // 全屏控制栏贴在屏幕底边，所有弹出卡片统一从按钮上边缘顺滑向上展开，绝不翻转闪跳
+        .anchoredCardPopover(isPresented: $showDanmakuSettings, direction: .up) {
             DanmakuSettingsCard()
         }
         .biliOnChange(of: anyPopoverOpen) { _, open in
@@ -808,7 +808,7 @@ struct PlayerControlBar: View {
         }
         .controlPill()
         .help("视频章节")
-        .popover(isPresented: $showChapterPopover, arrowEdge: .top) {
+        .anchoredCardPopover(isPresented: $showChapterPopover, direction: .up) {
             PlayerOptionCardPopover(
                 title: "视频章节",
                 systemImage: "list.bullet",
@@ -840,7 +840,7 @@ struct PlayerControlBar: View {
         }
         .controlPill()
         .help("字幕")
-        .popover(isPresented: $showSubtitlePopover, arrowEdge: .top) {
+        .anchoredCardPopover(isPresented: $showSubtitlePopover, direction: .up) {
             PlayerOptionCardPopover(
                 title: "CC 字幕",
                 systemImage: "captions.bubble",
@@ -877,7 +877,7 @@ struct PlayerControlBar: View {
         .fixedSize()
         .controlPill()
         .help("播放速度（Z/X/C）")
-        .popover(isPresented: $showSpeedPopover, arrowEdge: .top) {
+        .anchoredCardPopover(isPresented: $showSpeedPopover, direction: .up) {
             PlayerOptionCardPopover(
                 title: "播放速度",
                 systemImage: "gauge",
@@ -904,7 +904,7 @@ struct PlayerControlBar: View {
         .fixedSize()
         .controlPill()
         .help("清晰度")
-        .popover(isPresented: $showQualityPopover, arrowEdge: .top) {
+        .anchoredCardPopover(isPresented: $showQualityPopover, direction: .up) {
             PlayerOptionCardPopover(
                 title: "清晰度",
                 systemImage: "sparkles.tv",

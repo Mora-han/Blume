@@ -28,7 +28,9 @@ struct PlayerSurfaceView: NSViewRepresentable {
         let view = DanmakuPlayerView()
         view.setPlayer(player)
         view.videoGravity = .resizeAspect
-        view.allowsPictureInPicturePlayback = true
+        // 禁用 AVPlayerView 私有 PiP（controlsStyle = .none + SwiftUI 下退出动画会先缩到屏幕中间再瞬移），
+        // 统一改用公开的 AVPictureInPictureController(playerLayer:)，与 iOS 同源、进出位置严格对齐真实画面。
+        view.allowsPictureInPicturePlayback = false
         // AVKit 控件条整体关闭：播放/进度/音量/倍速/画质都由自绘控制栏负责
         view.controlsStyle = .none
         // “正在播放”统一由 SystemMediaCenter 上报，避免与 AVKit 互相覆盖
@@ -67,6 +69,12 @@ final class DanmakuPlayerView: AVPlayerView {
     var onSpace: (@MainActor () -> Void)?
     var onSkip: (@MainActor (Double) -> Void)?
 
+    /// 公开原生 PiP 的承载视图（含 `AVPlayerLayer` 与 PiP 期间占位提示），
+    /// 挂在 `contentOverlayView` 最底层，全屏与非全屏均严格对齐画面真实屏幕坐标。
+    private var pipHostView: PipVideoHostView?
+    private var pipController: AVPictureInPictureController?
+    private var pipPossibleObservation: NSKeyValueObservation?
+    private var pipActiveObservation: NSKeyValueObservation?
     private var danmakuView: DanmakuOverlayView?
     private var danmakuEngine: DanmakuEngine?
     private var danmakuEnabled = false
@@ -103,6 +111,7 @@ final class DanmakuPlayerView: AVPlayerView {
         if self.player !== player {
             self.player = player
             danmakuView?.player = player
+            pipHostView?.playerLayer.player = player
         }
         controlsModel.bind(player: player)
     }
@@ -152,6 +161,22 @@ final class DanmakuPlayerView: AVPlayerView {
     /// 控制栏后挂，落在弹幕层之上，但两者都在画面之上、互不拦截鼠标。
     func attachOverlaysIfNeeded() {
         guard let overlay = contentOverlayView else { return }
+        // 最底层先挂公开 AVPlayerLayer，作为 AVPictureInPictureController 的真实几何来源
+        if pipHostView == nil {
+            let host = PipVideoHostView()
+            host.playerLayer.player = player
+            host.playerLayer.videoGravity = videoGravity
+            host.translatesAutoresizingMaskIntoConstraints = false
+            overlay.addSubview(host)
+            NSLayoutConstraint.activate([
+                host.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
+                host.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
+                host.topAnchor.constraint(equalTo: overlay.topAnchor),
+                host.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
+            ])
+            pipHostView = host
+            setupPictureInPictureIfNeeded(for: host.playerLayer)
+        }
         if danmakuView == nil, let engine = danmakuEngine {
             let view = DanmakuOverlayView(engine: engine, player: player)
             view.enabled = danmakuEnabled
@@ -204,7 +229,7 @@ final class DanmakuPlayerView: AVPlayerView {
         super.layout()
         ensureKeyMonitor()
         // 布局过程中不能改视图树（会触发 layoutSubtreeIfNeeded 递归告警），延后一拍再挂
-        guard (danmakuView == nil && danmakuEngine != nil) || controlsHost == nil || sponsorNoticeHost == nil,
+        guard (pipHostView == nil) || (danmakuView == nil && danmakuEngine != nil) || controlsHost == nil || sponsorNoticeHost == nil,
               !attachScheduled else { return }
         attachScheduled = true
         DispatchQueue.main.async { [weak self] in
@@ -219,7 +244,6 @@ final class DanmakuPlayerView: AVPlayerView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if delegate == nil { delegate = self }
-        if pictureInPictureDelegate == nil { pictureInPictureDelegate = self }
         if window != nil {
             PlaybackMenuState.shared.attachPlayerView(self)
             PlaybackMenuState.shared.setSupportsPiP(controlsModel.supportsPictureInPicture)
@@ -416,15 +440,52 @@ final class DanmakuPlayerView: AVPlayerView {
         }
     }
 
-    /// 控制栏的画中画按钮：调 AVKit 自己的画中画入口（与原生控件条按钮同一条路径）
+    private func setupPictureInPictureIfNeeded(for playerLayer: AVPlayerLayer) {
+        guard pipController == nil,
+              AVPictureInPictureController.isPictureInPictureSupported(),
+              let controller = AVPictureInPictureController(playerLayer: playerLayer) else {
+            return
+        }
+        controller.delegate = self
+        pipController = controller
+        pipPossibleObservation = controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] ctrl, _ in
+            let possible = ctrl.isPictureInPicturePossible
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let supported = Self.supportsPictureInPicture() || possible
+                self.controlsModel.supportsPictureInPicture = supported
+                if self.window != nil {
+                    PlaybackMenuState.shared.setSupportsPiP(supported)
+                }
+            }
+        }
+        pipActiveObservation = controller.observe(\.isPictureInPictureActive, options: [.initial, .new]) { [weak self] ctrl, _ in
+            let active = ctrl.isPictureInPictureActive
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if !active {
+                    self.pipHostView?.setPlaceholderVisible(false, animated: true)
+                    self.danmakuView?.isHidden = false
+                }
+            }
+        }
+    }
+
+    /// 控制栏与工具栏的画中画入口：直接驱动公开的 `AVPictureInPictureController(playerLayer:)`，
+    /// 进入与退出动画均严格对齐 `pipHostView.playerLayer` 的实时屏幕位置。
     func performTogglePictureInPicture() {
-        let selector = NSSelectorFromString("pictureInPictureButtonTapped:")
-        guard responds(to: selector) else { return }
-        _ = perform(selector, with: nil)
+        attachOverlaysIfNeeded()
+        pipHostView?.syncLayerFrame()
+        guard let pipController else { return }
+        if pipController.isPictureInPictureActive {
+            pipController.stopPictureInPicture()
+        } else if pipController.isPictureInPicturePossible {
+            pipController.startPictureInPicture()
+        }
     }
 
     static func supportsPictureInPicture() -> Bool {
-        AVPlayerView.instancesRespond(to: NSSelectorFromString("pictureInPictureButtonTapped:"))
+        AVPictureInPictureController.isPictureInPictureSupported()
     }
 
     private func cancelHold() {
@@ -470,11 +531,11 @@ extension DanmakuPlayerView: AVPlayerViewDelegate {
     }
 }
 
-extension DanmakuPlayerView: AVPlayerViewPictureInPictureDelegate {
-    /// 退出画中画返回应用时，先把宿主窗口前置激活并完成布局，再回调 completionHandler(true)，
-    /// 确保系统画中画飞回视频原位置时路径准确、动画流畅不跳帧。
-    func playerView(_ playerView: AVPlayerView,
-                    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+extension DanmakuPlayerView: AVPictureInPictureControllerDelegate {
+    /// 退出画中画返回应用时，同步把宿主窗口前置激活并强制完成 `pipLayer` 布局，
+    /// 再回调 `completionHandler(true)`，确保系统画中画直接平滑飞回真实视频位置。
+    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
+                                    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
         let restore = { [weak self] in
             guard let self, let window = self.window else {
                 completionHandler(false)
@@ -486,6 +547,8 @@ extension DanmakuPlayerView: AVPlayerViewPictureInPictureDelegate {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate()
             window.contentView?.layoutSubtreeIfNeeded()
+            self.pipHostView?.layoutSubtreeIfNeeded()
+            self.pipHostView?.syncLayerFrame()
             completionHandler(true)
         }
         if Thread.isMainThread {
@@ -495,17 +558,129 @@ extension DanmakuPlayerView: AVPlayerViewPictureInPictureDelegate {
         }
     }
 
-    func playerViewDidStartPicture(inPicture playerView: AVPlayerView) {
+    func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         controlsModel.setPanelOpen(false)
+        pipHostView?.syncLayerFrame()
+        danmakuView?.isHidden = true
     }
 
-    func playerViewWillStopPicture(inPicture playerView: AVPlayerView) {
+    func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        pipHostView?.setPlaceholderVisible(true, animated: true)
+    }
+
+    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
+                                    failedToStartPictureInPictureWithError error: Error) {
+        pipHostView?.setPlaceholderVisible(false, animated: false)
+        danmakuView?.isHidden = false
+    }
+
+    func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        pipHostView?.syncLayerFrame()
+        pipHostView?.setPlaceholderVisible(false, animated: true)
         danmakuView?.beginSizeTransition(target: bounds.size)
     }
 
-    func playerViewDidStopPicture(inPicture playerView: AVPlayerView) {
+    func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        pipHostView?.setPlaceholderVisible(false, animated: false)
+        danmakuView?.isHidden = false
         danmakuView?.endSizeTransition()
         controlsModel.pokeActivity()
+    }
+}
+
+/// 挂在 `AVPlayerView.contentOverlayView` 最底层的公开 `AVPlayerLayer` 宿主视图：
+/// - 为 `AVPictureInPictureController(playerLayer:)` 提供实时精确的屏幕坐标，彻底解决进入/退出画中画动画跑偏到屏幕中间再瞬移的问题；
+/// - `hitTest` 恒返 `nil`，所有点击/拖拽/双击全屏均原样透传；
+/// - 画中画播放期间渐显占位层遮挡底层画面，退出前渐隐让位给飞回的视频。
+private final class PipVideoHostView: NSView {
+    let playerLayer = AVPlayerLayer()
+    private let placeholderView = NSView()
+    private var placeholderTargetVisible = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        playerLayer.backgroundColor = NSColor.clear.cgColor
+        playerLayer.videoGravity = .resizeAspect
+        layer?.addSublayer(playerLayer)
+
+        placeholderView.wantsLayer = true
+        placeholderView.layer?.backgroundColor = NSColor.black.cgColor
+        placeholderView.alphaValue = 0
+        placeholderView.isHidden = true
+        placeholderView.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: "pip.fill", accessibilityDescription: nil)
+        icon.contentTintColor = .secondaryLabelColor
+        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 28, weight: .regular)
+
+        let label = NSTextField(labelWithString: "正在画中画中播放")
+        label.font = .systemFont(ofSize: 13, weight: .medium)
+        label.textColor = .secondaryLabelColor
+
+        stack.addArrangedSubview(icon)
+        stack.addArrangedSubview(label)
+        placeholderView.addSubview(stack)
+        addSubview(placeholderView)
+
+        NSLayoutConstraint.activate([
+            placeholderView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            placeholderView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            placeholderView.topAnchor.constraint(equalTo: topAnchor),
+            placeholderView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.centerXAnchor.constraint(equalTo: placeholderView.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: placeholderView.centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        syncLayerFrame()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    func syncLayerFrame() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        playerLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    func setPlaceholderVisible(_ visible: Bool, animated: Bool) {
+        placeholderTargetVisible = visible
+        if visible {
+            placeholderView.isHidden = false
+        }
+        guard animated else {
+            placeholderView.alphaValue = visible ? 1 : 0
+            placeholderView.isHidden = !visible
+            return
+        }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = visible ? 0.18 : 0.12
+            placeholderView.animator().alphaValue = visible ? 1 : 0
+        } completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, !self.placeholderTargetVisible else { return }
+                self.placeholderView.isHidden = true
+            }
+        }
     }
 }
 #endif
