@@ -315,7 +315,7 @@ final class PlayerBarModel: ObservableObject {
         config.onTogglePlay()
         if showFeedback {
             let willPlay = !wasPlaying
-            showOSD(willPlay ? "播放" : "暂停", systemImage: willPlay ? "play.fill" : "pause.fill")
+            showOSD(willPlay ? "播放" : "暂停", systemImage: willPlay ? "pause.fill" : "play.fill")
         }
         pokeActivity()
         Task { @MainActor [weak self] in self?.refresh() }
