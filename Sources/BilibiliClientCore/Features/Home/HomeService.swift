@@ -18,27 +18,17 @@ struct HomeService {
     }
 
     /// 统一分区视频拉取：
-    /// - 14 个 UGC 主分区走新版 `/x/web-interface/region/feed/rcmd`（实时更新，不同 `displayId` 零重复）；
-    /// - 番剧 / 国创 / 纪录片走 `/x/web-interface/newlist_rank` 聚合子分区近 14 天播放榜（可直播 `bvid`）；
-    /// - `rid == 0` 走全站 `ranking/v2`。
-    func partitionVideos(rid: Int, page: Int = 1, pageSize: Int = 20) async throws -> (list: [PopularVideo], hasMore: Bool) {
-        if let regionV2ID = BiliZones.regionV2ID(for: rid) {
-            await APIClient.shared.ensureFingerprint()
-            let data: RegionFeedRcmdData = try await APIClient.shared.get(
-                "/x/web-interface/region/feed/rcmd",
-                query: [
-                    "display_id": "\(max(page, 1))",
-                    "request_cnt": "\(pageSize)",
-                    "from_region": "\(regionV2ID)",
-                ]
-            )
-            let list = (data.archives ?? []).compactMap { $0.toPopularVideo() }
-            return (list, !list.isEmpty)
-        }
-
+    /// - 全部 17 个主分区走 `/x/web-interface/newlist_rank` 聚合子分区按时间窗口（默认近 3 天，
+    ///   番剧/纪录片保底 7 天）实时排序，彻底杜绝旧 `ranking/v2` 停更及 `region/feed/rcmd` 混入旧视频；
+    /// - `rid == 0` 走全站 `ranking/v2`（仍在实时更新）。
+    func partitionVideos(rid: Int,
+                         days: Int = 3,
+                         page: Int = 1,
+                         pageSize: Int = 20) async throws -> (list: [PopularVideo], hasMore: Bool) {
         if let subIDs = BiliZones.hotRankSubCategoryIDs(for: rid) {
-            let (timeFrom, timeTo) = Self.recentDateWindow(days: 14)
-            let perSubSize = max(pageSize / subIDs.count + 4, 12)
+            let effectiveDays = max(days, BiliZones.minimumRankWindowDays(for: rid))
+            let (timeFrom, timeTo) = Self.recentDateWindow(days: effectiveDays)
+            let perSubSize = max(pageSize / subIDs.count + 4, 10)
             let results = await withTaskGroup(of: [NewlistRankItem].self) { group in
                 for cateID in subIDs {
                     group.addTask {
@@ -96,56 +86,7 @@ struct HomeService {
     }
 }
 
-// MARK: - 新版分区推荐与子分区热门榜 DTO
-
-private struct RegionFeedRcmdData: Decodable {
-    let archives: [RegionFeedArchive]?
-}
-
-private struct RegionFeedArchive: Decodable {
-    let aid: Int?
-    let bvid: String?
-    let cid: Int?
-    let title: String?
-    let cover: String?
-    let duration: Int?
-    let pubdate: Int?
-    let stat: RegionStat?
-    let author: RegionAuthor?
-
-    struct RegionStat: Decodable {
-        let view: Int?
-        let like: Int?
-        let danmaku: Int?
-    }
-
-    struct RegionAuthor: Decodable {
-        let mid: Int?
-        let name: String?
-    }
-
-    func toPopularVideo() -> PopularVideo? {
-        guard let bvid, !bvid.isEmpty else { return nil }
-        return PopularVideo(
-            aid: aid,
-            bvid: bvid,
-            cid: cid,
-            title: title,
-            pic: cover,
-            duration: duration,
-            pubdate: pubdate,
-            owner: author.map { Owner(mid: $0.mid ?? 0, name: $0.name ?? "未知UP主", face: nil) },
-            stat: stat.map {
-                Stat(view: $0.view ?? 0,
-                     danmaku: $0.danmaku ?? 0,
-                     like: $0.like ?? 0,
-                     coin: nil,
-                     favorite: nil,
-                     reply: nil)
-            }
-        )
-    }
-}
+// MARK: - 子分区热门榜 DTO
 
 private struct NewlistRankData: Decodable {
     let result: [NewlistRankItem]?

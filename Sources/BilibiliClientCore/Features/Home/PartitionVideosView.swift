@@ -1,16 +1,30 @@
 import SwiftUI
 
-/// 分区视频页：
-/// - UGC 主分区接入新版 `region/feed/rcmd`（实时更新、下拉换一批、底部无限翻页）；
-/// - 番剧 / 国创 / 纪录片接入 `newlist_rank` 聚合近 14 天播放榜（带排行序号）；
-/// - 全站（rid=0）走 `ranking/v2`。
+/// 分区热门榜页：全 17 个主分区聚合子分区 `newlist_rank`，严格按近 3 天 / 近 7 天 / 近 30 天
+/// 播放量排序，彻底消除旧版停更及推荐流混入数月前旧视频的问题。
 struct PartitionVideosView: View {
     let zone: BiliZone
+
+    private enum RankWindow: Int, CaseIterable, Identifiable {
+        case days3 = 3
+        case days7 = 7
+        case days30 = 30
+
+        var id: Int { rawValue }
+        var title: String {
+            switch self {
+            case .days3: return "近 3 天"
+            case .days7: return "近 7 天"
+            case .days30: return "近 30 天"
+            }
+        }
+    }
 
     /// 所在标签是否可见（见 `\.isTabVisible`）：隐藏页不声明工具栏条目，
     /// 否则 keep-alive 下会合并进当前窗口（多出刷新按钮）。
     @Environment(\.isTabVisible) private var isTabVisible
     @AppStorage("videoDisplayMode") private var displayMode = VideoDisplayMode.card
+    @State private var window: RankWindow = .days3
     @State private var videos: [PopularVideo] = []
     @State private var page = 1
     @State private var hasMore = true
@@ -22,10 +36,6 @@ struct PartitionVideosView: View {
     @State private var errorMessage: String?
     @State private var refreshNotice: RefreshNotice?
 
-    private var isRankedZone: Bool {
-        BiliZones.isRanked(rid: zone.id)
-    }
-
     private var usableVideos: [PopularVideo] {
         videos.filter { !($0.bvid ?? "").isEmpty }
     }
@@ -33,6 +43,17 @@ struct PartitionVideosView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                if zone.id != 0 {
+                    Picker("时间范围", selection: $window) {
+                        ForEach(RankWindow.allCases) { item in
+                            Text(item.title).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: 300)
+                }
+
                 // 与其余列表页同一套判据：只有「正在加载/出错且手上没内容」才换掉列表，
                 // 否则下拉刷新会把已有内容整页吃掉、刷新失败还会覆盖成错误页。
                 if isLoading && videos.isEmpty {
@@ -42,8 +63,7 @@ struct PartitionVideosView: View {
                         await load()
                     }
                 } else if usableVideos.isEmpty {
-                    EmptyStateView(title: isRankedZone ? "该分区暂无热门视频" : "该分区暂无推荐视频",
-                                   systemImage: isRankedZone ? "chart.bar" : "play.rectangle")
+                    EmptyStateView(title: "该时间范围内暂无热门视频", systemImage: "chart.bar")
                         .frame(maxWidth: .infinity, minHeight: 160)
                 } else {
                     VideoFeedLayout(mode: displayMode, usesHomeCustomColumns: true) {
@@ -57,7 +77,7 @@ struct PartitionVideosView: View {
                                     duration: video.duration ?? 0,
                                     ownerName: video.owner?.name ?? "",
                                     viewCount: video.stat?.view ?? 0,
-                                    rank: isRankedZone ? (index + 1) : nil
+                                    rank: index + 1
                                 )
                                 .equatable()
                             }
@@ -76,9 +96,7 @@ struct PartitionVideosView: View {
                                 MediaListRow(
                                     coverURL: video.pic ?? "",
                                     title: video.title ?? "未知标题",
-                                    line2: isRankedZone
-                                        ? "#\(index + 1) \(video.owner?.name ?? "未知UP主")"
-                                        : (video.owner?.name ?? "未知UP主"),
+                                    line2: "#\(index + 1) \(video.owner?.name ?? "未知UP主")",
                                     line3: "播放 \(Formatters.count(video.stat?.view ?? 0))",
                                     durationText: Formatters.duration(video.duration ?? 0)
                                 )
@@ -122,13 +140,19 @@ struct PartitionVideosView: View {
             }
         }
         #endif
-        .navigationTitle(isRankedZone ? "\(zone.name) 热门榜" : zone.name)
+        .navigationTitle("\(zone.name) 热门榜")
         // iOS 15 默认会按大标题排版，标题区吃掉近百 pt；压成 inline
         .modifier(InlineNavTitle())
         .autoLoadMore { await loadMore() }
         .feedRefreshable { await refresh() }
         .refreshNoticeOverlay($refreshNotice)
         .homeFeedPinchZoom(enabled: displayMode == .card)
+        .biliOnChange(of: window) { _, _ in
+            videos = []
+            page = 1
+            hasMore = true
+            Task { await load(force: true) }
+        }
         .task {
             guard !hasLoaded else { return }
             await load()
@@ -140,19 +164,21 @@ struct PartitionVideosView: View {
         loadToken &+= 1
         let token = loadToken
         let hadItems = !videos.isEmpty
-        // 推荐流分区下拉刷新递增 display_id，每次都换全新一批内容；榜单分区重拉第 1 页最新榜
-        let nextPage = isRankedZone ? 1 : (page + 1)
+        let targetDays = window.rawValue
         isLoading = !hadItems
         isLoadingMore = false
         loadMoreFailed = false
         errorMessage = nil
         do {
-            let result = try await HomeService().partitionVideos(rid: zone.id, page: nextPage, pageSize: 20)
+            let result = try await HomeService().partitionVideos(rid: zone.id,
+                                                                 days: targetDays,
+                                                                 page: 1,
+                                                                 pageSize: 20)
             guard token == loadToken else { return }
             if !result.list.isEmpty || !hadItems {
                 videos = result.list
                 BiliImages.prefetch(result.list.map(\.pic), variant: .card)
-                page = nextPage
+                page = 1
                 hasMore = result.hasMore
                 if !result.list.isEmpty {
                     RefreshHaptics.succeeded()
@@ -172,9 +198,8 @@ struct PartitionVideosView: View {
         }
     }
 
-    private func load() async {
-        // 单飞 + 「已尝试过」即置位（见直播页注释）
-        guard !isLoading else { return }
+    private func load(force: Bool = false) async {
+        guard force || !isLoading else { return }
         hasLoaded = true
         isLoading = true
         isLoadingMore = false
@@ -182,8 +207,12 @@ struct PartitionVideosView: View {
         errorMessage = nil
         loadToken &+= 1
         let token = loadToken
+        let targetDays = window.rawValue
         do {
-            let result = try await HomeService().partitionVideos(rid: zone.id, page: 1, pageSize: 20)
+            let result = try await HomeService().partitionVideos(rid: zone.id,
+                                                                 days: targetDays,
+                                                                 page: 1,
+                                                                 pageSize: 20)
             guard token == loadToken else { return }
             videos = result.list
             BiliImages.prefetch(result.list.map(\.pic), variant: .card)
@@ -204,8 +233,12 @@ struct PartitionVideosView: View {
         loadMoreFailed = false
         let token = loadToken
         let nextPage = page + 1
+        let targetDays = window.rawValue
         do {
-            let result = try await HomeService().partitionVideos(rid: zone.id, page: nextPage, pageSize: 20)
+            let result = try await HomeService().partitionVideos(rid: zone.id,
+                                                                 days: targetDays,
+                                                                 page: nextPage,
+                                                                 pageSize: 20)
             guard token == loadToken else { return }
             let fresh = videos.appendUnique(result.list)
             BiliImages.prefetch(fresh.map(\.pic), variant: .card)

@@ -1147,41 +1147,37 @@ enum BiliZones {
         BiliZone(id: 177, name: "纪录片", icon: "camera"),
     ]
 
-    /// 旧版 `rid` → B 站新版分区推荐接口 `from_region` ID 映射。
-    /// 旧 `/x/web-interface/ranking/v2?rid=旧ID` 已于 2025 年 4 月停更（纪录片停在 2020 年）。
-    static func regionV2ID(for rid: Int) -> Int? {
-        switch rid {
-        case 1: return 1005    // 动画
-        case 3: return 1003    // 音乐
-        case 129: return 1004  // 舞蹈
-        case 4: return 1008    // 游戏
-        case 36: return 1010   // 知识
-        case 188: return 1012  // 科技
-        case 234: return 1018  // 运动
-        case 223: return 1013  // 汽车
-        case 160: return 1029  // 生活
-        case 211: return 1020  // 美食
-        case 217: return 1024  // 动物
-        case 119: return 1007  // 鬼畜
-        case 5: return 1002    // 娱乐
-        case 181: return 1001  // 影视
-        default: return nil
-        }
-    }
-
-    /// 番剧 / 国创 / 纪录片无独立 `from_region` 推荐流，改用 `newlist_rank` 聚合子分区近 14 天播放榜。
+    /// 全 17 个主分区对应的子分区 ID（用于 `newlist_rank` 按时间窗口拉取最新高播热门榜）。
+    /// 注：旧 `ranking/v2?rid=旧ID` 已停更于 2025-04；`region/feed/rcmd` 会混入 1~5 个月前的旧视频。
     static func hotRankSubCategoryIDs(for rid: Int) -> [Int]? {
         switch rid {
+        case 1: return [27, 24, 25]      // 动画：综合 + MAD·AMV + MMD·3D
         case 13: return [33, 32]         // 番剧：连载动画 + 完结动画
         case 167: return [153, 168]      // 国创：国产动画 + 国产原创相关
+        case 3: return [130, 31, 28]     // 音乐：综合 + 翻唱 + 原创
+        case 129: return [20, 154]       // 舞蹈：宅舞 + 综合
+        case 4: return [17, 172, 171]    // 游戏：单机 + 手机游戏 + 电子竞技
+        case 36: return [201, 228, 207]  // 知识：科学科普 + 人文历史 + 财经商业
+        case 188: return [95, 230, 231]  // 科技：数码 + 软件应用 + 计算机技术
+        case 234: return [235, 236, 164] // 运动：篮球 + 足球 + 健身
+        case 223: return [176, 227]      // 汽车：赛车 + 购车攻略
+        case 160: return [21, 138, 250]  // 生活：日常 + 搞笑 + 出行
+        case 211: return [76, 212, 215]  // 美食：制作 + 侦探 + 记录
+        case 217: return [218, 219, 222] // 动物：喵星人 + 汪星人 + 野生动物
+        case 119: return [22, 26, 126]   // 鬼畜：调教 + 音MAD + 人力VOCALOID
+        case 5: return [71, 241]         // 娱乐：综艺 + 娱乐杂谈
+        case 181: return [182, 183]      // 影视：影视杂谈 + 影视剪辑
         case 177: return [180, 178, 37]  // 纪录片：社会·美食·旅行 + 科学·探索·自然 + 人文·历史
         default: return nil
         }
     }
 
-    /// 该分区是否为「近期热门榜」形态（仅番剧/国创/纪录片与全站显示排行序号）。
-    static func isRanked(rid: Int) -> Bool {
-        rid == 0 || hotRankSubCategoryIDs(for: rid) != nil
+    /// 番剧与纪录片多为周更，最短时间窗口保底 7 天，避免 3 天窗口混入低播搬运。
+    static func minimumRankWindowDays(for rid: Int) -> Int {
+        switch rid {
+        case 13, 177: return 7
+        default: return 3
+        }
     }
 }
 
