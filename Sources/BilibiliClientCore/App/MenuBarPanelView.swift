@@ -4,6 +4,8 @@ import SwiftUI
 public struct MenuBarPanelView: View {
     @ObservedObject var session: SessionStore
     @ObservedObject var router: AppRouter
+    @ObservedObject private var mediaCenter = SystemMediaCenter.shared
+    @ObservedObject private var downloads = DownloadManager.shared
 
     public init(session: SessionStore, router: AppRouter) {
         self.session = session
@@ -25,8 +27,16 @@ public struct MenuBarPanelView: View {
     public var body: some View {
         VStack(spacing: 0) {
             header
+            if let playing = mediaCenter.nowPlayingSnapshot {
+                Divider()
+                miniPlayerBar(playing)
+            }
             Divider()
             list
+            if !downloads.activeTasks.isEmpty {
+                Divider()
+                activeDownloadsBar
+            }
         }
         .frame(width: 380, height: 540)
         .preferredColorScheme(appearance.colorScheme)
@@ -45,6 +55,91 @@ public struct MenuBarPanelView: View {
     }
 
     // MARK: - 顶部用户信息
+
+    private func miniPlayerBar(_ snapshot: SystemMediaCenter.NowPlayingSnapshot) -> some View {
+        HStack(spacing: 10) {
+            if let artURL = snapshot.artworkURL {
+                RemoteImage(url: artURL, variant: .card)
+                    .frame(width: 44, height: 28)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            } else {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(width: 44, height: 28)
+                    .overlay {
+                        Image(systemName: snapshot.isLive ? "dot.radiowaves.left.and.right" : "play.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(snapshot.title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                Text(snapshot.isLive ? "直播中 · \(snapshot.artist)" : snapshot.artist)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                mediaCenter.toggleActivePlayback()
+            } label: {
+                Image(systemName: snapshot.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 26, height: 26)
+                    .background(Color.primary.opacity(0.08), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help(snapshot.isPlaying ? "暂停" : "播放")
+
+            Button {
+                router.openMain()
+            } label: {
+                Image(systemName: "arrow.up.right.square")
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .help("回到播放界面")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color.accentColor.opacity(0.06))
+    }
+
+    private var activeDownloadsBar: some View {
+        let count = downloads.activeTasks.count
+        let speed = downloads.activeSpeeds.values.reduce(0, +)
+        return Button {
+            router.openMain()
+            NotificationCenter.default.post(name: .biliSelectSidebarIndex, object: 8)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .foregroundStyle(Color.accentColor)
+                Text("正在缓存 \(count) 个视频")
+                    .font(.caption.weight(.medium))
+                Spacer()
+                if speed > 0 {
+                    Text(DownloadFormat.speed(speed))
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
 
     private var header: some View {
         HStack(spacing: 12) {

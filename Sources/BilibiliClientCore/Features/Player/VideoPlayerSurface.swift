@@ -63,6 +63,13 @@ struct VideoPlayerSurface: View {
         config.currentQualityId = playerController.currentQualityId
         config.sponsorMarkers = playerController.sponsorMarkers
         config.sponsorNotice = playerController.sponsorNotice
+        config.onlineText = playerController.onlineText
+        config.subtitles = subtitles
+        config.currentSubtitleId = currentSubtitleId
+        config.subtitleCues = subtitleCues
+        config.chapters = chapters
+        config.danmakuHeatmap = danmakuHeatmap
+        config.onSelectSubtitle = onSelectSubtitle
         config.onSponsorUndo = { playerController.undoSponsorAction() }
         config.onSponsorDismiss = { playerController.dismissSponsorNotice() }
         config.onTogglePlay = { playerController.togglePlay() }

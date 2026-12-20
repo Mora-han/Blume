@@ -347,8 +347,11 @@ extension VideoDetailView {
             controller?.onCloseRequested = nil
             controller?.close()
         }
+        let title = detail?.view.title ?? "视频播放"
+        let ratio = effectiveAspectRatio
         controller.present(frame: frame,
-                           title: "视频播放",
+                           title: title,
+                           aspectRatio: ratio,
                            content: AnyView(surface()))
     }
 
@@ -382,8 +385,10 @@ extension VideoDetailView {
         PlaybackMenuState.shared.bind(
             danmakuEnabled: danmakuEnabled,
             isDetached: playbackWindow.isDetached,
+            isAlwaysOnTop: playbackWindow.isAlwaysOnTop,
             toggleDanmaku: { danmakuEnabled.toggle() },
-            toggleDetach: { toggleDetach() }
+            toggleDetach: { toggleDetach() },
+            toggleAlwaysOnTop: { playbackWindow.toggleAlwaysOnTop() }
         )
     }
 

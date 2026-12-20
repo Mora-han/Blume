@@ -252,13 +252,47 @@ final class DanmakuPlayerView: AVPlayerView {
         switch event.type {
         case .keyDown:
             switch event.keyCode {
-            case 49:  // 空格
+            case 49, 40:  // 空格 / K：播放或暂停
                 guard !event.isARepeat else { return true }
-                onSpace?()
+                controlsModel.togglePlay(showFeedback: true)
+                return true
+            case 46:  // M：静音
+                guard !event.isARepeat else { return true }
+                controlsModel.toggleMute()
+                return true
+            case 126:  // ↑：音量 +5%
+                controlsModel.adjustVolume(by: 0.05)
+                return true
+            case 125:  // ↓：音量 -5%
+                controlsModel.adjustVolume(by: -0.05)
+                return true
+            case 38:  // J：快退 15s
+                guard !event.isARepeat, !controlsModel.isLive else { return true }
+                controlsModel.skip(by: -15)
+                return true
+            case 37:  // L：快进 15s
+                guard !event.isARepeat, !controlsModel.isLive else { return true }
+                controlsModel.skip(by: 15)
+                return true
+            case 6:  // Z：重置 1.0× 倍速
+                guard !event.isARepeat, !controlsModel.isLive else { return true }
+                controlsModel.setSpeed(1.0, showFeedback: true)
+                return true
+            case 7:  // X：减速一档
+                guard !event.isARepeat, !controlsModel.isLive else { return true }
+                controlsModel.stepSpeed(delta: -1)
+                return true
+            case 8:  // C：加速一档
+                guard !event.isARepeat, !controlsModel.isLive else { return true }
+                controlsModel.stepSpeed(delta: 1)
+                return true
+            case 53:  // Esc：全屏时退出全屏
+                guard isNativeFullscreen else { return false }
+                performToggleFullscreen()
                 return true
             case 123:  // ←
                 guard !event.isARepeat, !controlsModel.isLive else { return true }
-                onSkip?(-15)
+                controlsModel.skip(by: -15)
                 return true
             case 124:  // →
                 // 按住期间的自动重复不重置长按计时
@@ -283,7 +317,7 @@ final class DanmakuPlayerView: AVPlayerView {
             if holdTriggered {
                 endFastForward()
             } else {
-                onSkip?(15)
+                controlsModel.skip(by: 15)
             }
             rightKeyHeld = false
             holdTriggered = false

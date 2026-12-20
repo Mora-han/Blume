@@ -21,17 +21,19 @@ import SwiftUI
 /// （与上游的差异：没有数字徽标——本 App 暂无角标场景，需要时再补。）
 struct SourceListSidebar<Value: Hashable>: NSViewRepresentable {
     struct Row: Identifiable, Equatable {
-        init(id: String, value: Value, title: String, systemImage: String) {
+        init(id: String, value: Value, title: String, systemImage: String, badge: String? = nil) {
             self.id = id
             self.value = value
             self.title = title
             self.systemImage = systemImage
+            self.badge = badge
         }
 
         let id: String
         let value: Value
         let title: String
         let systemImage: String
+        let badge: String?
     }
 
     /// 分组标题行的复用标识。
@@ -139,7 +141,7 @@ struct SourceListSidebar<Value: Hashable>: NSViewRepresentable {
 
         private func signature(of sections: [Section]) -> String {
             sections.map { section in
-                section.title + "|" + section.rows.map { "\($0.id)~\($0.title)~\($0.systemImage)" }.joined(separator: ";")
+                section.title + "|" + section.rows.map { "\($0.id)~\($0.title)~\($0.systemImage)~\($0.badge ?? "")" }.joined(separator: ";")
             }.joined(separator: "/")
         }
 
@@ -195,7 +197,7 @@ struct SourceListSidebar<Value: Hashable>: NSViewRepresentable {
             case let .item(entry):
                 let cell = tableView.makeView(withIdentifier: SidebarItemCell.identifier, owner: nil) as? SidebarItemCell ?? SidebarItemCell()
                 cell.identifier = SidebarItemCell.identifier
-                cell.configure(title: entry.title, systemImage: entry.systemImage)
+                cell.configure(title: entry.title, systemImage: entry.systemImage, badge: entry.badge)
                 return cell
             }
         }
@@ -244,6 +246,7 @@ private final class SidebarItemCell: NSTableCellView {
 
     private let sidebarImageView = NSImageView()
     private let sidebarTextField = NSTextField(labelWithString: "")
+    private let badgeField = NSTextField(labelWithString: "")
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -262,16 +265,39 @@ private final class SidebarItemCell: NSTableCellView {
 
         sidebarTextField.lineBreakMode = .byTruncatingTail
 
+        badgeField.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        badgeField.textColor = .secondaryLabelColor
+        badgeField.alignment = .center
+        badgeField.wantsLayer = true
+        badgeField.layer?.cornerRadius = 7
+        badgeField.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
+        badgeField.isHidden = true
+        badgeField.translatesAutoresizingMaskIntoConstraints = false
+
         addSubview(sidebarImageView)
         addSubview(sidebarTextField)
+        addSubview(badgeField)
+
+        NSLayoutConstraint.activate([
+            badgeField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            badgeField.centerYAnchor.constraint(equalTo: centerYAnchor),
+            badgeField.widthAnchor.constraint(greaterThanOrEqualToConstant: 18),
+            badgeField.heightAnchor.constraint(equalToConstant: 15),
+        ])
 
         imageView = sidebarImageView
         textField = sidebarTextField
     }
 
-    func configure(title: String, systemImage: String) {
+    func configure(title: String, systemImage: String, badge: String?) {
         sidebarTextField.stringValue = title
         sidebarImageView.image = NSImage(systemSymbolName: systemImage, accessibilityDescription: title)
+        if let badge, !badge.isEmpty {
+            badgeField.stringValue = " \(badge) "
+            badgeField.isHidden = false
+        } else {
+            badgeField.isHidden = true
+        }
     }
 }
 #endif

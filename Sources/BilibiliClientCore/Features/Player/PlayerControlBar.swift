@@ -8,10 +8,6 @@ import SwiftUI
 // MARK: - 配置
 
 /// 自绘控制栏的输入：展示所需状态 + 宿主动作闭包。
-///
-/// 由 SwiftUI 播放组件在每次更新时整体推给 `PlayerBarModel.apply(_:)`
-/// （与 `PlayerSurfaceView.updateNSView` 同一条路径）。
-/// 全屏与画中画不在此处：它们要直接操作 `AVPlayerView`，由 `DanmakuPlayerView` 自己接。
 struct PlayerBarConfig {
     /// 直播流没有时间轴，改显示"直播"徽标
     var isLive = false
@@ -26,6 +22,17 @@ struct PlayerBarConfig {
     var sponsorMarkers: [SponsorMarker] = []
     /// 空降提示卡片；nil = 不显示
     var sponsorNotice: SponsorNotice?
+    /// 在线人数文案（如 "9.4万+"）
+    var onlineText: String?
+    /// CC 外挂字幕轨道列表与当前选中轨
+    var subtitles: [VideoSubtitleTrack] = []
+    var currentSubtitleId: String?
+    var subtitleCues: [VideoSubtitleCue] = []
+    /// 视频章节列表
+    var chapters: [VideoChapter] = []
+    /// 官方 PBP / 弹幕密度归一化曲线（0...1）
+    var danmakuHeatmap: [CGFloat] = []
+    var onSelectSubtitle: @MainActor (VideoSubtitleTrack?) -> Void = { _ in }
     var onSponsorUndo: @MainActor () -> Void = {}
     var onSponsorDismiss: @MainActor () -> Void = {}
     var onTogglePlay: @MainActor () -> Void = {}
@@ -33,19 +40,14 @@ struct PlayerBarConfig {
     var onSkip: @MainActor (Double) -> Void = { _ in }
     var onToggleDanmaku: @MainActor () -> Void = {}
     var onSelectQuality: @MainActor (PlayerController.Quality) -> Void = { _ in }
-    /// 倍速变化回传宿主：把权威值同步进 `PlayerController`（iOS 页面工具行读它），
-    /// 否则控制栏显示 1.5×、页面行还停在 1×。
     var onSetSpeed: @MainActor (Float) -> Void = { _ in }
 }
 
 // MARK: - 状态中枢
 
-/// 自绘控制栏的状态中枢。
+/// macOS 自绘控制栏与字幕/OSD 状态中枢。
 ///
-/// 它由 `DanmakuPlayerView` 持有（而不是 SwiftUI 侧）：控制栏必须活在
-/// `AVPlayerView.contentOverlayView` 里，才能跟着播放器一起被系统搬进全屏窗口。
-/// 时间/播放状态按 0.25s 节拍从 `AVPlayer` 读取，只刷新这个小对象，
-/// 不往播放页 body 发布，避免整页重算（与 PlayerController 的取舍一致）。
+/// 改用 `AVPlayer.addPeriodicTimeObserver`（仅在窗口可见时运行），替代原先切走标签仍 4Hz 空转的 Timer。
 @MainActor
 final class PlayerBarModel: ObservableObject {
     // MARK: 宿主推入的状态
@@ -54,11 +56,14 @@ final class PlayerBarModel: ObservableObject {
     @Published private(set) var danmakuEnabled = true
     @Published private(set) var qualities: [PlayerController.Quality] = []
     @Published private(set) var currentQualityId: Int?
-    /// 空降助手标记：跟着宿主推入的配置更新，不在节拍里重算。
     @Published private(set) var sponsorMarkers: [SponsorMarker] = []
-    /// 空降提示卡片：同样由宿主推入。
     @Published private(set) var sponsorNotice: SponsorNotice?
-    /// 画中画入口是否可用（AVKit 未提供该入口时隐藏按钮）
+    @Published private(set) var onlineText: String?
+    @Published private(set) var subtitles: [VideoSubtitleTrack] = []
+    @Published private(set) var currentSubtitleId: String?
+    @Published private(set) var chapters: [VideoChapter] = []
+    @Published private(set) var danmakuHeatmap: [CGFloat] = []
+    @Published private(set) var activeSubtitleText: String?
     @Published var supportsPictureInPicture = false
 
     // MARK: 从 AVPlayer 读出的状态
@@ -67,45 +72,87 @@ final class PlayerBarModel: ObservableObject {
     @Published private(set) var isPlaying = false
     @Published private(set) var isFullscreen = false
     @Published private(set) var speed: Float = 1
+    @Published private(set) var volume: Float = 1
+    @Published private(set) var isMuted = false
 
     // MARK: 交互状态
     @Published private(set) var isScrubbing = false
     @Published private(set) var scrubPreview: Double?
+    @Published private(set) var hoverFraction: Double?
     @Published private(set) var isBarVisible = true
-    /// 弹幕设置弹层打开中：控制栏不自动收起
     @Published private(set) var isPanelOpen = false
+    @Published private(set) var osdText: String?
+    @Published private(set) var osdSymbol: String?
 
-    /// 鼠标不动多久后收起控制栏（播放中才收）
+    private static let volumeKey = "macPlayerVolume"
     private static let hideDelay: Double = 2.5
 
     var onToggleFullscreen: @MainActor () -> Void = {}
     var onTogglePictureInPicture: @MainActor () -> Void = {}
+    var onSponsorUndo: @MainActor () -> Void = {}
+    var onSponsorDismiss: @MainActor () -> Void = {}
 
     private var config = PlayerBarConfig()
+    private var subtitleCues: [VideoSubtitleCue] = []
     private weak var player: AVPlayer?
-    private var tickTimer: Timer?
+    private weak var observedPlayer: AVPlayer?
+    private var timeObserverToken: Any?
+    private var statusObservation: NSKeyValueObservation?
     private var hideTask: Task<Void, Never>?
+    private var osdTask: Task<Void, Never>?
     private var hoveringBar = false
+    private var isInWindow = false
+    private var lastNonZeroVolume: Float = 1
+
+    init() {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: Self.volumeKey) != nil {
+            let saved = Float(defaults.double(forKey: Self.volumeKey))
+            let clamped = min(max(saved, 0), 1)
+            volume = clamped
+            if clamped > 0.01 { lastNonZeroVolume = clamped }
+        }
+    }
 
     // MARK: - 生命周期
 
-    /// 绑定播放器并启动节拍；仅在切换为新 player 时刷新并唤醒控制栏。
     func bind(player: AVPlayer?) {
         let changed = self.player !== player
         if changed {
+            detachTimeObserver()
             self.player = player
             if let player {
                 player.biliDefaultRate = speed
+                player.volume = isMuted ? 0 : volume
+                player.isMuted = isMuted
             }
         }
-        startTicking()
+        if isInWindow {
+            attachTimeObserverIfNeeded()
+        }
         if changed {
             refresh()
             pokeActivity()
         }
     }
 
-    /// 宿主每次 SwiftUI 更新时推入的配置
+    func setFullscreen(_ fullscreen: Bool) {
+        isFullscreen = fullscreen
+        pokeActivity()
+    }
+
+    func setInWindow(_ inWindow: Bool) {
+        isInWindow = inWindow
+        if inWindow {
+            attachTimeObserverIfNeeded()
+            refresh()
+        } else {
+            hideTask?.cancel()
+            hideTask = nil
+            detachTimeObserver()
+        }
+    }
+
     func apply(_ config: PlayerBarConfig) {
         self.config = config
         if isLive != config.isLive { isLive = config.isLive }
@@ -118,35 +165,52 @@ final class PlayerBarModel: ObservableObject {
         if qualities != config.qualities { qualities = config.qualities }
         if currentQualityId != config.currentQualityId { currentQualityId = config.currentQualityId }
         if abs(speed - config.speed) > 0.01 { speed = config.speed }
-        if sponsorMarkers != config.sponsorMarkers {
-            sponsorMarkers = config.sponsorMarkers
+        if sponsorMarkers != config.sponsorMarkers { sponsorMarkers = config.sponsorMarkers }
+        if sponsorNotice != config.sponsorNotice { sponsorNotice = config.sponsorNotice }
+        if onlineText != config.onlineText { onlineText = config.onlineText }
+        if subtitles != config.subtitles { subtitles = config.subtitles }
+        if currentSubtitleId != config.currentSubtitleId { currentSubtitleId = config.currentSubtitleId }
+        if subtitleCues != config.subtitleCues {
+            subtitleCues = config.subtitleCues
+            updateSubtitleCaption(at: position)
         }
-        if sponsorNotice != config.sponsorNotice {
-            sponsorNotice = config.sponsorNotice
+        if chapters != config.chapters { chapters = config.chapters }
+        if danmakuHeatmap != config.danmakuHeatmap { danmakuHeatmap = config.danmakuHeatmap }
+    }
+
+    private func attachTimeObserverIfNeeded() {
+        guard timeObserverToken == nil, let player else { return }
+        observedPlayer = player
+        let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
+        timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refresh()
+            }
+        }
+        statusObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] _, _ in
+            Task { @MainActor in
+                self?.refresh()
+            }
         }
     }
 
-    /// 空降卡片上的动作（由宿主接线到 PlayerController）
-    var onSponsorUndo: @MainActor () -> Void = {}
-    var onSponsorDismiss: @MainActor () -> Void = {}
-
-    func setFullscreen(_ fullscreen: Bool) {
-        isFullscreen = fullscreen
-        pokeActivity()
-    }
-
-    private func startTicking() {
-        guard tickTimer == nil else { return }
-        // 0.25s 足够让时间码与进度条看起来连续，又不至于频繁刷新
-        tickTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+    private func detachTimeObserver() {
+        if let token = timeObserverToken {
+            observedPlayer?.removeTimeObserver(token)
+            timeObserverToken = nil
         }
+        observedPlayer = nil
+        statusObservation?.invalidate()
+        statusObservation = nil
     }
 
     deinit {
         hideTask?.cancel()
-        tickTimer?.invalidate()
-        tickTimer = nil
+        osdTask?.cancel()
+        if let token = timeObserverToken {
+            observedPlayer?.removeTimeObserver(token)
+        }
+        statusObservation?.invalidate()
     }
 
     private func refresh() {
@@ -156,19 +220,17 @@ final class PlayerBarModel: ObservableObject {
             isPlaying = playing
         }
         if !playing, !isScrubbing, !isBarVisible {
-            // 暂停时控制栏常驻，避免找不到播放键
             isBarVisible = true
         }
-        // 控制栏隐藏时不刷新时间轴状态，消除后台 4Hz 无效重绘
-        guard isBarVisible || isScrubbing else { return }
         let seconds = player.currentTime().seconds
-        if seconds.isFinite, !isScrubbing {
+        if seconds.isFinite {
             let clamped = max(seconds, 0)
-            if abs(position - clamped) >= 0.05 {
+            updateSubtitleCaption(at: clamped)
+            if (isBarVisible || isScrubbing), !isScrubbing, abs(position - clamped) >= 0.05 {
                 position = clamped
             }
         }
-        if let item = player.currentItem {
+        if (isBarVisible || isScrubbing), let item = player.currentItem {
             let total = item.duration.seconds
             let normalized = (total.isFinite && total > 0) ? total : 0
             if abs(duration - normalized) >= 0.05 {
@@ -177,33 +239,42 @@ final class PlayerBarModel: ObservableObject {
         }
     }
 
-    // MARK: - 控制栏显隐
+    private func updateSubtitleCaption(at seconds: Double) {
+        let next = VideoMetaService.activeCueText(in: subtitleCues, at: seconds)
+        if activeSubtitleText != next {
+            activeSubtitleText = next
+        }
+    }
 
-    /// 鼠标在播放区里动了：显示控制栏并重新计时收起
+    // MARK: - 控制栏显隐与 OSD
+
     func pokeActivity() {
-        isBarVisible = true
+        if !isBarVisible { isBarVisible = true }
         hideTask?.cancel()
         hideTask = Task { @MainActor [weak self] in
-            await Task.biliSleep(seconds: 2.5)
+            await Task.biliSleep(seconds: Self.hideDelay)
             guard !Task.isCancelled else { return }
             self?.hideIfIdle()
         }
     }
 
-    /// 鼠标离开播放区：播放中就立刻收起
     func mouseLeftPlayer() {
+        hoverFraction = nil
         hideTask?.cancel()
         hideTask = nil
         hideIfIdle()
     }
 
-    /// 指针悬停在控制栏上：不收起
     func setHoveringBar(_ hovering: Bool) {
         hoveringBar = hovering
+        if !hovering { hoverFraction = nil }
         if hovering { pokeActivity() }
     }
 
-    /// 弹幕设置弹层开合：打开期间控制栏保持可见
+    func setHoverFraction(_ fraction: Double?) {
+        hoverFraction = fraction.map { min(max($0, 0), 1) }
+    }
+
     func setPanelOpen(_ open: Bool) {
         isPanelOpen = open
         pokeActivity()
@@ -212,19 +283,38 @@ final class PlayerBarModel: ObservableObject {
     private func hideIfIdle() {
         guard isPlaying, !isScrubbing, !hoveringBar, !isPanelOpen else { return }
         isBarVisible = false
+        if isFullscreen {
+            NSCursor.setHiddenUntilMouseMoves(true)
+        }
+    }
+
+    func showOSD(_ text: String, systemImage: String) {
+        osdTask?.cancel()
+        osdSymbol = systemImage
+        withAnimation(.snappy(duration: 0.16)) {
+            osdText = text
+        }
+        osdTask = Task { @MainActor [weak self] in
+            await Task.biliSleep(seconds: 0.95)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                self?.osdText = nil
+                self?.osdSymbol = nil
+            }
+        }
     }
 
     // MARK: - 播放控制
 
-    /// 是否画进度排（时间轴）。判据**只能是 `isLive`**：点播视频加载时
-    /// `duration` 还是 0，捎带它会让加载中的视频掉进直播排版（红点 +「直播」），
-    /// 加载完再跳回进度条。进度条对 `duration == 0` 本身是安全的。
     var hasTimeline: Bool { !isLive }
-    /// 进度条上显示的时间：拖动中优先显示拖到的位置
     var displayPosition: Double { scrubPreview ?? position }
 
-    func togglePlay() {
+    func togglePlay(showFeedback: Bool = false) {
         config.onTogglePlay()
+        if showFeedback {
+            let willPlay = !isPlaying
+            showOSD(willPlay ? "播放" : "暂停", systemImage: willPlay ? "play.fill" : "pause.fill")
+        }
         pokeActivity()
         Task { @MainActor [weak self] in self?.refresh() }
     }
@@ -236,7 +326,7 @@ final class PlayerBarModel: ObservableObject {
 
     func updateScrub(_ value: Double) {
         isScrubbing = true
-        scrubPreview = max(value, 0)
+        scrubPreview = min(max(value, 0), max(duration, 1))
         pokeActivity()
     }
 
@@ -251,34 +341,105 @@ final class PlayerBarModel: ObservableObject {
         pokeActivity()
     }
 
-    /// 拖动进度条时的快进快退（供快捷键复用同一入口）
-    func skip(by seconds: Double) {
-        config.onSkip(seconds)
+    func seek(to seconds: Double, showFeedback: Bool = false) {
+        let target = min(max(seconds, 0), duration > 0 ? duration : max(seconds, 0))
+        position = target
+        config.onSeek(target)
+        if showFeedback {
+            showOSD(Formatters.duration(Int(target)), systemImage: "arrow.right.to.line")
+        }
         pokeActivity()
     }
 
-    func setSpeed(_ newSpeed: Float) {
-        speed = newSpeed
-        // 同步进 PlayerController 的权威值（iOS 页面工具行读它），
-        // 两端各自持一份会导致「控制栏显示 1.5×、页面行显示 1×」。
-        config.onSetSpeed(newSpeed)
+    func skip(by seconds: Double) {
+        config.onSkip(seconds)
+        let label = seconds >= 0 ? "+\(Int(seconds))s" : "\(Int(seconds))s"
+        showOSD(label, systemImage: seconds >= 0 ? "goforward.15" : "gobackward.15")
+        pokeActivity()
+    }
+
+    func setSpeed(_ newSpeed: Float, showFeedback: Bool = false) {
+        let clamped = min(max(newSpeed, 0.5), 3.0)
+        speed = clamped
+        config.onSetSpeed(clamped)
         if let player {
-            player.biliDefaultRate = newSpeed
+            player.biliDefaultRate = clamped
             if player.timeControlStatus == .playing {
-                player.rate = newSpeed
+                player.rate = clamped
             }
         }
+        if showFeedback {
+            showOSD(PlayerController.speedText(clamped), systemImage: "gauge")
+        }
         pokeActivity()
+    }
+
+    func stepSpeed(delta: Int) {
+        let options = PlayerController.speedOptions
+        let currentIdx = options.enumerated().min(by: { abs($0.element - speed) < abs($1.element - speed) })?.offset ?? 0
+        let nextIdx = min(max(currentIdx + delta, 0), options.count - 1)
+        setSpeed(options[nextIdx], showFeedback: true)
+    }
+
+    func setVolume(_ newVolume: Float, showFeedback: Bool = false) {
+        let clamped = min(max(newVolume, 0), 1)
+        volume = clamped
+        if clamped > 0.01 {
+            lastNonZeroVolume = clamped
+            if isMuted { isMuted = false }
+        } else {
+            isMuted = true
+        }
+        player?.volume = isMuted ? 0 : clamped
+        player?.isMuted = isMuted
+        UserDefaults.standard.set(Double(clamped), forKey: Self.volumeKey)
+        if showFeedback {
+            let pct = Int((isMuted ? 0 : clamped) * 100)
+            showOSD("音量 \(pct)%", systemImage: volumeSymbolName)
+        }
+        pokeActivity()
+    }
+
+    func adjustVolume(by delta: Float) {
+        let base = isMuted ? 0 : volume
+        setVolume(base + delta, showFeedback: true)
+    }
+
+    func toggleMute() {
+        isMuted.toggle()
+        if !isMuted && volume <= 0.01 {
+            volume = lastNonZeroVolume > 0.01 ? lastNonZeroVolume : 0.8
+        }
+        player?.isMuted = isMuted
+        player?.volume = isMuted ? 0 : volume
+        showOSD(isMuted ? "静音" : "音量 \(Int(volume * 100))%", systemImage: volumeSymbolName)
+        pokeActivity()
+    }
+
+    var volumeSymbolName: String {
+        if isMuted || volume <= 0.001 { return "speaker.slash.fill" }
+        if volume < 0.35 { return "speaker.wave.1.fill" }
+        if volume < 0.7 { return "speaker.wave.2.fill" }
+        return "speaker.wave.3.fill"
     }
 
     func toggleDanmaku() {
         config.onToggleDanmaku()
         danmakuEnabled.toggle()
+        showOSD(danmakuEnabled ? "弹幕已开" : "弹幕已关",
+                systemImage: danmakuEnabled ? "text.bubble.fill" : "text.bubble")
         pokeActivity()
     }
 
     func selectQuality(_ quality: PlayerController.Quality) {
         config.onSelectQuality(quality)
+        pokeActivity()
+    }
+
+    func selectSubtitle(_ track: VideoSubtitleTrack?) {
+        currentSubtitleId = track?.id
+        config.onSelectSubtitle(track)
+        showOSD(track?.lanDoc ?? "字幕已关", systemImage: "captions.bubble")
         pokeActivity()
     }
 
@@ -293,27 +454,131 @@ final class PlayerBarModel: ObservableObject {
     }
 }
 
+// MARK: - 控制栏 + 字幕 + OSD 组合叠加视图
+
+struct PlayerOverlayChromeView: View {
+    @ObservedObject var model: PlayerBarModel
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            // 顶部左侧在线人数（仅在控制栏显现时轻柔浮现，不干扰纯净观影）
+            if model.isBarVisible, let online = model.onlineText, !online.isEmpty {
+                VStack {
+                    HStack {
+                        PlayerOnlineBadge(text: online)
+                            .padding(.top, 14)
+                            .padding(.leading, 14)
+                        Spacer()
+                    }
+                    Spacer()
+                }
+                .transition(.opacity)
+            }
+
+            // 画面中央音量 / 倍速 / 快进 OSD 玻璃胶囊
+            if let osdText = model.osdText {
+                VStack {
+                    Spacer()
+                    HStack(spacing: 8) {
+                        if let symbol = model.osdSymbol {
+                            Image(systemName: symbol)
+                                .font(.system(size: 16, weight: .semibold))
+                        }
+                        Text(osdText)
+                            .font(.system(size: 15, weight: .semibold))
+                            .monospacedDigit()
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(.black.opacity(0.62), in: Capsule(style: .continuous))
+                    .environment(\.colorScheme, .dark)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+            }
+
+            // 原生画面底部 CC 字幕浮层（常驻可见，自动随控制栏显隐避让）
+            SubtitleCaptionOverlay(
+                text: model.activeSubtitleText,
+                isFullscreen: model.isFullscreen,
+                isBarShown: model.isBarVisible
+            )
+
+            // 底部控制栏（隐藏时不挂载玻璃材质合成，大幅降低 4K/HDR GPU 开销）
+            if model.isBarVisible {
+                PlayerControlBar(model: model)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 14)
+                    .frame(maxWidth: 740)
+                    .transition(.opacity.combined(with: .offset(y: 6)))
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: model.isBarVisible)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 // MARK: - 控制栏 UI
 
-/// 自绘播放控制栏：液态玻璃胶囊，两层布局——顶部一整排是进度，下面一排是按钮。
-/// 悬停/移动鼠标时浮现，播放中闲置 2.5s 自动收起（弹幕设置打开时保持可见）。
-///
-/// 内容按"简洁优先"取舍：播放/暂停 · 倍速 · 弹幕开关 · 弹幕设置 · 画质 · 画中画 · 全屏。
-/// 直播没有时间轴，进度排整体不显示，按钮排里换成"直播"徽标。
-/// 外观随系统深浅自适应，弹幕设置卡片等弹层也跟随系统配色。
 struct PlayerControlBar: View {
     @ObservedObject var model: PlayerBarModel
     @State private var showDanmakuSettings = false
+    @State private var hoveringVolume = false
+
+    private var activePreviewFraction: Double? {
+        if model.isScrubbing, model.duration > 0 {
+            return min(max(model.displayPosition / model.duration, 0), 1)
+        }
+        return model.hoverFraction
+    }
+
+    private var previewSeconds: Double? {
+        guard model.duration > 0, let f = activePreviewFraction else { return nil }
+        return model.duration * f
+    }
+
+    private var previewChapterTitle: String? {
+        guard let seconds = previewSeconds else { return nil }
+        return VideoMetaService.activeChapter(in: model.chapters, at: seconds)?.title
+    }
 
     var body: some View {
-        VStack(spacing: 8) {
-            // 顶部一排：整排都是进度（拖动 + 两端时间）
+        VStack(spacing: 7) {
             if model.hasTimeline {
+                if let seconds = previewSeconds, (!model.danmakuHeatmap.isEmpty || previewChapterTitle != nil || model.hoverFraction != nil) {
+                    VStack(spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(Formatters.duration(Int(seconds)))
+                                .font(.caption2.weight(.semibold))
+                                .monospacedDigit()
+                            if let chapter = previewChapterTitle {
+                                Text("· \(chapter)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.85))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(.black.opacity(0.5), in: Capsule(style: .continuous))
+
+                        if !model.danmakuHeatmap.isEmpty {
+                            DanmakuHeatmapWave(values: model.danmakuHeatmap,
+                                               progress: CGFloat(activePreviewFraction ?? 0))
+                                .frame(height: 20)
+                                .padding(.horizontal, 52)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                }
+
                 progressRow
             }
 
-            // 按钮排
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Button {
                     model.togglePlay()
                 } label: {
@@ -323,13 +588,23 @@ struct PlayerControlBar: View {
                         .frame(width: 26, height: 22)
                 }
                 .controlPill()
-                .help(model.isPlaying ? "暂停（空格）" : "播放（空格）")
+                .help(model.isPlaying ? "暂停（空格 / K）" : "播放（空格 / K）")
 
-                if !model.hasTimeline {
+                if model.hasTimeline {
+                    volumeControl
+                } else {
                     liveBadge
                 }
 
-                Spacer(minLength: 10)
+                Spacer(minLength: 8)
+
+                if !model.chapters.isEmpty {
+                    chapterMenu
+                }
+
+                if !model.subtitles.isEmpty {
+                    subtitleMenu
+                }
 
                 if model.hasTimeline {
                     speedButton
@@ -383,7 +658,7 @@ struct PlayerControlBar: View {
                         .frame(width: 24, height: 22)
                 }
                 .controlPill()
-                .help(model.isFullscreen ? "退出全屏（⌘F）" : "全屏（⌘F）")
+                .help(model.isFullscreen ? "退出全屏（⌘F / Esc）" : "全屏（⌘F）")
             }
         }
         .buttonStyle(.plain)
@@ -393,7 +668,7 @@ struct PlayerControlBar: View {
         .padding(.vertical, 9)
         .background {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(.black.opacity(0.38))
+                .fill(.black.opacity(0.42))
                 .biliGlass(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .onHover { model.setHoveringBar($0) }
@@ -403,13 +678,9 @@ struct PlayerControlBar: View {
         .biliOnChange(of: showDanmakuSettings) { _, open in
             model.setPanelOpen(open)
         }
-        .opacity(model.isBarVisible ? 1 : 0)
-        .offset(y: model.isBarVisible ? 0 : 6)
-        .allowsHitTesting(model.isBarVisible)
-        .animation(.easeOut(duration: 0.18), value: model.isBarVisible)
     }
 
-    // MARK: 进度（顶部整排）
+    // MARK: 进度排（支持悬停预览 + 点击直跳）
 
     private var progressRow: some View {
         HStack(spacing: 10) {
@@ -419,8 +690,21 @@ struct PlayerControlBar: View {
                 .frame(width: 48, alignment: .leading)
 
             VStack(spacing: 2) {
-                slider
-                // 没有空降片段时这一层完全不出现，控制栏高度与改造前一致
+                GeometryReader { geo in
+                    slider
+                        .onContinuousHover { phase in
+                            switch phase {
+                            case .active(let loc):
+                                guard geo.size.width > 16 else { return }
+                                let f = (loc.x - 8) / (geo.size.width - 16)
+                                model.setHoverFraction(f)
+                            case .ended:
+                                model.setHoverFraction(nil)
+                            }
+                        }
+                }
+                .frame(height: 18)
+
                 if !model.sponsorMarkers.isEmpty {
                     SponsorMarkerStrip(markers: model.sponsorMarkers, duration: model.duration)
                         .transition(.opacity)
@@ -435,8 +719,6 @@ struct PlayerControlBar: View {
                 .frame(width: 48, alignment: .trailing)
         }
     }
-
-    // MARK: 进度
 
     private var slider: some View {
         Slider(
@@ -456,29 +738,116 @@ struct PlayerControlBar: View {
         .tint(.primary)
     }
 
-    private var liveBadge: some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(.red)
-                .frame(width: 6, height: 6)
-            Text("直播")
-                .font(.system(size: 11, weight: .semibold))
+    // MARK: 音量滑块与静音
+
+    private var volumeControl: some View {
+        HStack(spacing: 4) {
+            Button {
+                model.toggleMute()
+            } label: {
+                Image(systemName: model.volumeSymbolName)
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 24, height: 22)
+            }
+            .controlPill()
+            .help(model.isMuted ? "取消静音（M）" : "静音（M）")
+
+            if hoveringVolume {
+                Slider(
+                    value: Binding(
+                        get: { Double(model.isMuted ? 0 : model.volume) },
+                        set: { model.setVolume(Float($0)) }
+                    ),
+                    in: 0...1
+                )
+                .controlSize(.mini)
+                .frame(width: 68)
+                .tint(.white)
+                .transition(.opacity.combined(with: .scale(scale: 0.85, anchor: .leading)))
+            }
+        }
+        .onHover { hovering in
+            withAnimation(.snappy(duration: 0.18)) {
+                hoveringVolume = hovering
+            }
         }
     }
 
-    // MARK: 倍速
+    private var liveBadge: some View {
+        HStack(spacing: 5) {
+            Circle().fill(.red).frame(width: 6, height: 6)
+            Text("直播").font(.system(size: 11, weight: .semibold))
+        }
+    }
 
-    /// 独立的倍速调节按钮：点开倍速菜单，按钮上直接显示当前倍速
+    // MARK: 章节 / 字幕 / 倍速 / 画质菜单
+
+    private var chapterMenu: some View {
+        Menu {
+            ForEach(model.chapters) { chapter in
+                Button {
+                    model.seek(to: chapter.from, showFeedback: true)
+                } label: {
+                    Text("\(Formatters.duration(Int(chapter.from)))  \(chapter.title)")
+                }
+            }
+        } label: {
+            Image(systemName: "list.bullet")
+                .font(.system(size: 11, weight: .semibold))
+                .frame(width: 24, height: 22)
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .controlPill()
+        .help("视频章节")
+    }
+
+    private var subtitleMenu: some View {
+        Menu {
+            Button {
+                model.selectSubtitle(nil)
+            } label: {
+                if model.currentSubtitleId == nil {
+                    Label("关闭字幕", systemImage: "checkmark")
+                } else {
+                    Text("关闭字幕")
+                }
+            }
+            Divider()
+            ForEach(model.subtitles) { track in
+                Button {
+                    model.selectSubtitle(track)
+                } label: {
+                    if model.currentSubtitleId == track.id {
+                        Label(track.lanDoc, systemImage: "checkmark")
+                    } else {
+                        Text(track.lanDoc)
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: model.currentSubtitleId != nil ? "captions.bubble.fill" : "captions.bubble")
+                .font(.system(size: 11, weight: .semibold))
+                .frame(width: 24, height: 22)
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .controlPill()
+        .help("字幕")
+    }
+
     private var speedButton: some View {
         Menu {
             ForEach(PlayerController.speedOptions, id: \.self) { option in
                 Button {
-                    model.setSpeed(option)
+                    model.setSpeed(option, showFeedback: true)
                 } label: {
                     if abs(model.speed - option) < 0.01 {
-                        Label(speedText(option), systemImage: "checkmark")
+                        Label(PlayerController.speedText(option), systemImage: "checkmark")
                     } else {
-                        Text(speedText(option))
+                        Text(PlayerController.speedText(option))
                     }
                 }
             }
@@ -486,7 +855,7 @@ struct PlayerControlBar: View {
             HStack(spacing: 3) {
                 Image(systemName: "gauge")
                     .font(.system(size: 10, weight: .semibold))
-                Text(speedText(model.speed))
+                Text(PlayerController.speedText(model.speed))
                     .font(.system(size: 11, weight: .semibold))
                     .monospacedDigit()
             }
@@ -496,14 +865,8 @@ struct PlayerControlBar: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .controlPill()
-        .help("播放速度")
+        .help("播放速度（Z/X/C）")
     }
-
-    private func speedText(_ value: Float) -> String {
-        PlayerController.speedText(value)
-    }
-
-    // MARK: 画质
 
     private var qualityMenu: some View {
         Menu {
@@ -538,8 +901,6 @@ struct PlayerControlBar: View {
 
 // MARK: - 按钮样式
 
-/// 控制栏按钮的悬停小胶囊：平时透明，指针移上去浮出一层浅底，
-/// 让"弹幕设置""倍速"这些图标看起来是可点的按钮而不是装饰。
 private struct ControlPill: ViewModifier {
     @State private var hovering = false
 
@@ -549,7 +910,7 @@ private struct ControlPill: ViewModifier {
             .frame(height: 24)
             .background {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(.primary.opacity(hovering ? 0.12 : 0.001))
+                    .fill(.primary.opacity(hovering ? 0.14 : 0.001))
             }
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             .onHover { hovering = $0 }
@@ -564,11 +925,6 @@ extension View {
 
 // MARK: - 空降片段标记
 
-/// 空降片段的色块带，贴在进度条正下方，按时间比例摆放。
-///
-/// 不叠在系统 `Slider` 上是有原因的：macOS 的 Slider 轨道不透明，
-/// 画在背后会被轨道盖住，画在前面又会挡住滑块。另起一条细带既清楚
-/// 又完全不碰 Slider 自己的拖动手感。
 private struct SponsorMarkerStrip: View {
     let markers: [SponsorMarker]
     let duration: Double
@@ -586,7 +942,6 @@ private struct SponsorMarkerStrip: View {
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .leading)
         }
         .frame(height: 3)
-        // 让色块带与 Slider 轨道两端对齐（系统 Slider 两端会留出滑块半径的余量）
         .padding(.horizontal, 8)
         .allowsHitTesting(false)
         .help("进度条上的色块：空降助手标记的可跳过片段")
@@ -605,30 +960,25 @@ private struct SponsorMarkerStrip: View {
 
 // MARK: - 承载层
 
-/// 挂在 `contentOverlayView` 里的控制栏宿主。
-///
-/// 职责：
-/// 1. 底部居中摆放胶囊控制栏（约束让它在窄画面里自动压缩）；
-/// 2. 鼠标移动/进出播放区 → 控制栏显隐；
-/// 3. 画面区域双击 = 进出全屏（撤掉 AVKit 控件条后这颗手势由自绘层接管）。
+/// 挂在 `contentOverlayView` 里的控制层宿主（包含底部控制栏、CC 字幕、中央 OSD 与在线徽标）。
 final class PlayerControlsHostView: NSView {
     private let model: PlayerBarModel
-    private let barView: NSHostingView<PlayerControlBar>
+    private let overlayView: NSHostingView<PlayerOverlayChromeView>
     private var trackingArea: NSTrackingArea?
+    private var singleClickTask: Task<Void, Never>?
 
     init(model: PlayerBarModel) {
         self.model = model
-        self.barView = NSHostingView(rootView: PlayerControlBar(model: model))
+        self.overlayView = NSHostingView(rootView: PlayerOverlayChromeView(model: model))
         super.init(frame: .zero)
 
-        barView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(barView)
+        overlayView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(overlayView)
         NSLayoutConstraint.activate([
-            barView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            barView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -14),
-            barView.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 14),
-            barView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -14),
-            barView.widthAnchor.constraint(lessThanOrEqualToConstant: 680),
+            overlayView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            overlayView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            overlayView.topAnchor.constraint(equalTo: topAnchor),
+            overlayView.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
     }
 
@@ -637,10 +987,20 @@ final class PlayerControlsHostView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    deinit {
+        singleClickTask?.cancel()
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        // mouseMoved 只有窗口接受鼠标移动事件时才会派发
-        window?.acceptsMouseMovedEvents = true
+        let inWindow = (window != nil)
+        model.setInWindow(inWindow)
+        if inWindow {
+            window?.acceptsMouseMovedEvents = true
+        } else {
+            singleClickTask?.cancel()
+            singleClickTask = nil
+        }
     }
 
     override func layout() {
@@ -676,16 +1036,28 @@ final class PlayerControlsHostView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        // 画面区域双击进出全屏；控制栏上不触发
-        if event.clickCount == 2, !isPointInBar(event.locationInWindow) {
+        let loc = convert(event.locationInWindow, from: nil)
+        // 控制栏区域留给内部按钮/滑块处理
+        if model.isBarVisible && loc.y < 120 {
+            super.mouseDown(with: event)
+            return
+        }
+        if event.clickCount == 2 {
+            singleClickTask?.cancel()
+            singleClickTask = nil
             model.toggleFullscreen()
             return
         }
+        if event.clickCount == 1 {
+            singleClickTask?.cancel()
+            singleClickTask = Task { @MainActor [weak self] in
+                await Task.biliSleep(seconds: 0.22)
+                guard !Task.isCancelled else { return }
+                self?.model.togglePlay(showFeedback: true)
+            }
+            return
+        }
         super.mouseDown(with: event)
-    }
-
-    private func isPointInBar(_ windowPoint: NSPoint) -> Bool {
-        barView.frame.contains(convert(windowPoint, from: nil))
     }
 }
 #endif

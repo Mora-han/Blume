@@ -62,6 +62,8 @@ public struct RootView: View {
     @State private var searchText = ""
     @State private var submittedQuery = ""
     #if os(macOS)
+    @ObservedObject private var downloadManager = DownloadManager.shared
+    @AppStorage(HomeFeedGridMetrics.customColumnsKey) private var homeCustomColumns = 0
     /// 已访问过的根页面（keep-alive 名单）：访问过就常驻，切走只藏不删。
     @State private var visited: [SidebarItem] = [.home]
     /// 搜索推荐词（App Store 搜索框那种边打边出）。
@@ -130,6 +132,28 @@ public struct RootView: View {
         }
         .preferredColorScheme(colorScheme)
         .overlay(alignment: .bottom) { DownloadToastHost() }
+        .onReceive(NotificationCenter.default.publisher(for: .biliSelectSidebarIndex)) { note in
+            let order: [SidebarItem] = [.home, .zones, .popular, .live, .dynamics, .favorites, .history, .watchLater, .downloads]
+            if let idx = note.object as? Int, order.indices.contains(idx) {
+                selection = order[idx]
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .biliFocusSearch)) { _ in
+            Self.focusSidebarSearchField()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .biliNavigateBack)) { _ in
+            if !router.path.isEmpty {
+                router.path.removeLast()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .biliAdjustCardColumns)) { note in
+            guard let delta = note.object as? Int else { return }
+            let base = homeCustomColumns > 0 ? homeCustomColumns : 3
+            let next = min(max(base + delta, HomeFeedGridMetrics.minColumns), 6)
+            withAnimation(.snappy(duration: 0.22)) {
+                homeCustomColumns = next
+            }
+        }
         .sheet(isPresented: $showLogin) {
             LoginView()
         }
@@ -319,6 +343,20 @@ public struct RootView: View {
         }
     }
 
+    private static func focusSidebarSearchField() {
+        guard let root = NSApp.keyWindow?.contentView else { return }
+        func findSearchField(in view: NSView) -> NSSearchField? {
+            if let field = view as? NSSearchField { return field }
+            for sub in view.subviews {
+                if let hit = findSearchField(in: sub) { return hit }
+            }
+            return nil
+        }
+        if let field = findSearchField(in: root) {
+            field.window?.makeFirstResponder(field)
+        }
+    }
+
     /// 搜索框背后的 field editor（`NSSearchField` 获得焦点时 first responder 就是它）。
     private static func searchFieldEditor() -> NSTextView? {
         guard let responder = NSApp.keyWindow?.firstResponder else { return nil }
@@ -348,7 +386,10 @@ public struct RootView: View {
     }
 
     private func entry(_ item: SidebarItem) -> SourceListSidebar<SidebarItem>.Row {
-        .init(id: item.rawValue, value: item, title: item.rawValue, systemImage: item.icon)
+        let badge: String? = (item == .downloads && !downloadManager.activeTasks.isEmpty)
+            ? "\(downloadManager.activeTasks.count)"
+            : nil
+        return .init(id: item.rawValue, value: item, title: item.rawValue, systemImage: item.icon, badge: badge)
     }
     #endif
 

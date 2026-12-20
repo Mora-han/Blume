@@ -13,13 +13,25 @@ import MediaPlayer
 /// 媒体键由系统截获后以 MPRemoteCommand 事件送达，App 在后台也能响应；
 /// 同时向 MPNowPlayingInfoCenter 上报标题/时长/进度，控制中心可显示与拖动进度。
 @MainActor
-public final class SystemMediaCenter {
+public final class SystemMediaCenter: ObservableObject {
     public static let shared = SystemMediaCenter()
+
+    /// 供 macOS MenuBar 迷你播控条读取的当前播放快照。
+    public struct NowPlayingSnapshot: Equatable {
+        public let title: String
+        public let artist: String
+        public let artworkURL: URL?
+        public let isPlaying: Bool
+        public let isLive: Bool
+    }
+
+    @Published public private(set) var nowPlayingSnapshot: NowPlayingSnapshot?
 
     private weak var player: PlayerController?
     private weak var livePlayer: LivePlayerModel?
     private var title = ""
     private var artist = ""
+    private var artworkURL: URL?
     private var artwork: MPMediaItemArtwork?
     private var lastProgressPush = Date.distantPast
     private var installed = false
@@ -71,6 +83,7 @@ public final class SystemMediaCenter {
         self.player = player
         self.title = title
         self.artist = artist
+        self.artworkURL = artworkURL
         artwork = nil
         if let artworkURL {
             loadArtwork(artworkURL)
@@ -84,6 +97,7 @@ public final class SystemMediaCenter {
         self.livePlayer = model
         self.title = title
         self.artist = artist
+        self.artworkURL = artworkURL
         artwork = nil
         if let artworkURL {
             loadArtwork(artworkURL)
@@ -107,7 +121,9 @@ public final class SystemMediaCenter {
         livePlayer = nil
         title = ""
         artist = ""
+        artworkURL = nil
         artwork = nil
+        nowPlayingSnapshot = nil
         cancelF9Hold()
         let center = MPNowPlayingInfoCenter.default()
         center.nowPlayingInfo = nil
@@ -128,6 +144,31 @@ public final class SystemMediaCenter {
         center.nowPlayingInfo = info
         // macOS 必须显式设置播放状态，远程控制（媒体键/控制中心）才会路由到本 App
         center.playbackState = avPlayer.timeControlStatus == .playing ? .playing : .paused
+        let nextSnapshot = NowPlayingSnapshot(
+            title: title,
+            artist: artist,
+            artworkURL: artworkURL,
+            isPlaying: avPlayer.timeControlStatus == .playing,
+            isLive: livePlayer != nil
+        )
+        if nowPlayingSnapshot != nextSnapshot {
+            nowPlayingSnapshot = nextSnapshot
+        }
+    }
+
+    /// 供 MenuBar 迷你播控条一键切换播放 / 暂停。
+    public func toggleActivePlayback() {
+        if let player {
+            player.togglePlay()
+            syncNowPlaying(force: true)
+        } else if let livePlayer, let av = livePlayer.player {
+            if av.timeControlStatus == .playing {
+                av.pause()
+            } else {
+                av.play()
+            }
+            syncNowPlaying(force: true)
+        }
     }
 
     private func makeNowPlayingInfo(for avPlayer: AVPlayer, isLive: Bool) -> [String: Any]? {

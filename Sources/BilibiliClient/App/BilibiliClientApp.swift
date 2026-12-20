@@ -42,6 +42,7 @@ struct BilibiliClientApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 860)
         .commands { PlaybackCommands() }
+        .commands { NavigationCommands() }
         .commands { UpdaterCommands() }
 
         // 原生设置场景（官方做法）：独立设置窗口由系统创建与托管——
@@ -93,6 +94,57 @@ struct PlaybackCommands: Commands {
 
     var body: some Commands {
         CommandMenu("播放") {
+            Button("播放 / 暂停") {
+                state.performTogglePlay()
+            }
+            .disabled(!state.hasPlayer)
+
+            Button("快退 15 秒") {
+                state.performSkip(by: -15)
+            }
+            .disabled(!state.hasPlayer)
+
+            Button("快进 15 秒") {
+                state.performSkip(by: 15)
+            }
+            .disabled(!state.hasPlayer)
+
+            Divider()
+
+            Button("静音 / 取消静音") {
+                state.performToggleMute()
+            }
+            .disabled(!state.hasPlayer)
+
+            Button("增大音量") {
+                state.performAdjustVolume(by: 0.1)
+            }
+            .disabled(!state.hasPlayer)
+
+            Button("减小音量") {
+                state.performAdjustVolume(by: -0.1)
+            }
+            .disabled(!state.hasPlayer)
+
+            Divider()
+
+            Button("加速播放") {
+                state.performStepSpeed(delta: 1)
+            }
+            .disabled(!state.hasPlayer)
+
+            Button("减速播放") {
+                state.performStepSpeed(delta: -1)
+            }
+            .disabled(!state.hasPlayer)
+
+            Button("恢复 1.0× 原速") {
+                state.performResetSpeed()
+            }
+            .disabled(!state.hasPlayer)
+
+            Divider()
+
             Button(state.danmakuEnabled ? "关闭弹幕" : "开启弹幕") {
                 state.performToggleDanmaku()
             }
@@ -105,6 +157,12 @@ struct PlaybackCommands: Commands {
             .keyboardShortcut("d", modifiers: [.command, .shift])
             .disabled(!state.isActive)
 
+            Button(state.isAlwaysOnTop ? "取消独立窗口置顶" : "独立窗口置顶") {
+                state.performToggleAlwaysOnTop()
+            }
+            .keyboardShortcut("p", modifiers: [.command, .shift])
+            .disabled(!state.isDetached)
+
             Divider()
 
             Button(state.isFullscreen ? "退出视频全屏" : "进入视频全屏") {
@@ -112,6 +170,49 @@ struct PlaybackCommands: Commands {
             }
             .keyboardShortcut("f", modifiers: .command)
             .disabled(!state.hasPlayer)
+        }
+    }
+}
+
+/// 顶部菜单栏“浏览”菜单：macOS 常用导航与视图快捷键（⌘L / ⌘R / ⌘[ / ⌘± / ⌘1~9）。
+struct NavigationCommands: Commands {
+    var body: some Commands {
+        CommandMenu("浏览") {
+            Button("聚焦搜索框") {
+                NotificationCenter.default.post(name: .biliFocusSearch, object: nil)
+            }
+            .keyboardShortcut("l", modifiers: .command)
+
+            Button("刷新当前页") {
+                NotificationCenter.default.post(name: .biliRefreshCurrentPage, object: nil)
+            }
+            .keyboardShortcut("r", modifiers: .command)
+
+            Button("返回上一页") {
+                NotificationCenter.default.post(name: .biliNavigateBack, object: nil)
+            }
+            .keyboardShortcut("[", modifiers: .command)
+
+            Divider()
+
+            Button("卡片更大（减少列数）") {
+                NotificationCenter.default.post(name: .biliAdjustCardColumns, object: -1)
+            }
+            .keyboardShortcut("-", modifiers: .command)
+
+            Button("卡片更密（增加列数）") {
+                NotificationCenter.default.post(name: .biliAdjustCardColumns, object: 1)
+            }
+            .keyboardShortcut("=", modifiers: .command)
+
+            Divider()
+
+            ForEach(Array(["推荐", "分区", "热门", "直播", "动态", "收藏", "历史", "稍后再看", "下载"].enumerated()), id: \.offset) { idx, title in
+                Button(title) {
+                    NotificationCenter.default.post(name: .biliSelectSidebarIndex, object: idx)
+                }
+                .keyboardShortcut(KeyEquivalent(Character("\(idx + 1)")), modifiers: .command)
+            }
         }
     }
 }

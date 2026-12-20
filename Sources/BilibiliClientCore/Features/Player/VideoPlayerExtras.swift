@@ -285,3 +285,43 @@ struct SubtitleCaptionOverlay: View {
         }
     }
 }
+
+/// 高能进度条弹幕/PBP 密度波形（iOS 与 macOS 共用）：纯矢量平滑曲线，已播区高亮纯白、未播区半透明白。
+struct DanmakuHeatmapWave: View {
+    let values: [CGFloat]
+    let progress: CGFloat
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let wave = wavePath(width: w, height: h)
+            ZStack {
+                wave.fill(.white.opacity(0.24))
+                wave.fill(.white.opacity(0.72))
+                    .mask(alignment: .leading) {
+                        Rectangle().frame(width: max(0, w * progress))
+                    }
+            }
+        }
+    }
+
+    private func wavePath(width: CGFloat, height: CGFloat) -> Path {
+        var path = Path()
+        guard values.count >= 2, width > 1, height > 1 else { return path }
+        let step = width / CGFloat(values.count - 1)
+        path.move(to: CGPoint(x: 0, y: height))
+        var prev = CGPoint(x: 0, y: height * (1 - values[0] * 0.92))
+        path.addLine(to: prev)
+        for i in 1..<values.count {
+            let curr = CGPoint(x: CGFloat(i) * step, y: height * (1 - values[i] * 0.92))
+            let mid = CGPoint(x: (prev.x + curr.x) / 2, y: (prev.y + curr.y) / 2)
+            path.addQuadCurve(to: mid, control: prev)
+            prev = curr
+        }
+        path.addLine(to: prev)
+        path.addLine(to: CGPoint(x: width, y: height))
+        path.closeSubpath()
+        return path
+    }
+}

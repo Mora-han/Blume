@@ -3,27 +3,34 @@ import AppKit
 #endif
 import SwiftUI
 
+extension Notification.Name {
+    /// macOS 菜单栏 / 快捷键触发当前页刷新（`⌘R`）。
+    public static let biliRefreshCurrentPage = Notification.Name("BiliClient.refreshCurrentPage")
+    /// macOS 快捷键切换侧边栏主项（`⌘1`–`⌘9`），`object` 为 `Int` 索引。
+    public static let biliSelectSidebarIndex = Notification.Name("BiliClient.selectSidebarIndex")
+    /// macOS 快捷键聚焦侧栏搜索框（`⌘L`）。
+    public static let biliFocusSearch = Notification.Name("BiliClient.focusSearch")
+    /// macOS 快捷键返回上一页（`⌘[`）。
+    public static let biliNavigateBack = Notification.Name("BiliClient.navigateBack")
+    /// macOS 快捷键调整信息流卡片列数（`⌘+` / `⌘-`），`object` 为 `Int` 增量（-1 更宽更大 / +1 更多更密）。
+    public static let biliAdjustCardColumns = Notification.Name("BiliClient.adjustCardColumns")
+}
+
 /// 顶部菜单栏“播放”菜单的状态中枢。
-///
-/// 菜单属于 App 级（`Commands`），拿不到播放页内部的状态，所以播放页在出现时把
-/// 三个开关的读写挂到这里；菜单项据此决定标题、勾选与可用性。播放页离开时解除绑定。
 @MainActor
 public final class PlaybackMenuState: ObservableObject {
     public static let shared = PlaybackMenuState()
 
-    /// 当前是否停在视频播放页
     @Published public private(set) var isActive = false
-    /// 弹幕开关状态
     @Published public private(set) var danmakuEnabled = true
-    /// 画面是否已分离到独立窗口
     @Published public private(set) var isDetached = false
-    /// 播放器是否处于原生全屏
+    @Published public private(set) var isAlwaysOnTop = false
     @Published public private(set) var isFullscreen = false
-    /// 是否已经挂上可操作的播放器（全屏开关需要它）
     @Published public private(set) var hasPlayer = false
 
     private var toggleDanmakuAction: (() -> Void)?
     private var toggleDetachAction: (() -> Void)?
+    private var toggleAlwaysOnTopAction: (() -> Void)?
     #if os(macOS)
     private weak var playerView: DanmakuPlayerView?
     #endif
@@ -32,63 +39,97 @@ public final class PlaybackMenuState: ObservableObject {
 
     // MARK: - 播放页绑定
 
-    /// 播放页出现：交出三个开关的读写入口。
     func bind(danmakuEnabled: Bool,
               isDetached: Bool,
+              isAlwaysOnTop: Bool = false,
               toggleDanmaku: @escaping () -> Void,
-              toggleDetach: @escaping () -> Void) {
+              toggleDetach: @escaping () -> Void,
+              toggleAlwaysOnTop: (() -> Void)? = nil) {
         self.danmakuEnabled = danmakuEnabled
         self.isDetached = isDetached
+        self.isAlwaysOnTop = isAlwaysOnTop
         toggleDanmakuAction = toggleDanmaku
         toggleDetachAction = toggleDetach
+        toggleAlwaysOnTopAction = toggleAlwaysOnTop
         isActive = true
     }
 
-    /// 播放页离开：解除绑定，菜单项随即不可用。
     func unbind() {
         toggleDanmakuAction = nil
         toggleDetachAction = nil
+        toggleAlwaysOnTopAction = nil
         isActive = false
         isDetached = false
+        isAlwaysOnTop = false
         isFullscreen = false
     }
 
     func setDanmakuEnabled(_ enabled: Bool) { danmakuEnabled = enabled }
     func setDetached(_ detached: Bool) { isDetached = detached }
+    func setAlwaysOnTop(_ pinned: Bool) { isAlwaysOnTop = pinned }
     func setFullscreen(_ fullscreen: Bool) { isFullscreen = fullscreen }
 
-    // MARK: - 播放器绑定（全屏开关要直接操作 AVPlayerView）
-
-    /// 画面挂到窗口上时登记：页内与分离窗口共用同一套菜单。
     #if os(macOS)
     func attachPlayerView(_ view: DanmakuPlayerView) {
         playerView = view
         hasPlayer = true
     }
 
-    /// 画面离开窗口（切换成另一个 / 被销毁）时注销，只清除仍是自己的那次登记。
     func detachPlayerView(_ view: DanmakuPlayerView) {
         guard playerView === view else { return }
         playerView = nil
         hasPlayer = false
         isFullscreen = false
     }
-    // iOS 不需要这对方法：没有 AVPlayerView，也就没有「AVKit 全屏入口」这一说。
-    // iOS 的全屏由自建播放器自己发起（`IOSPlayerViewController.toggleFullscreen`），
-    // 状态经 `PlayerPresentationState` 同步给页面；
-    // `hasPlayer` 在 iOS 上恒为 false（顶部「播放」菜单本身也只存在于 macOS）。
     #endif
 
     // MARK: - 菜单动作
 
     public func performToggleDanmaku() { toggleDanmakuAction?() }
     public func performToggleDetach() { toggleDetachAction?() }
+    public func performToggleAlwaysOnTop() { toggleAlwaysOnTopAction?() }
 
-    /// 切换视频全屏：优先走 AVKit 自己的全屏入口（与控件条上的全屏按钮同一条路径，
-    /// 动画、弹幕跟随完全一致）；系统不再提供该入口时退回窗口全屏。
+    public func performTogglePlay() {
+        #if os(macOS)
+        playerView?.controlsModel.togglePlay(showFeedback: true)
+        #endif
+    }
+
+    public func performToggleMute() {
+        #if os(macOS)
+        playerView?.controlsModel.toggleMute()
+        #endif
+    }
+
+    public func performAdjustVolume(by delta: Float) {
+        #if os(macOS)
+        playerView?.controlsModel.adjustVolume(by: delta)
+        #endif
+    }
+
+    public func performSkip(by seconds: Double) {
+        #if os(macOS)
+        guard let view = playerView, !view.controlsModel.isLive else { return }
+        view.controlsModel.skip(by: seconds)
+        #endif
+    }
+
+    public func performStepSpeed(delta: Int) {
+        #if os(macOS)
+        guard let view = playerView, !view.controlsModel.isLive else { return }
+        view.controlsModel.stepSpeed(delta: delta)
+        #endif
+    }
+
+    public func performResetSpeed() {
+        #if os(macOS)
+        guard let view = playerView, !view.controlsModel.isLive else { return }
+        view.controlsModel.setSpeed(1.0, showFeedback: true)
+        #endif
+    }
+
     public func performToggleFullscreen() {
         #if os(macOS)
-        // iOS 分支为空是有意的：见上方 attachPlayerView 处的说明。
         guard let view = playerView else { return }
         guard view.toggleNativeFullscreen() else {
             view.window?.toggleFullScreen(nil)
