@@ -1,19 +1,19 @@
-// 本文件是 macOS 专属播放器实现（AVPlayerView + 自绘控制栏 + 分离窗口）。
+// 本文件是 macOS 专属播放器实现（纯公开 AVPlayerLayer + AVPictureInPictureController + 平滑全屏覆盖窗口）。
 // iOS 用自建播放器（AVPlayerLayer + 自绘控制栏），见 IOSPlayerSurface.swift。
 #if os(macOS)
 import AVFoundation
 import AVKit
 import SwiftUI
 
-/// 播放画面：系统 `AVPlayerView` 只负责画面与全屏（含全屏动画），
-/// 播放控件改为自绘的液态玻璃控制栏（`PlayerControlBar`）。
+/// 播放画面：彻底移除 `AVPlayerView` 与所有私有 selector，直接使用公开的
+/// `AVPlayerLayer`（通过 `makeBackingLayer()` 作为叶子视图原生承载层）+
+/// `AVPictureInPictureController(playerLayer:)` + 自建平滑全屏窗口。
 ///
-/// 三样东西都挂在 `contentOverlayView` 上，因此会跟着播放器一起被系统搬进
-/// 全屏窗口：弹幕层（画面之上）、自绘控制栏（弹幕之上）。AVKit 自带控件条
-/// 整体关闭（`controlsStyle = .none`），既是为了换成简洁样式，也顺带绕开
-/// "未就绪播放项带时间轴会触发 AVKit 内部 precondition 崩溃"那个坑。
-/// 全屏仍走 AVKit：控件栏上的全屏按钮与画面双击都调 `enterFullScreen:`，
-/// 与系统全屏动画、弹幕跟随完全一致。
+/// 优势：
+/// - 画中画进入与退出均严格由 `AVPlayerLayer` 的真实屏幕几何驱动，彻底消除
+///   `AVPlayerView` 下「退出画中画先缩放到屏幕中间再瞬移回原位」的系统 bug；
+/// - 弹幕层、自绘控制栏、空降提示与视频图层同处 `stageView`，全屏时整体无缝迁入
+///   全屏窗口并平滑缩放过渡，零 Space 切换卡顿、零重复渲染。
 struct PlayerSurfaceView: NSViewRepresentable {
     let player: AVPlayer
     /// 弹幕引擎；直播没有叠加弹幕时传 nil
@@ -27,14 +27,6 @@ struct PlayerSurfaceView: NSViewRepresentable {
     func makeNSView(context: Context) -> DanmakuPlayerView {
         let view = DanmakuPlayerView()
         view.setPlayer(player)
-        view.videoGravity = .resizeAspect
-        // 禁用 AVPlayerView 私有 PiP（controlsStyle = .none + SwiftUI 下退出动画会先缩到屏幕中间再瞬移），
-        // 统一改用公开的 AVPictureInPictureController(playerLayer:)，与 iOS 同源、进出位置严格对齐真实画面。
-        view.allowsPictureInPicturePlayback = false
-        // AVKit 控件条整体关闭：播放/进度/音量/倍速/画质都由自绘控制栏负责
-        view.controlsStyle = .none
-        // “正在播放”统一由 SystemMediaCenter 上报，避免与 AVKit 互相覆盖
-        view.updatesNowPlayingInfoCenter = false
         if let engine {
             view.installDanmaku(engine: engine, enabled: danmakuEnabled)
         }
@@ -52,78 +44,177 @@ struct PlayerSurfaceView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: DanmakuPlayerView, coordinator: ()) {
+        view.teardown()
         PlaybackMenuState.shared.detachPlayerView(view)
     }
 }
 
-/// `AVPlayerView` 子类：在画面之上挂弹幕层与自绘控制栏，并保留页面原有的键盘操作。
-///
-/// 两个要点：
-/// 1. 控件条由自绘控制栏取代（`controlsStyle = .none`），全屏仍走 AVKit 的
-///    `enterFullScreen:` / `exitFullScreen:`（探测私有 selector 再调用），因此
-///    全屏动画与弹幕跟随和原来完全一致。
-/// 2. AVKit 的内部子视图会截走 hit-test 与第一响应者，直接重写 `keyDown` 在真实
-///    点击画面后收不到按键，因此快捷键改用窗口级本地事件监听实现。
-final class DanmakuPlayerView: AVPlayerView {
+/// 纯原生 `AVPlayerLayer` 播放器视图：内嵌可整体迁移到全屏窗口的 `stageView`。
+final class DanmakuPlayerView: NSView {
     /// 页面快捷键（空格 / ←→）回调：与控制栏共用同一套动作入口
     var onSpace: (@MainActor () -> Void)?
     var onSkip: (@MainActor (Double) -> Void)?
 
-    /// 公开原生 PiP 的承载视图（含 `AVPlayerLayer` 与 PiP 期间占位提示），
-    /// 挂在 `contentOverlayView` 最底层，全屏与非全屏均严格对齐画面真实屏幕坐标。
-    private var pipHostView: PipVideoHostView?
+    /// 承载视频、画中画占位、弹幕与控制栏的舞台视图（非全屏时贴合 `self`，全屏时迁入全屏窗口）
+    private let stageView = NSView()
+    /// 叶子视频视图：`layer` 直接就是 `AVPlayerLayer`（零子视图、零翻转几何），保证 PiP 进出坐标绝对精确
+    private let videoLayerView = MacVideoLayerView()
+    /// 画中画播放期间遮挡底层画面的简洁占位提示
+    private let pipPlaceholderView = MacPiPPlaceholderView()
+    /// 覆盖层容器（与 `videoLayerView` 兄弟并列，避免向 `AVPlayerLayer` 塞入子层干扰渲染）
+    private let overlayContainer = NSView()
+
     private var pipController: AVPictureInPictureController?
     private var pipPossibleObservation: NSKeyValueObservation?
     private var pipActiveObservation: NSKeyValueObservation?
+
     private var danmakuView: DanmakuOverlayView?
     private var danmakuEngine: DanmakuEngine?
     private var danmakuEnabled = false
     private var danmakuSettings: DanmakuSettings?
-    private var attachScheduled = false
 
-    /// 自绘控制栏的状态中枢（含承载层），与弹幕层同挂在 contentOverlayView 上
+    /// 自绘控制栏的状态中枢（含承载层）
     let controlsModel = PlayerBarModel()
     private var controlsHost: PlayerControlsHostView?
-    /// 空降提示卡片的承载层（同样挂在 contentOverlayView 上，全屏才会跟着走）
+    /// 空降提示卡片的承载层
     private var sponsorNoticeHost: SponsorNoticeHostView?
 
-    /// SwiftUIX 的事件监听：start/stop 生命周自带，不用自己 add/remove 本地监视器
-    private var keyMonitor: NSEventMonitor?
-    /// AVKit 原生全屏期间，播放器在 AVKit 自己的全屏窗口里
-    private var isNativeFullscreen = false
-    /// 正在执行原生进出全屏过渡动画：拦截重复触发，保证动画全程零打断
+    /// 当前绑定的播放器
+    private(set) var player: AVPlayer?
+
+    /// 平滑全屏窗口与过渡状态
+    private var fullscreenWindow: MacFullscreenWindow?
+    private var isFullscreen = false
     private var isTransitioningFullscreen = false
+    private var savedPresentationOptions: NSApplication.PresentationOptions?
+
+    /// 本地键盘事件监听
+    private var keyMonitor: NSEventMonitor?
     private var holdTask: Task<Void, Never>?
     private var rightKeyHeld = false
     private var holdTriggered = false
     private var rateBeforeHold: Float = 1
     private var wasPlayingBeforeHold = false
 
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        setupHierarchy()
+        setupPictureInPictureIfNeeded()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
     deinit {
         holdTask?.cancel()
         keyMonitor?.stop()
+        if let savedPresentationOptions {
+            NSApp.presentationOptions = savedPresentationOptions
+        }
     }
 
-    // MARK: - 播放器
+    private func setupHierarchy() {
+        stageView.wantsLayer = true
+        stageView.layer?.backgroundColor = NSColor.black.cgColor
+        stageView.translatesAutoresizingMaskIntoConstraints = false
 
-    /// 设置/更新播放器，并把播放器交给控制栏状态中枢（时间/状态按节拍自取）。
+        videoLayerView.translatesAutoresizingMaskIntoConstraints = false
+        pipPlaceholderView.translatesAutoresizingMaskIntoConstraints = false
+        overlayContainer.translatesAutoresizingMaskIntoConstraints = false
+        overlayContainer.wantsLayer = true
+        overlayContainer.layer?.backgroundColor = NSColor.clear.cgColor
+
+        stageView.addSubview(videoLayerView)
+        stageView.addSubview(pipPlaceholderView)
+        stageView.addSubview(overlayContainer)
+
+        Self.pinToEdges(videoLayerView, in: stageView)
+        Self.pinToEdges(pipPlaceholderView, in: stageView)
+        Self.pinToEdges(overlayContainer, in: stageView)
+
+        addSubview(stageView)
+        Self.pinToEdges(stageView, in: self)
+    }
+
+    private static func pinToEdges(_ view: NSView, in container: NSView) {
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            view.topAnchor.constraint(equalTo: container.topAnchor),
+            view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+    }
+
+    // MARK: - 播放器与画中画
+
     func setPlayer(_ player: AVPlayer?) {
         if self.player !== player {
             self.player = player
+            videoLayerView.playerLayer.player = player
             danmakuView?.player = player
-            pipHostView?.playerLayer.player = player
         }
         controlsModel.bind(player: player)
     }
 
+    private func setupPictureInPictureIfNeeded() {
+        guard pipController == nil,
+              AVPictureInPictureController.isPictureInPictureSupported(),
+              let controller = AVPictureInPictureController(playerLayer: videoLayerView.playerLayer) else {
+            return
+        }
+        controller.delegate = self
+        pipController = controller
+
+        pipPossibleObservation = controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] ctrl, _ in
+            let possible = ctrl.isPictureInPicturePossible
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let supported = Self.supportsPictureInPicture() || possible
+                self.controlsModel.supportsPictureInPicture = supported
+                if self.window != nil {
+                    PlaybackMenuState.shared.setSupportsPiP(supported)
+                }
+            }
+        }
+
+        pipActiveObservation = controller.observe(\.isPictureInPictureActive, options: [.initial, .new]) { [weak self] ctrl, _ in
+            let active = ctrl.isPictureInPictureActive
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if !active {
+                    self.pipPlaceholderView.setVisible(false, animated: true)
+                    self.danmakuView?.isHidden = false
+                }
+            }
+        }
+    }
+
+    func performTogglePictureInPicture() {
+        setupPictureInPictureIfNeeded()
+        stageView.layoutSubtreeIfNeeded()
+        videoLayerView.layoutSubtreeIfNeeded()
+        guard let pipController else { return }
+        if pipController.isPictureInPictureActive {
+            pipController.stopPictureInPicture()
+        } else if pipController.isPictureInPicturePossible {
+            pipController.startPictureInPicture()
+        }
+    }
+
+    static func supportsPictureInPicture() -> Bool {
+        AVPictureInPictureController.isPictureInPictureSupported()
+    }
+
     // MARK: - 弹幕与控制栏
 
-    /// 把弹幕层挂到 AVKit 的内容覆盖层（画面之上、自绘控制栏之下）。
     func installDanmaku(engine: DanmakuEngine, enabled: Bool) {
         danmakuEngine = engine
         danmakuEnabled = enabled
         attachOverlaysIfNeeded()
-        DispatchQueue.main.async { [weak self] in self?.attachOverlaysIfNeeded() }
     }
 
     func setDanmakuEnabled(_ enabled: Bool) {
@@ -131,23 +222,19 @@ final class DanmakuPlayerView: AVPlayerView {
         danmakuView?.enabled = enabled
     }
 
-    /// 把播放页里的弹幕设置推给渲染层（不透明度/字号/显示区域/显示类型等）
     func applyDanmakuSettings(_ settings: DanmakuSettings) {
         danmakuSettings = settings
         danmakuView?.apply(settings: settings)
     }
 
-    /// 装载自绘控制栏：全屏/画中画这类要直接操作播放器的动作在这里接线
     func installControls(_ config: PlayerBarConfig) {
         updateControls(config)
         controlsModel.onToggleFullscreen = { [weak self] in self?.performToggleFullscreen() }
         controlsModel.onTogglePictureInPicture = { [weak self] in self?.performTogglePictureInPicture() }
         controlsModel.supportsPictureInPicture = Self.supportsPictureInPicture()
         attachOverlaysIfNeeded()
-        DispatchQueue.main.async { [weak self] in self?.attachOverlaysIfNeeded() }
     }
 
-    /// SwiftUI 每轮更新推入的控制栏配置（状态与动作）；页面快捷键与控制栏共用同一入口
     func updateControls(_ config: PlayerBarConfig) {
         controlsModel.apply(config)
         controlsModel.onSponsorUndo = config.onSponsorUndo
@@ -157,69 +244,32 @@ final class DanmakuPlayerView: AVPlayerView {
         sponsorNoticeHost?.sync()
     }
 
-    /// 把弹幕层与自绘控制栏挂到 `contentOverlayView`（幂等；未就绪时由 layout 再试）。
-    /// 控制栏后挂，落在弹幕层之上，但两者都在画面之上、互不拦截鼠标。
     func attachOverlaysIfNeeded() {
-        guard let overlay = contentOverlayView else { return }
-        // 最底层先挂公开 AVPlayerLayer，作为 AVPictureInPictureController 的真实几何来源
-        if pipHostView == nil {
-            let host = PipVideoHostView()
-            host.playerLayer.player = player
-            host.playerLayer.videoGravity = videoGravity
-            host.translatesAutoresizingMaskIntoConstraints = false
-            overlay.addSubview(host)
-            NSLayoutConstraint.activate([
-                host.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
-                host.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
-                host.topAnchor.constraint(equalTo: overlay.topAnchor),
-                host.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
-            ])
-            pipHostView = host
-            setupPictureInPictureIfNeeded(for: host.playerLayer)
-        }
         if danmakuView == nil, let engine = danmakuEngine {
             let view = DanmakuOverlayView(engine: engine, player: player)
             view.enabled = danmakuEnabled
             if let danmakuSettings { view.apply(settings: danmakuSettings) }
-            // 拖进度条期间把预览时间喂给弹幕层：拖动中 player.currentTime 不动，
-            // 弹幕必须按预览时间逐拍回填才会「跟手」（拉快动快、回拉倒退）
             view.scrubTime = { [weak self] in
                 guard let self, self.controlsModel.isScrubbing else { return nil }
                 return self.controlsModel.scrubPreview
             }
             view.translatesAutoresizingMaskIntoConstraints = false
-            overlay.addSubview(view)
-            NSLayoutConstraint.activate([
-                view.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
-                view.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
-                view.topAnchor.constraint(equalTo: overlay.topAnchor),
-                view.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
-            ])
+            overlayContainer.addSubview(view)
+            Self.pinToEdges(view, in: overlayContainer)
             danmakuView = view
         }
         if controlsHost == nil {
             let host = PlayerControlsHostView(model: controlsModel)
             host.translatesAutoresizingMaskIntoConstraints = false
-            overlay.addSubview(host)
-            NSLayoutConstraint.activate([
-                host.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
-                host.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
-                host.topAnchor.constraint(equalTo: overlay.topAnchor),
-                host.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
-            ])
+            overlayContainer.addSubview(host)
+            Self.pinToEdges(host, in: overlayContainer)
             controlsHost = host
         }
-        // 空降卡片后挂，落在控制栏之上；除卡片本身外不拦截点击
         if sponsorNoticeHost == nil {
             let host = SponsorNoticeHostView(model: controlsModel)
             host.translatesAutoresizingMaskIntoConstraints = false
-            overlay.addSubview(host)
-            NSLayoutConstraint.activate([
-                host.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
-                host.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
-                host.topAnchor.constraint(equalTo: overlay.topAnchor),
-                host.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
-            ])
+            overlayContainer.addSubview(host)
+            Self.pinToEdges(host, in: overlayContainer)
             sponsorNoticeHost = host
             host.sync()
         }
@@ -228,28 +278,18 @@ final class DanmakuPlayerView: AVPlayerView {
     override func layout() {
         super.layout()
         ensureKeyMonitor()
-        // 布局过程中不能改视图树（会触发 layoutSubtreeIfNeeded 递归告警），延后一拍再挂
-        guard (pipHostView == nil) || (danmakuView == nil && danmakuEngine != nil) || controlsHost == nil || sponsorNoticeHost == nil,
-              !attachScheduled else { return }
-        attachScheduled = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.attachScheduled = false
-            self.attachOverlaysIfNeeded()
-        }
     }
 
-    // MARK: - 键盘
+    // MARK: - 生命周期与键盘
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if delegate == nil { delegate = self }
         if window != nil {
             PlaybackMenuState.shared.attachPlayerView(self)
             PlaybackMenuState.shared.setSupportsPiP(controlsModel.supportsPictureInPicture)
             PlaybackMenuState.shared.setMuted(controlsModel.isMuted)
             ensureKeyMonitor()
-        } else {
+        } else if !isFullscreen {
             PlaybackMenuState.shared.detachPlayerView(self)
             keyMonitor?.stop()
             keyMonitor = nil
@@ -257,9 +297,29 @@ final class DanmakuPlayerView: AVPlayerView {
         }
     }
 
+    func teardown() {
+        cancelHold()
+        keyMonitor?.stop()
+        keyMonitor = nil
+        if let pipController, pipController.isPictureInPictureActive {
+            pipController.stopPictureInPicture()
+        }
+        if isFullscreen, let fsWin = fullscreenWindow {
+            restoreStageInline()
+            restorePresentationOptions()
+            fsWin.orderOut(nil)
+            fsWin.close()
+            fullscreenWindow = nil
+            isFullscreen = false
+            isTransitioningFullscreen = false
+            PlaybackMenuState.shared.setFullscreen(false)
+            controlsModel.setFullscreen(false)
+        }
+    }
+
     /// 幂等确保本地键盘监视器在窗口内始终存活（覆盖进出全屏/视图重挂等边界场景）。
     func ensureKeyMonitor() {
-        guard window != nil, keyMonitor == nil else { return }
+        guard (window != nil || fullscreenWindow != nil), keyMonitor == nil else { return }
         keyMonitor = NSEventMonitor(context: .local, matching: [.keyDown, .keyUp]) { [weak self] event in
             guard let self, self.handleKey(event) else { return event }
             return nil
@@ -280,18 +340,15 @@ final class DanmakuPlayerView: AVPlayerView {
         return false
     }
 
-    /// 返回 true 表示事件已被播放器消费。
     private func handleKey(_ event: NSEvent) -> Bool {
-        guard let window, let eventWindow = event.window else { return false }
+        guard let eventWindow = event.window else { return false }
         guard !isHiddenOrHasHiddenAncestor else { return false }
-        // 允许在主窗口 key 状态或 AVKit 原生全屏窗口下响应
-        guard eventWindow === window || liveIsFullscreen else { return false }
-        guard eventWindow.isKeyWindow || liveIsFullscreen else { return false }
-        // 正在输入框里打字（搜索框 / 评论框等）：不抢按键
+        let activeWindow = isFullscreen ? fullscreenWindow : window
+        guard let activeWindow, eventWindow === activeWindow else { return false }
+        guard eventWindow.isKeyWindow || isFullscreen else { return false }
         if Self.isEditingText(in: eventWindow) {
             return false
         }
-        // 带命令/控制/option 的组合键留给系统与菜单
         let flags = event.modifierFlags
         if flags.contains(.command) || flags.contains(.control) || flags.contains(.option) {
             return false
@@ -334,7 +391,7 @@ final class DanmakuPlayerView: AVPlayerView {
                 controlsModel.stepSpeed(delta: 1)
                 return true
             case 53:  // Esc：全屏时退出全屏
-                guard liveIsFullscreen else { return false }
+                guard isFullscreen else { return false }
                 performToggleFullscreen()
                 return true
             case 123:  // ←
@@ -342,7 +399,6 @@ final class DanmakuPlayerView: AVPlayerView {
                 controlsModel.skip(by: -15)
                 return true
             case 124:  // →
-                // 按住期间的自动重复不重置长按计时
                 guard !event.isARepeat, !controlsModel.isLive else { return true }
                 rightKeyHeld = true
                 holdTriggered = false
@@ -374,7 +430,6 @@ final class DanmakuPlayerView: AVPlayerView {
         }
     }
 
-    /// 长按右方向键：进入 2 倍速（优先走 PlayerController 以开启 DASH 预取与缓冲扩容）
     private func beginFastForward() {
         if !controlsModel.isLive, PlayerController.shared.player === player {
             PlayerController.shared.beginHoldFastForward()
@@ -403,91 +458,6 @@ final class DanmakuPlayerView: AVPlayerView {
         }
     }
 
-    /// 实时查询 AVPlayerView 与宿主窗口的真实全屏状态，避免 delegate 漏回调导致退出无反应。
-    private var liveIsFullscreen: Bool {
-        let sel = NSSelectorFromString("isFullScreen")
-        if responds(to: sel), let method = class_getMethodImplementation(type(of: self), sel) {
-            typealias Getter = @convention(c) (AnyObject, Selector) -> Bool
-            let getter = unsafeBitCast(method, to: Getter.self)
-            if getter(self, sel) { return true }
-        }
-        return isNativeFullscreen || (window?.styleMask.contains(.fullScreen) == true)
-    }
-
-    /// 交给 AVKit 自己的原生全屏入口：单次触发、绝不在过渡中补发冲突的 toggleFullScreen:，
-    /// 保证进出全屏动画与系统完全一致、丝滑零卡顿。
-    func toggleNativeFullscreen() -> Bool {
-        guard !isTransitioningFullscreen else { return true }
-        let currentlyFull = liveIsFullscreen
-        let name = currentlyFull ? "exitFullScreen:" : "enterFullScreen:"
-        let selector = NSSelectorFromString(name)
-        guard responds(to: selector) else { return false }
-        isTransitioningFullscreen = true
-        _ = perform(selector, with: self)
-        // 安全兜底：极端情况下若 delegate 未回调，1.2s 后自动复位过渡锁
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-            self?.isTransitioningFullscreen = false
-        }
-        return true
-    }
-
-    /// 控制栏的全屏按钮：优先 AVKit 原生全屏，不可用时才回退窗口全屏。
-    /// 不在此处提前改 controlsModel.isFullscreen，交给 delegate 与系统动画同步更新。
-    func performToggleFullscreen() {
-        guard toggleNativeFullscreen() else {
-            window?.toggleFullScreen(nil)
-            return
-        }
-    }
-
-    private func setupPictureInPictureIfNeeded(for playerLayer: AVPlayerLayer) {
-        guard pipController == nil,
-              AVPictureInPictureController.isPictureInPictureSupported(),
-              let controller = AVPictureInPictureController(playerLayer: playerLayer) else {
-            return
-        }
-        controller.delegate = self
-        pipController = controller
-        pipPossibleObservation = controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] ctrl, _ in
-            let possible = ctrl.isPictureInPicturePossible
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let supported = Self.supportsPictureInPicture() || possible
-                self.controlsModel.supportsPictureInPicture = supported
-                if self.window != nil {
-                    PlaybackMenuState.shared.setSupportsPiP(supported)
-                }
-            }
-        }
-        pipActiveObservation = controller.observe(\.isPictureInPictureActive, options: [.initial, .new]) { [weak self] ctrl, _ in
-            let active = ctrl.isPictureInPictureActive
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if !active {
-                    self.pipHostView?.setPlaceholderVisible(false, animated: true)
-                    self.danmakuView?.isHidden = false
-                }
-            }
-        }
-    }
-
-    /// 控制栏与工具栏的画中画入口：直接驱动公开的 `AVPictureInPictureController(playerLayer:)`，
-    /// 进入与退出动画均严格对齐 `pipHostView.playerLayer` 的实时屏幕位置。
-    func performTogglePictureInPicture() {
-        attachOverlaysIfNeeded()
-        pipHostView?.syncLayerFrame()
-        guard let pipController else { return }
-        if pipController.isPictureInPictureActive {
-            pipController.stopPictureInPicture()
-        } else if pipController.isPictureInPicturePossible {
-            pipController.startPictureInPicture()
-        }
-    }
-
-    static func supportsPictureInPicture() -> Bool {
-        AVPictureInPictureController.isPictureInPictureSupported()
-    }
-
     private func cancelHold() {
         guard rightKeyHeld else { return }
         holdTask?.cancel()
@@ -498,57 +468,163 @@ final class DanmakuPlayerView: AVPlayerView {
         rightKeyHeld = false
         holdTriggered = false
     }
-}
 
-extension DanmakuPlayerView: AVPlayerViewDelegate {
-    /// 全屏动画开始：弹幕层冻结推进、整层缩放跟随，并开始预热目标尺寸的文字位图。
-    /// 这条路径由 AVKit 精确开合，比轮询尺寸判断可靠得多。
-    func playerViewWillEnterFullScreen(_ playerView: AVPlayerView) {
+    // MARK: - 平滑无边框全屏（零私有 API）
+
+    @discardableResult
+    func toggleNativeFullscreen() -> Bool {
+        performToggleFullscreen()
+        return true
+    }
+
+    func performToggleFullscreen() {
+        guard !isTransitioningFullscreen else { return }
+        if isFullscreen {
+            exitFullscreen()
+        } else {
+            enterFullscreen()
+        }
+    }
+
+    private func enterFullscreen() {
+        guard let sourceWindow = window,
+              let screen = sourceWindow.screen ?? NSScreen.main else { return }
+
         isTransitioningFullscreen = true
-        isNativeFullscreen = true
+        isFullscreen = true
+        controlsModel.setPanelOpen(false)
+
+        let startRect = sourceWindow.convertToScreen(convert(bounds, to: nil))
+        let targetRect = screen.frame
+
+        let fsWin = MacFullscreenWindow(contentRect: startRect)
+        fsWin.backgroundColor = .black
+        fsWin.isOpaque = true
+        fsWin.hasShadow = false
+        fsWin.level = .floating
+        fsWin.collectionBehavior = [.fullScreenAuxiliary, .ignoresCycle, .stationary]
+        fsWin.isReleasedWhenClosed = false
+
+        let content = NSView(frame: NSRect(origin: .zero, size: startRect.size))
+        content.wantsLayer = true
+        content.layer?.backgroundColor = NSColor.black.cgColor
+        fsWin.contentView = content
+
+        // 把 stageView 整体迁入全屏窗口，保留所有图层、弹幕、控制栏与 PiP 控制器
+        stageView.removeFromSuperview()
+        stageView.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(stageView)
+        Self.pinToEdges(stageView, in: content)
+        content.layoutSubtreeIfNeeded()
+
+        fullscreenWindow = fsWin
+        savedPresentationOptions = NSApp.presentationOptions
+        NSApp.presentationOptions = savedPresentationOptions!.union([.autoHideMenuBar, .autoHideDock])
+
         PlaybackMenuState.shared.setFullscreen(true)
         controlsModel.setFullscreen(true)
-        danmakuView?.beginSizeTransition(target: window?.screen?.frame.size
-            ?? NSScreen.main?.frame.size)
+        danmakuView?.beginSizeTransition(target: targetRect.size)
+
+        fsWin.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+        ensureKeyMonitor()
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.34
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            fsWin.animator().setFrame(targetRect, display: true)
+        } completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isTransitioningFullscreen = false
+                self.danmakuView?.endSizeTransition()
+                self.stageView.layoutSubtreeIfNeeded()
+                self.videoLayerView.layoutSubtreeIfNeeded()
+                self.controlsModel.pokeActivity()
+            }
+        }
     }
 
-    func playerViewDidEnterFullScreen(_ playerView: AVPlayerView) {
-        isTransitioningFullscreen = false
-        danmakuView?.endSizeTransition()
-    }
+    private func exitFullscreen() {
+        guard let fsWin = fullscreenWindow else {
+            isFullscreen = false
+            PlaybackMenuState.shared.setFullscreen(false)
+            controlsModel.setFullscreen(false)
+            return
+        }
 
-    func playerViewWillExitFullScreen(_ playerView: AVPlayerView) {
         isTransitioningFullscreen = true
-        danmakuView?.beginSizeTransition(target: nil)
+        controlsModel.setPanelOpen(false)
+        restorePresentationOptions()
+
+        let targetRect: NSRect
+        if let sourceWindow = window {
+            targetRect = sourceWindow.convertToScreen(convert(bounds, to: nil))
+        } else {
+            targetRect = fsWin.frame.insetBy(dx: 120, dy: 80)
+        }
+
+        danmakuView?.beginSizeTransition(target: targetRect.size)
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.28
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            fsWin.animator().setFrame(targetRect, display: true)
+        } completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.restoreStageInline()
+                fsWin.orderOut(nil)
+                fsWin.close()
+                self.fullscreenWindow = nil
+                self.isFullscreen = false
+                self.isTransitioningFullscreen = false
+                self.window?.makeKeyAndOrderFront(nil)
+                PlaybackMenuState.shared.setFullscreen(false)
+                controlsModel.setFullscreen(false)
+                self.danmakuView?.endSizeTransition()
+                self.stageView.layoutSubtreeIfNeeded()
+                self.videoLayerView.layoutSubtreeIfNeeded()
+                self.ensureKeyMonitor()
+            }
+        }
     }
 
-    func playerViewDidExitFullScreen(_ playerView: AVPlayerView) {
-        isTransitioningFullscreen = false
-        isNativeFullscreen = false
-        PlaybackMenuState.shared.setFullscreen(false)
-        controlsModel.setFullscreen(false)
-        danmakuView?.endSizeTransition()
+    private func restoreStageInline() {
+        stageView.removeFromSuperview()
+        stageView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stageView)
+        Self.pinToEdges(stageView, in: self)
+        layoutSubtreeIfNeeded()
+    }
+
+    private func restorePresentationOptions() {
+        guard let savedPresentationOptions else { return }
+        NSApp.presentationOptions = savedPresentationOptions
+        self.savedPresentationOptions = nil
     }
 }
 
+// MARK: - AVPictureInPictureControllerDelegate
+
 extension DanmakuPlayerView: AVPictureInPictureControllerDelegate {
-    /// 退出画中画返回应用时，同步把宿主窗口前置激活并强制完成 `pipLayer` 布局，
-    /// 再回调 `completionHandler(true)`，确保系统画中画直接平滑飞回真实视频位置。
+    /// 退出画中画返回应用时，先确保宿主窗口（主窗口或全屏窗口）可见前置并完成布局，
+    /// 再同步回调 `completionHandler(true)`，让系统动画平滑飞回 `videoLayerView.playerLayer`。
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
                                     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
         let restore = { [weak self] in
-            guard let self, let window = self.window else {
+            guard let self, let targetWindow = self.stageView.window ?? self.window else {
                 completionHandler(false)
                 return
             }
-            if window.isMiniaturized {
-                window.deminiaturize(nil)
+            if targetWindow.isMiniaturized {
+                targetWindow.deminiaturize(nil)
             }
-            window.makeKeyAndOrderFront(nil)
+            targetWindow.makeKeyAndOrderFront(nil)
             NSApp.activate()
-            window.contentView?.layoutSubtreeIfNeeded()
-            self.pipHostView?.layoutSubtreeIfNeeded()
-            self.pipHostView?.syncLayerFrame()
+            targetWindow.contentView?.layoutSubtreeIfNeeded()
+            self.stageView.layoutSubtreeIfNeeded()
+            self.videoLayerView.layoutSubtreeIfNeeded()
             completionHandler(true)
         }
         if Thread.isMainThread {
@@ -560,56 +636,78 @@ extension DanmakuPlayerView: AVPictureInPictureControllerDelegate {
 
     func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         controlsModel.setPanelOpen(false)
-        pipHostView?.syncLayerFrame()
+        stageView.layoutSubtreeIfNeeded()
+        videoLayerView.layoutSubtreeIfNeeded()
         danmakuView?.isHidden = true
     }
 
     func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        pipHostView?.setPlaceholderVisible(true, animated: true)
+        pipPlaceholderView.setVisible(true, animated: true)
     }
 
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
                                     failedToStartPictureInPictureWithError error: Error) {
-        pipHostView?.setPlaceholderVisible(false, animated: false)
+        pipPlaceholderView.setVisible(false, animated: false)
         danmakuView?.isHidden = false
     }
 
     func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        pipHostView?.syncLayerFrame()
-        pipHostView?.setPlaceholderVisible(false, animated: true)
-        danmakuView?.beginSizeTransition(target: bounds.size)
+        stageView.layoutSubtreeIfNeeded()
+        videoLayerView.layoutSubtreeIfNeeded()
+        pipPlaceholderView.setVisible(false, animated: true)
+        danmakuView?.beginSizeTransition(target: stageView.bounds.size)
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        pipHostView?.setPlaceholderVisible(false, animated: false)
+        pipPlaceholderView.setVisible(false, animated: false)
         danmakuView?.isHidden = false
         danmakuView?.endSizeTransition()
         controlsModel.pokeActivity()
     }
 }
 
-/// 挂在 `AVPlayerView.contentOverlayView` 最底层的公开 `AVPlayerLayer` 宿主视图：
-/// - 为 `AVPictureInPictureController(playerLayer:)` 提供实时精确的屏幕坐标，彻底解决进入/退出画中画动画跑偏到屏幕中间再瞬移的问题；
-/// - `hitTest` 恒返 `nil`，所有点击/拖拽/双击全屏均原样透传；
-/// - 画中画播放期间渐显占位层遮挡底层画面，退出前渐隐让位给飞回的视频。
-private final class PipVideoHostView: NSView {
-    let playerLayer = AVPlayerLayer()
-    private let placeholderView = NSView()
-    private var placeholderTargetVisible = false
+// MARK: - 辅助视图与窗口
+
+/// 叶子视图：通过 `makeBackingLayer()` 直接以 `AVPlayerLayer` 作为原生承载层，
+/// 不含任何子视图，确保 macOS `AVPictureInPictureController` 读取到零偏差的实时窗口坐标。
+private final class MacVideoLayerView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .duringViewResize
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func makeBackingLayer() -> CALayer {
+        let layer = AVPlayerLayer()
+        layer.videoGravity = .resizeAspect
+        layer.backgroundColor = NSColor.black.cgColor
+        return layer
+    }
+
+    var playerLayer: AVPlayerLayer {
+        layer as! AVPlayerLayer
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+}
+
+/// 画中画期间的简洁黑底占位提示，进出时平滑淡入淡出。
+private final class MacPiPPlaceholderView: NSView {
+    private var targetVisible = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.clear.cgColor
-        playerLayer.backgroundColor = NSColor.clear.cgColor
-        playerLayer.videoGravity = .resizeAspect
-        layer?.addSublayer(playerLayer)
-
-        placeholderView.wantsLayer = true
-        placeholderView.layer?.backgroundColor = NSColor.black.cgColor
-        placeholderView.alphaValue = 0
-        placeholderView.isHidden = true
-        placeholderView.translatesAutoresizingMaskIntoConstraints = false
+        layer?.backgroundColor = NSColor.black.cgColor
+        alphaValue = 0
+        isHidden = true
 
         let stack = NSStackView()
         stack.orientation = .vertical
@@ -628,16 +726,11 @@ private final class PipVideoHostView: NSView {
 
         stack.addArrangedSubview(icon)
         stack.addArrangedSubview(label)
-        placeholderView.addSubview(stack)
-        addSubview(placeholderView)
+        addSubview(stack)
 
         NSLayoutConstraint.activate([
-            placeholderView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            placeholderView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            placeholderView.topAnchor.constraint(equalTo: topAnchor),
-            placeholderView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            stack.centerXAnchor.constraint(equalTo: placeholderView.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: placeholderView.centerYAnchor),
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
 
@@ -646,41 +739,41 @@ private final class PipVideoHostView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func layout() {
-        super.layout()
-        syncLayerFrame()
-    }
-
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
     }
 
-    func syncLayerFrame() {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        playerLayer.frame = bounds
-        CATransaction.commit()
-    }
-
-    func setPlaceholderVisible(_ visible: Bool, animated: Bool) {
-        placeholderTargetVisible = visible
-        if visible {
-            placeholderView.isHidden = false
-        }
+    func setVisible(_ visible: Bool, animated: Bool) {
+        targetVisible = visible
+        if visible { isHidden = false }
         guard animated else {
-            placeholderView.alphaValue = visible ? 1 : 0
-            placeholderView.isHidden = !visible
+            alphaValue = visible ? 1 : 0
+            isHidden = !visible
             return
         }
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = visible ? 0.18 : 0.12
-            placeholderView.animator().alphaValue = visible ? 1 : 0
+            animator().alphaValue = visible ? 1 : 0
         } completionHandler: { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, !self.placeholderTargetVisible else { return }
-                self.placeholderView.isHidden = true
+                guard let self, !self.targetVisible else { return }
+                self.isHidden = true
             }
         }
     }
+}
+
+private final class MacFullscreenWindow: NSWindow {
+    convenience init(contentRect: NSRect) {
+        self.init(
+            contentRect: contentRect,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+    }
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
 }
 #endif
