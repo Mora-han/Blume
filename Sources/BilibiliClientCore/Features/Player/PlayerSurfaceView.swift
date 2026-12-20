@@ -219,6 +219,7 @@ final class DanmakuPlayerView: AVPlayerView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if delegate == nil { delegate = self }
+        if pictureInPictureDelegate == nil { pictureInPictureDelegate = self }
         if window != nil {
             PlaybackMenuState.shared.attachPlayerView(self)
             PlaybackMenuState.shared.setSupportsPiP(controlsModel.supportsPictureInPicture)
@@ -466,6 +467,45 @@ extension DanmakuPlayerView: AVPlayerViewDelegate {
         PlaybackMenuState.shared.setFullscreen(false)
         controlsModel.setFullscreen(false)
         danmakuView?.endSizeTransition()
+    }
+}
+
+extension DanmakuPlayerView: AVPlayerViewPictureInPictureDelegate {
+    /// 退出画中画返回应用时，先把宿主窗口前置激活并完成布局，再回调 completionHandler(true)，
+    /// 确保系统画中画飞回视频原位置时路径准确、动画流畅不跳帧。
+    func playerView(_ playerView: AVPlayerView,
+                    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        let restore = { [weak self] in
+            guard let self, let window = self.window else {
+                completionHandler(false)
+                return
+            }
+            if window.isMiniaturized {
+                window.deminiaturize(nil)
+            }
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            window.contentView?.layoutSubtreeIfNeeded()
+            completionHandler(true)
+        }
+        if Thread.isMainThread {
+            restore()
+        } else {
+            DispatchQueue.main.async(execute: restore)
+        }
+    }
+
+    func playerViewDidStartPicture(inPicture playerView: AVPlayerView) {
+        controlsModel.setPanelOpen(false)
+    }
+
+    func playerViewWillStopPicture(inPicture playerView: AVPlayerView) {
+        danmakuView?.beginSizeTransition(target: bounds.size)
+    }
+
+    func playerViewDidStopPicture(inPicture playerView: AVPlayerView) {
+        danmakuView?.endSizeTransition()
+        controlsModel.pokeActivity()
     }
 }
 #endif

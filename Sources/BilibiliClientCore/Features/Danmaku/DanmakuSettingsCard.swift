@@ -89,9 +89,15 @@ struct DanmakuSettingsCard: View {
             }
         }
         .padding(16)
+        #if os(macOS)
+        // macOS NSPopover 给固定宽度，避免打开瞬间从 minWidth 弹跳到 maxWidth 引起动画抖动
+        .frame(width: 332)
+        .fixedSize(horizontal: false, vertical: true)
+        #else
         // 窄屏（320pt 宽的老 SE）上 348pt 会顶出 popover 边界：给一个下限 + 上限，
         // 有空间时仍是原来的 348，空间不够就跟着屏幕收。
         .frame(minWidth: 280, maxWidth: 348)
+        #endif
     }
 
     // MARK: - 行样式
@@ -129,4 +135,108 @@ struct DanmakuSettingsCard: View {
             #endif
             .font(.callout)
     }
+}
+
+/// 与 `DanmakuSettingsCard` 同款视觉规范的播放选项弹出卡片（画质 / 倍速 / 字幕 / 章节共用）。
+struct PlayerOptionCardPopover<Item: Identifiable>: View {
+    let title: String
+    let systemImage: String
+    let items: [Item]
+    let itemTitle: (Item) -> String
+    var itemSubtitle: ((Item) -> String?)? = nil
+    let isSelected: (Item) -> Bool
+    let onSelect: (Item) -> Void
+    var width: CGFloat = 228
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(title, systemImage: systemImage)
+                .font(.headline)
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+
+            Divider()
+                .padding(.horizontal, 16)
+
+            if items.count > 7 {
+                ScrollView {
+                    rows
+                }
+                .frame(maxHeight: 280)
+            } else {
+                rows
+            }
+        }
+        .padding(.bottom, 12)
+        .frame(width: width)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(items) { item in
+                PlayerOptionRow(
+                    title: itemTitle(item),
+                    subtitle: itemSubtitle?(item),
+                    selected: isSelected(item)
+                ) {
+                    onSelect(item)
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+    }
+}
+
+private struct PlayerOptionRow: View {
+    let title: String
+    let subtitle: String?
+    let selected: Bool
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, alignment: .leading)
+                }
+                Text(title)
+                    .font(.callout.weight(selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(selected
+                          ? Color.accentColor.opacity(0.12)
+                          : (hovering ? Color.primary.opacity(0.07) : Color.clear))
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        #if os(macOS)
+        .onHover { hovering = $0 }
+        #endif
+    }
+}
+
+/// 统一选项卡片的简单值包装（用于字幕「关闭」及倍速选项）。
+struct PlayerChoiceItem<Value>: Identifiable {
+    let id: String
+    let title: String
+    var subtitle: String? = nil
+    let value: Value
 }

@@ -285,113 +285,129 @@ extension VideoDetailView {
                 Spacer(minLength: 6)
 
                 if !chapters.isEmpty {
-                    Menu {
-                        ForEach(chapters) { chapter in
-                            Button {
-                                player.seek(to: chapter.from)
-                            } label: {
-                                Text("\(Formatters.duration(Int(chapter.from)))  \(chapter.title)")
-                            }
-                        }
+                    Button {
+                        showChapterPopover.toggle()
                     } label: {
                         Image(systemName: "list.bullet")
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(.primary)
+                            .padding(3)
+                            .contentShape(Rectangle())
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
+                    .buttonStyle(.plain)
                     .help("视频章节")
+                    .popover(isPresented: $showChapterPopover, arrowEdge: .bottom) {
+                        PlayerOptionCardPopover(
+                            title: "视频章节",
+                            systemImage: "list.bullet",
+                            items: chapters,
+                            itemTitle: { $0.title },
+                            itemSubtitle: { Formatters.duration(Int($0.from)) },
+                            isSelected: { VideoMetaService.activeChapter(in: chapters, at: player.player?.currentTime().seconds ?? 0)?.id == $0.id },
+                            onSelect: { chapter in
+                                showChapterPopover = false
+                                player.seek(to: chapter.from)
+                            },
+                            width: 276
+                        )
+                    }
                 }
 
                 if !subtitles.isEmpty {
-                    Menu {
-                        Button {
-                            Task { await selectSubtitle(nil) }
-                        } label: {
-                            if currentSubtitleId == nil {
-                                Label("关闭字幕", systemImage: "checkmark")
-                            } else {
-                                Text("关闭字幕")
-                            }
-                        }
-                        Divider()
-                        ForEach(subtitles) { track in
-                            Button {
-                                Task { await selectSubtitle(track) }
-                            } label: {
-                                if currentSubtitleId == track.id {
-                                    Label(track.lanDoc, systemImage: "checkmark")
-                                } else {
-                                    Text(track.lanDoc)
-                                }
-                            }
-                        }
+                    let items: [PlayerChoiceItem<VideoSubtitleTrack?>] = [
+                        PlayerChoiceItem(id: "__off__", title: "关闭字幕", value: nil)
+                    ] + subtitles.map {
+                        PlayerChoiceItem(id: $0.id, title: $0.lanDoc, value: $0)
+                    }
+                    Button {
+                        showSubtitlePopover.toggle()
                     } label: {
                         Image(systemName: currentSubtitleId != nil ? "captions.bubble.fill" : "captions.bubble")
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(currentSubtitleId != nil ? Color.primary : Color.secondary)
+                            .padding(3)
+                            .contentShape(Rectangle())
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
+                    .buttonStyle(.plain)
                     .help("字幕")
+                    .popover(isPresented: $showSubtitlePopover, arrowEdge: .bottom) {
+                        PlayerOptionCardPopover(
+                            title: "CC 字幕",
+                            systemImage: "captions.bubble",
+                            items: items,
+                            itemTitle: { $0.title },
+                            isSelected: { choice in
+                                currentSubtitleId == choice.value?.id
+                            },
+                            onSelect: { choice in
+                                showSubtitlePopover = false
+                                let track = choice.value
+                                Task { await selectSubtitle(track) }
+                            },
+                            width: 220
+                        )
+                    }
                 }
 
-                Menu {
-                    ForEach(PlayerController.speedOptions, id: \.self) { option in
-                        Button {
-                            player.setSpeed(option)
-                        } label: {
-                            if abs(player.speed - option) < 0.01 {
-                                Label(PlayerController.speedText(option), systemImage: "checkmark")
-                            } else {
-                                Text(PlayerController.speedText(option))
-                            }
-                        }
-                    }
+                Button {
+                    showSpeedPopover.toggle()
                 } label: {
                     Text(PlayerController.speedText(player.speed))
                         .font(.system(size: 13, weight: .medium))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 3)
+                        .contentShape(Rectangle())
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+                .buttonStyle(.plain)
                 .help("播放速度（Z/X/C）")
+                .popover(isPresented: $showSpeedPopover, arrowEdge: .bottom) {
+                    let items: [PlayerChoiceItem<Float>] = PlayerController.speedOptions.map {
+                        PlayerChoiceItem(id: "\($0)", title: PlayerController.speedText($0), value: $0)
+                    }
+                    PlayerOptionCardPopover(
+                        title: "播放速度",
+                        systemImage: "gauge",
+                        items: items,
+                        itemTitle: { $0.title },
+                        isSelected: { abs($0.value - player.speed) < 0.01 },
+                        onSelect: { choice in
+                            showSpeedPopover = false
+                            player.setSpeed(choice.value)
+                        },
+                        width: 200
+                    )
+                }
 
                 if !player.qualities.isEmpty {
-                    Menu {
-                        ForEach(player.qualities) { quality in
-                            Button {
-                                Task { await player.selectQuality(quality) }
-                            } label: {
-                                if quality.id == player.currentQualityId {
-                                    Label(quality.name, systemImage: "checkmark")
-                                } else {
-                                    Text(quality.name)
-                                }
-                            }
-                        }
+                    Button {
+                        showQualityPopover.toggle()
                     } label: {
                         Text(player.currentQualityName ?? "画质")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(.primary)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 3)
+                            .contentShape(Rectangle())
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
+                    .buttonStyle(.plain)
                     .help("清晰度")
+                    .popover(isPresented: $showQualityPopover, arrowEdge: .bottom) {
+                        PlayerOptionCardPopover(
+                            title: "清晰度",
+                            systemImage: "sparkles.tv",
+                            items: player.qualities,
+                            itemTitle: { $0.name },
+                            isSelected: { $0.id == player.currentQualityId },
+                            onSelect: { quality in
+                                showQualityPopover = false
+                                Task { await player.selectQuality(quality) }
+                            },
+                            width: 228
+                        )
+                    }
                 }
-
-                Button {
-                    menuState.performToggleMute()
-                } label: {
-                    Image(systemName: menuState.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(menuState.isMuted ? Color.secondary : Color.primary)
-                        .padding(3)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(menuState.isMuted ? "取消静音（M）" : "静音（M）")
 
                 if menuState.supportsPiP {
                     Button {
