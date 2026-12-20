@@ -798,16 +798,28 @@ struct PlayerAspectBox: ViewModifier {
     func body(content: Content) -> some View {
         #if os(iOS)
         // 用 `Color.clear.aspectRatio(.fit)` 根据实际容器宽度（无论是 iPhone 通栏
-        // 还是 iPad 横屏双栏左列）自动算出精确 16:9 高度，再把无内在尺寸的播放器盖在里面，
-        // 零 UIScreen.main 废弃调用，彻底修复 iPad 双栏黑边拉高问题。
+        // 还是 iPad 横屏双栏左列）自动算出精确比例高度，再把无内在尺寸的播放器盖在里面，
+        // 零 UIScreen.main 废弃调用，同时彻底告别两侧黑边。
         Color.clear
             .aspectRatio(aspect, contentMode: .fit)
             .frame(maxHeight: maxWindowHeight)
             .overlay { content }
         #else
-        content.aspectRatio(aspect, contentMode: .fit)
+        Color.clear
+            .aspectRatio(aspect, contentMode: .fit)
+            .frame(maxHeight: maxMacWindowHeight)
+            .overlay { content }
         #endif
     }
+
+    #if os(macOS)
+    private var maxMacWindowHeight: CGFloat? {
+        guard let screenHeight = NSApp.keyWindow?.contentLayoutRect.height ?? NSScreen.main?.visibleFrame.height else {
+            return nil
+        }
+        return screenHeight * maxScreenHeightRatio
+    }
+    #endif
 
     #if os(iOS)
     private var maxWindowHeight: CGFloat? {

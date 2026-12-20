@@ -103,6 +103,22 @@ struct VideoDetailData: Decodable {
         self.related = related
     }
 
+    struct VideoDimension: Decodable, Hashable {
+        let width: Int
+        let height: Int
+        let rotate: Int?
+
+        /// 修正旋转标记后的真实宽高比（宽 / 高），供播放器容器自适应去黑边使用。
+        var aspectRatio: CGFloat? {
+            guard width > 0, height > 0 else { return nil }
+            let rotated = (rotate ?? 0) % 2 != 0
+            let w = CGFloat(rotated ? height : width)
+            let h = CGFloat(rotated ? width : height)
+            guard h > 0 else { return nil }
+            return w / h
+        }
+    }
+
     struct VideoView: Decodable {
         let bvid: String
         let aid: Int
@@ -116,6 +132,7 @@ struct VideoDetailData: Decodable {
         let stat: Stat
         let pages: [VideoPage]?
         let ugcSeason: UGCSeason?
+        let dimension: VideoDimension?
     }
 
     struct UGCSeason: Decodable, Identifiable {
@@ -163,6 +180,7 @@ struct VideoDetailData: Decodable {
         let page: Int
         let part: String
         let duration: Int
+        let dimension: VideoDimension?
 
         var id: Int { cid }
     }

@@ -66,6 +66,8 @@ final class PlayerController: ObservableObject {
     private var loadGeneration = 0
     /// 是否处于无缝切换清晰度过程中（保留现有 AVPlayer 实例避免全屏销毁）。
     @Published private(set) var isSwitchingQuality = false
+    /// 当前视频流的真实宽高比（宽 / 高），供大屏播放页自适应尺寸与竖屏专属排版。
+    @Published private(set) var videoAspectRatio: CGFloat?
     /// 是否正在拖拽进度条（拖动期间暂停空降助手自动跳过，避免与用户手势打架）。
     var isUserScrubbing = false
     private var reportTask: Task<Void, Never>?
@@ -76,6 +78,7 @@ final class PlayerController: ObservableObject {
     private var keepUpObservation: NSKeyValueObservation?
     private var stallObserver: NSObjectProtocol?
     private var durationObservation: NSKeyValueObservation?
+    private var presentationSizeObservation: NSKeyValueObservation?
     private var hasAttemptedMP4Fallback = false
     /// 起播耗时统计：用于量化验证 `load → playURL → media → asset → playing` 的优化收益
     private var startupClockStart: ContinuousClock.Instant?
@@ -285,6 +288,7 @@ final class PlayerController: ObservableObject {
         self.bvid = bvid
         self.cid = cid
         isSwitchingQuality = false
+        videoAspectRatio = nil
         startupClockStart = .now
         startupTargetKey = key
         await resetAndLoad(qn: 80, generation: gen, bypassPreloadCache: false)
@@ -300,6 +304,7 @@ final class PlayerController: ObservableObject {
         self.bvid = bvid
         self.cid = cid
         isSwitchingQuality = false
+        videoAspectRatio = nil
         startupClockStart = .now
         startupTargetKey = key
         await resetAndLoad(qn: 80, generation: gen, bypassPreloadCache: true)
@@ -359,6 +364,7 @@ final class PlayerController: ObservableObject {
         loadedKey = nil
         startupClockStart = nil
         startupTargetKey = nil
+        videoAspectRatio = nil
         state = .idle
         SystemMediaCenter.shared.playerDidStop(self)
     }
@@ -546,6 +552,12 @@ final class PlayerController: ObservableObject {
             let asset = try await dashLoader.makeAsset(video: videoMedia, audio: audioMedia)
             guard loadGeneration == gen, !Task.isCancelled else { return "已取消" }
             currentQualityId = video.id
+            if let w = video.width, let h = video.height, w > 0, h > 0 {
+                let ratio = CGFloat(w) / CGFloat(h)
+                if videoAspectRatio == nil || abs((videoAspectRatio ?? 0) - ratio) > 0.02 {
+                    videoAspectRatio = ratio
+                }
+            }
             let item = AVPlayerItem(asset: asset)
             // 起播阶段用 0.5s 极低门槛抢先出首帧，进入播放态后由观察者自动扩至 20s 顺滑缓冲
             item.preferredForwardBufferDuration = 0.5
@@ -658,6 +670,17 @@ final class PlayerController: ObservableObject {
                 SystemMediaCenter.shared.syncNowPlaying(force: true)
             }
         }
+        presentationSizeObservation = player.currentItem?.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
+            let size = item.presentationSize
+            guard size.width > 1, size.height > 1 else { return }
+            let ratio = size.width / size.height
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.videoAspectRatio == nil || abs((self.videoAspectRatio ?? 0) - ratio) > 0.02 {
+                    self.videoAspectRatio = ratio
+                }
+            }
+        }
         itemStatusObservation = player.currentItem?.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             guard item.status == .failed else { return }
             let errText = item.error?.localizedDescription ?? "播放器加载失败"
@@ -741,6 +764,8 @@ final class PlayerController: ObservableObject {
         stallObserver = nil
         durationObservation?.invalidate()
         durationObservation = nil
+        presentationSizeObservation?.invalidate()
+        presentationSizeObservation = nil
         isSeekInFlight = false
         pendingSeekTarget = nil
         stopSponsorMonitoring()

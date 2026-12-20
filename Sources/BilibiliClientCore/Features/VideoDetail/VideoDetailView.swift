@@ -130,7 +130,6 @@ struct VideoDetailView: View {
     @State private var isHoveringSplitDivider = false
     #endif
 
-    #if os(iOS)
     private enum PortraitTab: Int, CaseIterable, Identifiable {
         case info = 0
         case comments = 1
@@ -138,7 +137,6 @@ struct VideoDetailView: View {
         var id: Int { rawValue }
     }
     @State private var portraitTab: PortraitTab = .info
-    #endif
 
     /// 本页首次出现时导航栈的深度（记录后，栈变深=被新页面覆盖，变回=回到本页）
     @State private var navBaseCount = 0
@@ -699,10 +697,195 @@ struct VideoDetailView: View {
         .accessibilityHint("左右拖动调整分栏比例，双击恢复默认比例")
     }
 
-    /// 非紧凑高度下的版式：单栏与两栏是**同一棵视图树**，档位只决定右栏宽度。
+    /// 当前视频真实宽高比（优先分P元数据 → 播放器实时尺寸 → 详情元数据 → 16:9 兜底），安全夹在 0.42...2.8 之间。
+    private var effectiveAspectRatio: CGFloat {
+        let activePageDim = detail?.view.pages?.first { $0.cid == activePageCid }?.dimension?.aspectRatio
+        let liveRatio: CGFloat? = {
+            let bvidMatch = detail?.view.bvid ?? bvid
+            guard player.isLoaded(bvid: bvidMatch, cid: activePageCid) else { return nil }
+            return player.videoAspectRatio
+        }()
+        let fallbackDim = detail?.view.dimension?.aspectRatio
+        let raw = activePageDim ?? liveRatio ?? fallbackDim ?? (16.0 / 9.0)
+        guard raw.isFinite, raw > 0 else { return 16.0 / 9.0 }
+        return min(max(raw, 0.42), 2.8)
+    }
+
+    /// 竖屏视频判据（9:16、3:4、4:5、2:3 等）：大屏下启用「左侧满高竖屏影院 + 右侧全内容面板」专属排版。
+    private var isVerticalVideo: Bool {
+        effectiveAspectRatio < 0.92
+    }
+
+    /// 非紧凑高度下的版式：
+    /// - 宽屏 + 竖屏视频：启用专属「左满高竖屏无黑边播放器 + 右简介/评论/相关推荐」双栏影院排版；
+    /// - 宽屏 + 横屏/方屏视频：左「自适应无黑边画面 + 信息」、右「可拖动宽度的评论/相关推荐」；
+    /// - 窄屏：单栏纵向排布。
+    @ViewBuilder
     private func adaptiveContent(_ view: VideoDetailData.VideoView?,
                                  size: CGSize,
                                  wide: Bool) -> some View {
+        Group {
+            if wide && isVerticalVideo {
+                verticalCinemaContent(view, size: size)
+            } else {
+                standardAdaptiveContent(view, size: size, wide: wide)
+            }
+        }
+        .animation(.smooth(duration: 0.28), value: isVerticalVideo)
+        .animation(.smooth(duration: 0.24), value: effectiveAspectRatio)
+    }
+
+    /// 大屏竖屏视频专属无边框影院排版：
+    /// - 左侧按视频真实比例撑满可用高度（左右零黑边，柔和连续圆角 + 悬浮投影）；
+    /// - 右侧集中收纳「简介 / 评论 / 相关推荐」三段切换（并完整支持点击 UP 头像原位展开 UP 主页）。
+    private func verticalCinemaContent(_ view: VideoDetailData.VideoView?,
+                                       size: CGSize) -> some View {
+        let hPad: CGFloat = 20
+        let vPad: CGFloat = 14
+        let gap: CGFloat = 18
+        let aspect = effectiveAspectRatio
+
+        let maxStageHeight = max(size.height - vPad * 2, 260)
+        let minRightWidth: CGFloat = 340
+        let idealRightWidth = min(max(size.width * 0.44, minRightWidth), 600)
+        let maxStageWidth = max(size.width - idealRightWidth - hPad * 2 - gap, 220)
+        let fitWidthByHeight = maxStageHeight * aspect
+        let stageWidth = min(fitWidthByHeight, maxStageWidth)
+        let stageHeight = min(stageWidth / aspect, maxStageHeight)
+        let actualRightWidth = min(max(size.width - stageWidth - hPad * 2 - gap, minRightWidth), 640)
+        #if os(iOS)
+        let cornerRadius: CGFloat = 24
+        #else
+        let cornerRadius: CGFloat = 18
+        #endif
+
+        return HStack(alignment: .center, spacing: gap) {
+            Spacer(minLength: 0)
+
+            // 左侧：满高无黑边竖屏播放器舞台
+            playerStageContent
+                .frame(width: stageWidth, height: stageHeight)
+                .background(Color.black)
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(.white.opacity(0.10), lineWidth: 0.75)
+                        .allowsHitTesting(false)
+                }
+                .shadow(color: .black.opacity(0.16), radius: 14, y: 6)
+
+            // 右侧：承载简介 / 评论 / 相关推荐 / 内嵌 UP 主页的统一圆角面板
+            verticalRightPanel(view)
+                .frame(width: actualRightWidth, height: maxStageHeight)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, hPad)
+        .padding(.vertical, vPad)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #if os(iOS)
+        .background(Color(uiColor: .systemGroupedBackground))
+        #endif
+    }
+
+    private func verticalRightPanel(_ view: VideoDetailData.VideoView?) -> some View {
+        VStack(spacing: 0) {
+            if let upMid = inspectorUpMid {
+                inspectorUpHeader(mid: upMid)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 10)
+
+                Divider().opacity(0.45)
+
+                UpProfileView(mid: upMid, isEmbeddedInInspector: true)
+                    .id(upMid)
+                    .transition(.opacity)
+            } else {
+                Picker("详情分区", selection: $portraitTab) {
+                    Text("简介").tag(PortraitTab.info)
+                    Text(commentTabTitle).tag(PortraitTab.comments)
+                    Text("相关推荐").tag(PortraitTab.related)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
+                #if os(iOS)
+                .sensoryFeedback(.selection, trigger: portraitTab)
+                #endif
+
+                Divider().opacity(0.45)
+
+                switch portraitTab {
+                case .info:
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            if let view {
+                                #if os(iOS)
+                                iPadInfoSections(view)
+                                #else
+                                videoInfoSection(view)
+                                #endif
+                            } else {
+                                previewInfoBanner
+                            }
+                            Spacer(minLength: 28)
+                        }
+                        .padding(16)
+                    }
+                case .comments:
+                    if let view {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 12) {
+                                commentHeader(aid: view.aid)
+                                commentSection(view)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                        }
+                        .autoLoadMore { await loadMoreComments(aid: view.aid) }
+
+                        Divider().opacity(0.45)
+                        commentComposerBar(view)
+                            .padding(.bottom, 4)
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+                case .related:
+                    ScrollView {
+                        relatedVideosList()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                    }
+                }
+            }
+        }
+        #if os(iOS)
+        .sensoryFeedback(.selection, trigger: inspectorUpMid)
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+                .allowsHitTesting(false)
+        }
+        #else
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.65))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                .allowsHitTesting(false)
+        }
+        #endif
+    }
+
+    /// 常规横屏 / 方屏 / 超宽屏版式：单栏与两栏是**同一棵视图树**，档位只决定右栏宽度。
+    private func standardAdaptiveContent(_ view: VideoDetailData.VideoView?,
+                                         size: CGSize,
+                                         wide: Bool) -> some View {
         let commentWidth = wide ? resolvedCommentColumnWidth(for: size.width) : 0
         let infoPadding: CGFloat = wide ? 20 : (horizontalSizeClass == .compact ? 16 : 24)
         return HStack(alignment: .top, spacing: 0) {
@@ -1462,11 +1645,16 @@ struct VideoDetailView: View {
     /// 同一个盒子，转换时几何零变化。
     @ViewBuilder
     private var playerSection: some View {
-        playerStage
+        playerStageContent
             .background { Color.black }
-            // 用几何常量而不是 `.aspectRatio(.fit)`：后者只约束「按比例」，
-            // 对没有内在尺寸的子视图不产生实际限制。
-            .modifier(PlayerAspectBox())
+            // 按真实宽高比动态贴合容器（16:9 / 21:9 / 4:3 / 1:1 均零黑边自适应）
+            .modifier(PlayerAspectBox(aspect: effectiveAspectRatio))
+            .clipped()
+    }
+
+    @ViewBuilder
+    private var playerStageContent: some View {
+        playerStage
             .clipped()
             .overlay { playerBorder }
         #if os(macOS)
