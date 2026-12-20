@@ -92,6 +92,30 @@ final class DownloadManager: ObservableObject {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    enum PlaybackSource: Sendable {
+        case single(URL)
+        case dual(video: URL, audio: URL?)
+    }
+
+    /// 解析本地可播源：已合流单文件 `.mp4` 优先；否则直接返回极速双轨（零拷贝 `AVMutableComposition` 秒开）。
+    nonisolated static func resolvedPlaybackSource(for task: DownloadTaskRecord) -> PlaybackSource? {
+        if let merged = resolvedVideoURL(for: task) {
+            return .single(merged)
+        }
+        let dir = assetsRoot.appendingPathComponent(task.id, isDirectory: true)
+        if let vName = task.videoTrackFileName {
+            let vURL = dir.appendingPathComponent(vName)
+            if FileManager.default.fileExists(atPath: vURL.path) {
+                let aURL: URL? = task.audioTrackFileName.flatMap { aName in
+                    let candidate = dir.appendingPathComponent(aName)
+                    return FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
+                }
+                return .dual(video: vURL, audio: aURL)
+            }
+        }
+        return nil
+    }
+
     nonisolated static func coverURL(for task: DownloadTaskRecord) -> URL? {
         guard task.hasCover else { return nil }
         let url = assetsRoot.appendingPathComponent(task.id).appendingPathComponent("cover.jpg")
@@ -136,7 +160,7 @@ final class DownloadManager: ObservableObject {
 
     func isDownloaded(bvid: String, cid: Int) -> Bool {
         guard let record = task(bvid: bvid, cid: cid), record.status == .completed else { return false }
-        return Self.resolvedVideoURL(for: record) != nil
+        return Self.resolvedPlaybackSource(for: record) != nil
     }
 
     // MARK: - 入队
@@ -169,7 +193,7 @@ final class DownloadManager: ObservableObject {
 
         if let idx = tasks.firstIndex(where: { $0.id == request.taskID }) {
             let existing = tasks[idx]
-            if existing.status == .completed, Self.resolvedVideoURL(for: existing) != nil {
+            if existing.status == .completed, Self.resolvedPlaybackSource(for: existing) != nil {
                 return false
             }
             if existing.status.isActive {
@@ -397,6 +421,40 @@ final class DownloadManager: ObservableObject {
 
     // MARK: - 导出（MP4 / .ass 弹幕 / .srt 字幕）
 
+    /// 按需把极速双轨缓存无损合流导出为单个 `.mp4`（已导出过则直接复用）。
+    func exportMP4(for task: DownloadTaskRecord) async throws -> URL {
+        if let existing = Self.resolvedVideoURL(for: task) {
+            return existing
+        }
+        guard case .dual(let vURL, let aURL) = Self.resolvedPlaybackSource(for: task) else {
+            throw DownloadError.unknownResourceSize
+        }
+        let outputDir = DownloadOptions.defaultOutputDirectory
+        var options = DownloadOptions()
+        options.preferPassthrough = true
+        let qualityObj = task.qualityID.map { qID in
+            DownloadQuality(id: qID, name: task.qualityName ?? "qn \(qID)", detail: "", bandwidth: 0, estimatedSize: nil, codec: task.resolvedCodecName)
+        }
+        let baseName = DownloadFileNaming.render(
+            template: options.fileNameTemplate,
+            request: task.request,
+            quality: qualityObj
+        )
+        let finalURL = DownloadFileNaming.uniqueURL(in: outputDir,
+                                                    baseName: baseName,
+                                                    pathExtension: "mp4",
+                                                    overwrite: false)
+        showToastText("正在无损导出 MP4…")
+        try await DownloadMuxer.mux(video: vURL, audio: aURL, to: finalURL, options: options)
+        updateTask(id: task.id) {
+            $0.videoFileName = finalURL.lastPathComponent
+            $0.updatedAt = Date()
+        }
+        saveManifest(force: true)
+        showToastText("已导出：\(finalURL.lastPathComponent)")
+        return finalURL
+    }
+
     func exportASSURL(for task: DownloadTaskRecord) -> URL? {
         guard let xmlURL = Self.danmakuXMLURL(for: task) else { return nil }
         let baseName = task.videoFileName.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
@@ -445,6 +503,8 @@ final class DownloadManager: ObservableObject {
         workerGenerations[id] = gen
         let allowsCellular = preferences.allowsCellular
         let exportSidecars = preferences.exportSidecarsBesideVideo
+        let cdnPolicy = preferences.cdnPolicy
+        let autoMuxMP4 = preferences.autoMuxMP4
 
         updateTask(id: id) {
             $0.status = .preparing
@@ -457,7 +517,9 @@ final class DownloadManager: ObservableObject {
             await self.runWorker(snapshot: snapshot,
                                  generation: gen,
                                  allowsCellular: allowsCellular,
-                                 exportSidecars: exportSidecars)
+                                 exportSidecars: exportSidecars,
+                                 cdnPolicy: cdnPolicy,
+                                 autoMuxMP4: autoMuxMP4)
             if self.workerGenerations[id] == gen {
                 self.workers[id] = nil
                 self.activeSpeeds[id] = nil
@@ -479,7 +541,9 @@ final class DownloadManager: ObservableObject {
     private func runWorker(snapshot: DownloadTaskRecord,
                            generation gen: Int,
                            allowsCellular: Bool,
-                           exportSidecars: Bool) async {
+                           exportSidecars: Bool,
+                           cdnPolicy: DownloadCDNPolicy,
+                           autoMuxMP4: Bool) async {
         let id = snapshot.id
         let pendingDir = Self.pendingDir(for: id)
         let assetDir = Self.assetDir(for: id)
@@ -492,11 +556,11 @@ final class DownloadManager: ObservableObject {
         options.allowsCellular = allowsCellular
         options.includeDanmaku = snapshot.includeDanmaku
         options.includeSubtitles = snapshot.includeSubtitles
-        options.chunkSize = snapshot.chunkSize
+        options.cdnPolicy = cdnPolicy
         options = options.normalized()
 
         do {
-            // 1) 解析视频/音频流地址
+            // 1) 单次 playurl 解析（直接按 PiliPlus CDN 策略重排并过滤 PCDN，零 HEAD 探测、零测速等待）
             let plan = try await planner.plan(for: snapshot.request, options: options)
             guard !Task.isCancelled, workerGenerations[id] == gen else { return }
 
@@ -504,46 +568,21 @@ final class DownloadManager: ObservableObject {
             let qualityName = qualityObj?.name ?? "qn \(plan.video.id)"
             let codecName = DownloadPlanner.codecLabel(plan.video.codecs)
             let audioName = plan.audio.flatMap { a in plan.audioOptions.first { $0.id == a.id }?.name }
-
-            let transport = ByteRangeTransport(credentials: .current, options: options)
-
-            // 2) 探测大小（若续传则对比总体积是否一致）
-            let videoInfo = try await transport.probe(plan.video.urls)
-            guard let videoSize = videoInfo.totalSize, videoSize > 0 else {
-                throw DownloadError.unknownResourceSize
-            }
-            var audioInfo: ByteRangeTransport.ResourceInfo?
-            var audioSize: Int64 = 0
-            if let audio = plan.audio, options.muxAudio {
-                audioInfo = try? await transport.probe(audio.urls)
-                audioSize = audioInfo?.totalSize ?? 0
-            }
-            guard !Task.isCancelled, workerGenerations[id] == gen else { return }
-
-            let totalBytes = videoSize + audioSize
-            let canKeepResume = snapshot.videoTotalBytes == videoSize
-                && snapshot.audioTotalBytes == audioSize
-                && snapshot.chunkSize == options.chunkSize
-            let videoChunks = canKeepResume ? snapshot.completedVideoChunks : Set<Int>()
-            let audioChunks = canKeepResume ? snapshot.completedAudioChunks : Set<Int>()
+            let audioStream = options.muxAudio ? plan.audio : nil
+            let activeHost = plan.video.urls.first?.host?.replacingOccurrences(of: ".bilivideo.com", with: "") ?? "-"
 
             updateTask(id: id) {
                 $0.qualityID = plan.video.id
                 $0.qualityName = qualityName
                 $0.resolvedCodecName = codecName
                 $0.resolvedAudioName = audioName
-                $0.videoTotalBytes = videoSize
-                $0.audioTotalBytes = audioSize
-                $0.bytesTotal = totalBytes
-                $0.completedVideoChunks = videoChunks
-                $0.completedAudioChunks = audioChunks
                 $0.status = .downloading
-                $0.statusDetail = "正在下载视频轨"
+                $0.statusDetail = "线路 \(cdnPolicy.shortName) · \(activeHost)"
                 $0.updatedAt = Date()
             }
             saveManifest(force: true)
 
-            // 3) 伴生资源（默认仅封面；弹幕/字幕按需并发拉取）
+            // 2) 伴生资源（默认仅封面；弹幕/字幕按需并发拉取）
             let coverTarget = assetDir.appendingPathComponent("cover.jpg")
             let danmakuXMLTarget = assetDir.appendingPathComponent("danmaku.xml")
             let danmakuASSTarget = assetDir.appendingPathComponent("danmaku.ass")
@@ -573,103 +612,112 @@ final class DownloadManager: ObservableObject {
                 writeSRT: exportSidecars
             )
 
-            // 4) 分片续传视频轨
-            let videoTempURL = pendingDir.appendingPathComponent("video.mp4")
-            if videoInfo.supportsRanges {
-                do {
-                    try await transport.download(
-                        urls: plan.video.urls,
-                        to: videoTempURL,
-                        totalSize: videoSize,
-                        completedChunks: videoChunks,
-                        onChunkCompleted: { [weak self] chunkIndex in
-                            Task { @MainActor [weak self] in
-                                guard let self, self.workerGenerations[id] == gen else { return }
-                                self.updateTask(id: id) { $0.completedVideoChunks.insert(chunkIndex) }
-                                self.saveManifest(force: false)
-                            }
-                        },
-                        onBytes: { [weak self] received in
-                            Task { @MainActor [weak self] in
-                                self?.recordProgress(id: id, generation: gen, bytes: received, total: totalBytes)
-                            }
-                        }
-                    )
-                } catch DownloadError.rangeUnsupported {
-                    try await transport.downloadSequentially(urls: plan.video.urls, to: videoTempURL)
-                    recordProgress(id: id, generation: gen, bytes: videoSize, total: totalBytes)
-                }
-            } else {
-                try await transport.downloadSequentially(urls: plan.video.urls, to: videoTempURL)
-                recordProgress(id: id, generation: gen, bytes: videoSize, total: totalBytes)
-            }
-            guard !Task.isCancelled, workerGenerations[id] == gen else { return }
+            // 3) PiliPlus 极速双轨长连接直写（直接落盘至 assets/<taskID>/，无 temp 拷贝、精确字节断点续传）
+            final class DualProgressState: @unchecked Sendable {
+                private let lock = NSLock()
+                var videoBytes: Int64 = 0
+                var videoTotal: Int64
+                var audioBytes: Int64 = 0
+                var audioTotal: Int64
 
-            // 5) 分片续传音频轨
-            var audioTempURL: URL?
-            if let audio = plan.audio, options.muxAudio {
-                updateTask(id: id) { $0.statusDetail = "正在下载音频轨" }
-                let dest = pendingDir.appendingPathComponent("audio.mp4")
-                if let audioInfo, let aSize = audioInfo.totalSize, aSize > 0, audioInfo.supportsRanges {
-                    do {
-                        try await transport.download(
-                            urls: audio.urls,
-                            to: dest,
-                            totalSize: aSize,
-                            completedChunks: audioChunks,
-                            onChunkCompleted: { [weak self] chunkIndex in
-                                Task { @MainActor [weak self] in
-                                    guard let self, self.workerGenerations[id] == gen else { return }
-                                    self.updateTask(id: id) { $0.completedAudioChunks.insert(chunkIndex) }
-                                    self.saveManifest(force: false)
-                                }
-                            },
-                            onBytes: { [weak self] received in
-                                Task { @MainActor [weak self] in
-                                    self?.recordProgress(id: id, generation: gen, bytes: videoSize + received, total: totalBytes)
-                                }
-                            }
-                        )
-                    } catch DownloadError.rangeUnsupported {
-                        try await transport.downloadSequentially(urls: audio.urls, to: dest)
-                        recordProgress(id: id, generation: gen, bytes: totalBytes, total: totalBytes)
+                init(videoTotal: Int64, audioTotal: Int64) {
+                    self.videoTotal = videoTotal
+                    self.audioTotal = audioTotal
+                }
+
+                func updateVideo(bytes: Int64, total: Int64) -> (bytes: Int64, total: Int64) {
+                    lock.withLock {
+                        videoBytes = bytes
+                        if total > 0 { videoTotal = total }
+                        return (videoBytes + audioBytes, videoTotal + audioTotal)
                     }
-                } else {
-                    try await transport.downloadSequentially(urls: audio.urls, to: dest)
-                    recordProgress(id: id, generation: gen, bytes: totalBytes, total: totalBytes)
                 }
-                audioTempURL = dest
+
+                func updateAudio(bytes: Int64, total: Int64) -> (bytes: Int64, total: Int64) {
+                    lock.withLock {
+                        audioBytes = bytes
+                        if total > 0 { audioTotal = total }
+                        return (videoBytes + audioBytes, videoTotal + audioTotal)
+                    }
+                }
             }
-            guard !Task.isCancelled, workerGenerations[id] == gen else { return }
 
-            // 6) 无损合流 MP4
-            updateTask(id: id) {
-                $0.status = .muxing
-                $0.statusDetail = "正在无损合流…"
-                $0.bytesReceived = totalBytes
-                $0.updatedAt = Date()
+            let progressState = DualProgressState(videoTotal: snapshot.videoTotalBytes,
+                                                  audioTotal: snapshot.audioTotalBytes)
+            let credentials = DownloadCredentials.current
+            let videoTrackURL = assetDir.appendingPathComponent("video.mp4")
+            let audioTrackURL = assetDir.appendingPathComponent("audio.mp4")
+
+            async let videoDownload: Int64 = DirectStreamDownloader.download(
+                urls: plan.video.urls,
+                to: videoTrackURL,
+                expectedTotal: snapshot.videoTotalBytes,
+                credentials: credentials,
+                allowsCellular: allowsCellular
+            ) { [weak self] bytes, total in
+                let merged = progressState.updateVideo(bytes: bytes, total: total)
+                Task { @MainActor [weak self] in
+                    self?.recordProgress(id: id, generation: gen, bytes: merged.bytes, total: merged.total)
+                }
             }
-            let stagedOutput = pendingDir.appendingPathComponent("\(baseName).mp4")
-            try await DownloadMuxer.mux(video: videoTempURL,
-                                        audio: audioTempURL,
-                                        to: stagedOutput,
-                                        options: options)
+
+            async let audioDownload: Int64 = {
+                guard let audio = audioStream else { return 0 }
+                return try await DirectStreamDownloader.download(
+                    urls: audio.urls,
+                    to: audioTrackURL,
+                    expectedTotal: snapshot.audioTotalBytes,
+                    credentials: credentials,
+                    allowsCellular: allowsCellular
+                ) { [weak self] bytes, total in
+                    let merged = progressState.updateAudio(bytes: bytes, total: total)
+                    Task { @MainActor [weak self] in
+                        self?.recordProgress(id: id, generation: gen, bytes: merged.bytes, total: merged.total)
+                    }
+                }
+            }()
+
+            let (videoSize, audioSize) = try await (videoDownload, audioDownload)
             guard !Task.isCancelled, workerGenerations[id] == gen else { return }
+            let totalBytes = videoSize + audioSize
 
-            let finalURL = DownloadFileNaming.uniqueURL(in: outputDir,
-                                                        baseName: baseName,
-                                                        pathExtension: "mp4",
-                                                        overwrite: false)
-            try Self.moveFile(from: stagedOutput, to: finalURL)
+            // 4) 默认直接完成（0 秒合流等待、省 50% 磁盘写）；仅开启 autoMuxMP4 时顺手无损封装单文件
+            var mergedFileName: String?
+            if autoMuxMP4 {
+                updateTask(id: id) {
+                    $0.status = .muxing
+                    $0.statusDetail = "正在无损合流…"
+                    $0.bytesReceived = totalBytes
+                    $0.bytesTotal = totalBytes
+                    $0.videoTotalBytes = videoSize
+                    $0.audioTotalBytes = audioSize
+                    $0.updatedAt = Date()
+                }
+                let stagedOutput = pendingDir.appendingPathComponent("\(baseName).mp4")
+                try await DownloadMuxer.mux(video: videoTrackURL,
+                                            audio: audioStream != nil ? audioTrackURL : nil,
+                                            to: stagedOutput,
+                                            options: options)
+                guard !Task.isCancelled, workerGenerations[id] == gen else { return }
+                let finalURL = DownloadFileNaming.uniqueURL(in: outputDir,
+                                                            baseName: baseName,
+                                                            pathExtension: "mp4",
+                                                            overwrite: false)
+                try Self.moveFile(from: stagedOutput, to: finalURL)
+                mergedFileName = finalURL.lastPathComponent
+                // 自动合流后删除分离轨，避免双倍占用磁盘
+                try? FileManager.default.removeItem(at: videoTrackURL)
+                try? FileManager.default.removeItem(at: audioTrackURL)
+            }
 
-            // 7) 等待伴生资源并写入 meta.json
+            // 5) 等待伴生资源并写入 meta.json
             let hasCover = await coverTask
             let hasDanmaku = await danmakuTask
             let (chapters, subtitles) = await metaSubTask
 
-            // 若用户开启「同步导出到视频旁」，把 .ass / .srt 复制到 MP4 同级目录
+            // 若用户开启「同步导出到视频旁」，把 .ass / .srt 复制到默认输出目录
             if exportSidecars {
-                let videoStem = finalURL.deletingPathExtension().lastPathComponent
+                let videoStem = mergedFileName.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } ?? baseName
                 if hasDanmaku,
                    let ass = DownloadAssetExporter.ensureASSFile(fromXML: danmakuXMLTarget,
                                                                    to: danmakuASSTarget,
@@ -710,18 +758,27 @@ final class DownloadManager: ObservableObject {
                 downloadedAt: Date()
             )
             DownloadAssetExporter.writeMeta(meta, to: assetDir.appendingPathComponent("meta.json"))
-
-            // 清理临时分片目录
             try? FileManager.default.removeItem(at: pendingDir)
 
-            let finalSize = (try? finalURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? totalBytes
+            let finalSize: Int64
+            if let mergedFileName {
+                let mergedURL = outputDir.appendingPathComponent(mergedFileName)
+                finalSize = (try? mergedURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? totalBytes
+            } else {
+                finalSize = totalBytes
+            }
             let now = Date()
             updateTask(id: id) {
                 $0.status = .completed
                 $0.statusDetail = nil
-                $0.videoFileName = finalURL.lastPathComponent
+                $0.videoFileName = mergedFileName
+                $0.videoTrackFileName = mergedFileName == nil ? "video.mp4" : nil
+                $0.audioTrackFileName = (mergedFileName == nil && audioStream != nil) ? "audio.mp4" : nil
                 $0.fileSize = finalSize
+                $0.videoTotalBytes = videoSize
+                $0.audioTotalBytes = audioSize
                 $0.bytesReceived = totalBytes
+                $0.bytesTotal = totalBytes
                 $0.hasCover = hasCover
                 $0.hasDanmaku = hasDanmaku
                 $0.subtitles = subtitles
@@ -731,7 +788,7 @@ final class DownloadManager: ObservableObject {
                 $0.updatedAt = now
                 $0.completedAt = now
             }
-            AppLog.player.info("下载中心完成：\(snapshot.request.bvid) cid=\(snapshot.request.cid) qn=\(plan.video.id) size=\(finalSize)")
+            AppLog.player.info("极速缓存完成：\(snapshot.request.bvid) cid=\(snapshot.request.cid) qn=\(plan.video.id) host=\(activeHost) size=\(finalSize) autoMux=\(autoMuxMP4)")
         } catch is CancellationError {
             return
         } catch let urlError as URLError where urlError.code == .cancelled {
@@ -751,17 +808,20 @@ final class DownloadManager: ObservableObject {
         guard workerGenerations[id] == gen,
               let idx = tasks.firstIndex(where: { $0.id == id }),
               tasks[idx].status == .downloading else { return }
-        let clamped = max(tasks[idx].bytesReceived, min(bytes, max(total, bytes)))
+        if total > 0 {
+            tasks[idx].bytesTotal = max(total, bytes)
+        }
+        let clamped = max(0, min(bytes, max(tasks[idx].bytesTotal, bytes)))
         tasks[idx].bytesReceived = clamped
         tasks[idx].updatedAt = Date()
 
         let now = Date()
         if let sample = speedSamples[id] {
             let dt = now.timeIntervalSince(sample.at)
-            if dt >= 0.4 {
+            if dt >= 0.25 {
                 let delta = Double(max(0, clamped - sample.bytes))
                 let inst = delta / dt
-                let ema = sample.ema == 0 ? inst : sample.ema * 0.65 + inst * 0.35
+                let ema = sample.ema == 0 ? inst : sample.ema * 0.6 + inst * 0.4
                 speedSamples[id] = (now, clamped, ema)
                 activeSpeeds[id] = ema
                 if ema > 0, total > clamped {

@@ -94,8 +94,8 @@ struct DownloadPlanner {
             request: request,
             duration: duration,
             grantedQuality: data.quality,
-            video: Self.stream(from: video),
-            audio: audio.map(Self.stream(from:)),
+            video: Self.stream(from: video, policy: options.cdnPolicy),
+            audio: audio.map { Self.stream(from: $0, policy: options.cdnPolicy) },
             qualities: qualities,
             audioOptions: audioOptions
         )
@@ -292,14 +292,75 @@ struct DownloadPlanner {
         rawURL.hasPrefix("http://") ? "https://" + rawURL.dropFirst("http://".count) : rawURL
     }
 
-    private static func stream(from raw: PlayURLData.DashStream) -> DownloadPlan.Stream {
-        var urls: [URL] = []
-        // B 站 CDN 有时返回 http，仅替换协议前缀升级到 https 以免被 ATS 拦掉
-        if let url = URL(string: upgradeToHTTPS(raw.baseUrl)) { urls.append(url) }
-        for backup in raw.backupUrl ?? [] {
-            if let url = URL(string: upgradeToHTTPS(backup)), !urls.contains(url) { urls.append(url) }
+    /// 判断是否为已知低速 / P2P 节点（参考 PiliPlus 社区过滤规则）。
+    static func isSlowPCDN(_ url: URL) -> Bool {
+        let host = (url.host ?? "").lowercased()
+        let query = (url.query ?? "").lowercased()
+        let port = url.port ?? 0
+        return query.contains("os=mcdn")
+            || host.contains("mcdn")
+            || host.contains("pcdn")
+            || host.contains("mountaintoys")
+            || host.contains("szbdyd")
+            || host.contains("xycdn")
+            || host.contains("bcache")
+            || [8082, 8080, 4480, 8000].contains(port)
+    }
+
+    /// 按 PiliPlus `getCdnUrl()` 风格改写/重排候选 CDN：
+    /// - 保护 `akamaized.net`（`hdnts` 签名绑定 host，绝不改写）；
+    /// - 仅在路径为 `/upgcxcode/` 时按指定镜像策略派生官方 `upos` 节点；
+    /// - 始终保留原始非 PCDN 与兜底地址在末尾防止失效。
+    static func applyCDNPolicy(_ policy: DownloadCDNPolicy, baseURL: URL?, backupURLs: [URL]) -> [URL] {
+        var rawOrdered: [URL] = []
+        switch policy {
+        case .backup:
+            rawOrdered.append(contentsOf: backupURLs)
+            if let baseURL { rawOrdered.append(baseURL) }
+        case .base:
+            if let baseURL { rawOrdered.append(baseURL) }
+            rawOrdered.append(contentsOf: backupURLs)
+        default:
+            // 默认优先非 PCDN 节点（backupUrl 往往比 baseUrl 更少命中 mcdn）
+            let all = (backupURLs + (baseURL.map { [$0] } ?? []))
+            let upos = all.filter { !isSlowPCDN($0) && ($0.host?.lowercased().contains("upos-") ?? false) }
+            let normal = all.filter { !isSlowPCDN($0) && !($0.host?.lowercased().contains("upos-") ?? false) }
+            let slow = all.filter { isSlowPCDN($0) }
+            rawOrdered = upos + normal + slow
         }
-        urls = DASHStreamEngine.shared.prioritize(urls)
+
+        var result: [URL] = []
+        var seen = Set<String>()
+        func add(_ url: URL) {
+            let key = url.absoluteString
+            if seen.insert(key).inserted { result.append(url) }
+        }
+
+        // 若用户显式选了某个官方镜像（ali / cos / hw / bos），且源 URL 是大陆 /upgcxcode/ 路径（非 Akamai），排在首位
+        if let targetHost = policy.mirrorHost,
+           let template = rawOrdered.first(where: {
+               $0.path.hasPrefix("/upgcxcode/") && !($0.host?.lowercased().contains("akamaized.net") ?? false)
+           }),
+           var comps = URLComponents(url: template, resolvingAgainstBaseURL: false) {
+            comps.scheme = "https"
+            comps.port = nil
+            comps.host = targetHost
+            if let mirrorURL = comps.url {
+                add(mirrorURL)
+            }
+        }
+
+        for url in rawOrdered {
+            add(url)
+        }
+        return result
+    }
+
+    private static func stream(from raw: PlayURLData.DashStream, policy: DownloadCDNPolicy = .auto) -> DownloadPlan.Stream {
+        // B 站 CDN 有时返回 http，仅替换协议前缀升级到 https 以免被 ATS 拦掉
+        let baseURL = URL(string: upgradeToHTTPS(raw.baseUrl))
+        let backupURLs = (raw.backupUrl ?? []).compactMap { URL(string: upgradeToHTTPS($0)) }
+        let urls = applyCDNPolicy(policy, baseURL: baseURL, backupURLs: backupURLs)
         return DownloadPlan.Stream(
             id: raw.id,
             urls: urls,

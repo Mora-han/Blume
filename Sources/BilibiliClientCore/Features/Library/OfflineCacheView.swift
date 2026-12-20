@@ -17,20 +17,13 @@ struct OfflineVideoItem: Identifiable, Hashable {
 }
 
 private enum OfflinePlayTarget: Identifiable {
-    case managed(DownloadTaskRecord, URL)
+    case managed(DownloadTaskRecord, DownloadManager.PlaybackSource)
     case legacy(OfflineVideoItem)
 
     var id: String {
         switch self {
         case .managed(let task, _): return "managed:\(task.id)"
         case .legacy(let item): return "legacy:\(item.url.path)"
-        }
-    }
-
-    var url: URL {
-        switch self {
-        case .managed(_, let url): return url
-        case .legacy(let item): return item.url
         }
     }
 }
@@ -148,6 +141,19 @@ struct OfflineCacheView: View {
                         }
                         Divider()
                     }
+                    Menu("CDN 线路（当前：\(manager.preferences.cdnPolicy.shortName)）") {
+                        ForEach(DownloadCDNPolicy.allCases) { policy in
+                            Button {
+                                manager.preferences.cdnPolicy = policy
+                            } label: {
+                                if manager.preferences.cdnPolicy == policy {
+                                    Label(policy.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(policy.displayName)
+                                }
+                            }
+                        }
+                    }
                     Menu("同时下载任务数（当前 \(manager.preferences.maxConcurrentTasks)）") {
                         ForEach(1...4, id: \.self) { count in
                             Button {
@@ -161,6 +167,7 @@ struct OfflineCacheView: View {
                             }
                         }
                     }
+                    Toggle("下载后自动合流为单个 MP4", isOn: $manager.preferences.autoMuxMP4)
                     #if os(iOS)
                     Toggle("允许蜂窝网络下载", isOn: $manager.preferences.allowsCellular)
                     #endif
@@ -267,6 +274,13 @@ struct OfflineCacheView: View {
                 }
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
+
+                if task.status == .downloading, let detail = task.statusDetail, !detail.isEmpty {
+                    Text(detail)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
             }
 
             VStack(spacing: 6) {
@@ -337,10 +351,10 @@ struct OfflineCacheView: View {
     private func completedTaskRow(_ task: DownloadTaskRecord) -> some View {
         HStack(spacing: 12) {
             Button {
-                if let url = DownloadManager.resolvedVideoURL(for: task) {
-                    playingTarget = .managed(task, url)
+                if let source = DownloadManager.resolvedPlaybackSource(for: task) {
+                    playingTarget = .managed(task, source)
                 } else {
-                    showNotice("视频文件已被移动或删除")
+                    showNotice("缓存文件已被移动或删除")
                 }
             } label: {
                 HStack(spacing: 12) {
@@ -388,6 +402,17 @@ struct OfflineCacheView: View {
                     }
                     Button(revealTitle, systemImage: "folder") {
                         reveal(videoURL)
+                    }
+                } else if task.videoTrackFileName != nil {
+                    Button("导出为单个 MP4", systemImage: "square.and.arrow.up") {
+                        Task {
+                            do {
+                                let exported = try await manager.exportMP4(for: task)
+                                reveal(exported)
+                            } catch {
+                                showNotice("导出失败：\(error.localizedDescription)")
+                            }
+                        }
                     }
                 }
                 if task.hasDanmaku, let assURL = manager.exportASSURL(for: task) {
@@ -792,15 +817,61 @@ private struct OfflineNativePlayer: View {
 
     private func setup() {
         PlayerController.shared.pauseIfPlaying()
-        let avPlayer = AVPlayer(url: target.url)
+        let avPlayer = AVPlayer()
         player = avPlayer
 
-        if let task = managedTask {
+        switch target {
+        case .legacy(let item):
+            avPlayer.replaceCurrentItem(with: AVPlayerItem(url: item.url))
+            avPlayer.play()
+        case .managed(let task, let source):
             chapters = task.chapters
-            if task.lastPlaybackSeconds >= 5 {
-                let targetTime = CMTime(seconds: task.lastPlaybackSeconds, preferredTimescale: 600)
-                avPlayer.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero)
+            let resumeAt = task.lastPlaybackSeconds >= 5 ? task.lastPlaybackSeconds : nil
+
+            switch source {
+            case .single(let url):
+                avPlayer.replaceCurrentItem(with: AVPlayerItem(url: url))
+                if let resumeAt {
+                    avPlayer.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600),
+                                  toleranceBefore: .zero, toleranceAfter: .zero)
+                }
+                avPlayer.play()
+            case .dual(let videoURL, let audioURL):
+                // PiliPlus 极速双轨零拷贝合播：AVMutableComposition 直接挂载本地 video.mp4 + audio.mp4（~5ms 开播，零磁盘拷贝）
+                Task { @MainActor in
+                    let composition = AVMutableComposition()
+                    let videoAsset = AVURLAsset(url: videoURL)
+                    guard let vTrack = try? await videoAsset.loadTracks(withMediaType: .video).first,
+                          let vDuration = try? await videoAsset.load(.duration),
+                          vDuration.isValid, vDuration.seconds > 0,
+                          let compVideo = composition.addMutableTrack(withMediaType: .video,
+                                                                      preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                        return
+                    }
+                    try? compVideo.insertTimeRange(CMTimeRange(start: .zero, duration: vDuration), of: vTrack, at: .zero)
+                    if let transform = try? await vTrack.load(.preferredTransform) {
+                        compVideo.preferredTransform = transform
+                    }
+                    if let audioURL {
+                        let audioAsset = AVURLAsset(url: audioURL)
+                        if let aTrack = try? await audioAsset.loadTracks(withMediaType: .audio).first,
+                           let aDuration = try? await audioAsset.load(.duration),
+                           let compAudio = composition.addMutableTrack(withMediaType: .audio,
+                                                                       preferredTrackID: kCMPersistentTrackID_Invalid) {
+                            let dur = (aDuration.isValid && aDuration.seconds > 0) ? CMTimeMinimum(vDuration, aDuration) : vDuration
+                            try? compAudio.insertTimeRange(CMTimeRange(start: .zero, duration: dur), of: aTrack, at: .zero)
+                        }
+                    }
+                    guard self.player === avPlayer else { return }
+                    avPlayer.replaceCurrentItem(with: AVPlayerItem(asset: composition))
+                    if let resumeAt {
+                        await avPlayer.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600),
+                                            toleranceBefore: .zero, toleranceAfter: .zero)
+                    }
+                    avPlayer.play()
+                }
             }
+
             if let xmlURL = DownloadManager.danmakuXMLURL(for: task) {
                 Task.detached(priority: .userInitiated) {
                     guard let data = try? Data(contentsOf: xmlURL) else { return }
@@ -830,7 +901,6 @@ private struct OfflineNativePlayer: View {
                 }
             }
         }
-        avPlayer.play()
     }
 
     private func teardown() {

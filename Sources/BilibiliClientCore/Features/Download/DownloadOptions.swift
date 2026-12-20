@@ -71,6 +71,9 @@ struct DownloadOptions: Sendable {
     /// 是否一并缓存字幕（默认关闭，按需开启）。
     var includeSubtitles = false
 
+    /// CDN 线路策略（参考 PiliPlus CDNService：默认避开 mcdn/pcdn）。
+    var cdnPolicy: DownloadCDNPolicy = .auto
+
     // MARK: - 合流
 
     /// 是否把音频轨合进最终文件。false = 只下视频轨。

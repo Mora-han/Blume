@@ -68,6 +68,54 @@ struct DownloadAudioOption: Identifiable, Hashable, Sendable {
     let isExotic: Bool
 }
 
+// MARK: - CDN 线路策略（参考 PiliPlus CDNService / getCdnUrl 设计）
+
+enum DownloadCDNPolicy: String, Codable, CaseIterable, Identifiable, Sendable {
+    case auto
+    case ali
+    case cos
+    case hw
+    case bos
+    case backup
+    case base
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .auto: "自动优选（避开 PCDN）"
+        case .ali: "阿里云 CDN（mirrorali）"
+        case .cos: "腾讯云 CDN（mirrorcos）"
+        case .hw: "华为云 CDN（mirrorhw）"
+        case .bos: "百度云 CDN（mirrorbos）"
+        case .backup: "备用线路优先（backupUrl）"
+        case .base: "原始线路（baseUrl）"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .auto: "自动优选"
+        case .ali: "阿里云"
+        case .cos: "腾讯云"
+        case .hw: "华为云"
+        case .bos: "百度云"
+        case .backup: "备用线路"
+        case .base: "原始线路"
+        }
+    }
+
+    var mirrorHost: String? {
+        switch self {
+        case .ali: "upos-sz-mirrorali.bilivideo.com"
+        case .cos: "upos-sz-mirrorcos.bilivideo.com"
+        case .hw: "upos-sz-mirrorhw.bilivideo.com"
+        case .bos: "upos-sz-mirrorbos.bilivideo.com"
+        case .auto, .backup, .base: nil
+        }
+    }
+}
+
 // MARK: - 下载偏好（跨会话持久化记忆）
 
 struct DownloadPreferences: Codable, Sendable, Equatable {
@@ -87,10 +135,37 @@ struct DownloadPreferences: Codable, Sendable, Equatable {
     var allowsCellular: Bool = true
     /// 下载完成后是否同步将 `.ass` / `.srt` 导出到 MP4 同级目录（方便 IINA/VLC/Infuse 直接自动加载）。
     var exportSidecarsBesideVideo: Bool = false
+    /// CDN 线路偏好（参考 PiliPlus：默认过滤 mcdn/pcdn，也可手动切换官方镜像）。
+    var cdnPolicyRaw: String = DownloadCDNPolicy.auto.rawValue
+    /// 是否在下载完成后自动无损合流为单个 `.mp4`。
+    /// 默认关闭（PiliPlus 极速缓存模式）：音视频双轨直存即完成，省 50% 磁盘写入与合流等待；
+    /// 离线播放器原生无缝合播，需要独立文件时可随时一键「导出为单个 MP4」。
+    var autoMuxMP4: Bool = false
 
     var preferredCodec: DownloadOptions.VideoCodecPreference {
         get { DownloadOptions.VideoCodecPreference(rawValue: preferredCodecRaw) ?? .avc }
         set { preferredCodecRaw = newValue.rawValue }
+    }
+
+    var cdnPolicy: DownloadCDNPolicy {
+        get { DownloadCDNPolicy(rawValue: cdnPolicyRaw) ?? .auto }
+        set { cdnPolicyRaw = newValue.rawValue }
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        preferredQualityID = try c.decodeIfPresent(Int.self, forKey: .preferredQualityID)
+        preferredCodecRaw = try c.decodeIfPresent(String.self, forKey: .preferredCodecRaw) ?? DownloadOptions.VideoCodecPreference.avc.rawValue
+        preferredAudioID = try c.decodeIfPresent(Int.self, forKey: .preferredAudioID)
+        includeDanmaku = try c.decodeIfPresent(Bool.self, forKey: .includeDanmaku) ?? false
+        includeSubtitles = try c.decodeIfPresent(Bool.self, forKey: .includeSubtitles) ?? false
+        maxConcurrentTasks = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentTasks) ?? 2
+        allowsCellular = try c.decodeIfPresent(Bool.self, forKey: .allowsCellular) ?? true
+        exportSidecarsBesideVideo = try c.decodeIfPresent(Bool.self, forKey: .exportSidecarsBesideVideo) ?? false
+        cdnPolicyRaw = try c.decodeIfPresent(String.self, forKey: .cdnPolicyRaw) ?? DownloadCDNPolicy.auto.rawValue
+        autoMuxMP4 = try c.decodeIfPresent(Bool.self, forKey: .autoMuxMP4) ?? false
     }
 }
 
@@ -198,8 +273,11 @@ struct DownloadTaskRecord: Codable, Identifiable, Sendable, Equatable {
     var completedAudioChunks: Set<Int>
     var chunkSize: Int64
 
-    /// 最终 MP4 的绝对路径（macOS `~/Downloads/BilibiliClient/...`，iOS 相对于 `Documents/` 存文件名以防沙盒 UUID 变更）。
+    /// 最终 MP4 文件名（macOS `~/Downloads/BilibiliClient/...`，iOS 相对于 `Documents/`；仅自动合流或手动导出后有值）。
     var videoFileName: String?
+    /// 极速双轨模式下的本地分离轨文件名（相对 `assets/<taskID>/`，通常为 `video.mp4` / `audio.mp4`）。
+    var videoTrackFileName: String?
+    var audioTrackFileName: String?
     /// 伴生资源目录是否存在封面 / 弹幕 / 字幕 / 元数据。
     var hasCover: Bool
     var hasDanmaku: Bool
