@@ -42,6 +42,19 @@ final class APIClient {
         set { credentialLock.withLock { _cookies = newValue } }
     }
 
+    /// 供 App 端推荐流附带 `Buvid` 请求头（不触发额外网络请求）。
+    var buvid3HeaderValue: String? {
+        let header = fingerprintLock.withLock { fingerprintHeader }
+        for part in header.split(separator: ";") {
+            let trimmed = part.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("buvid3=") {
+                let value = String(trimmed.dropFirst("buvid3=".count))
+                return value.isEmpty ? nil : value
+            }
+        }
+        return nil
+    }
+
     /// 设备指纹（buvid3/buvid4 + web 端 b_nut/_uuid/b_lsid/buvid_fp + bili_ticket），
     /// 搜索、评论等接口的风控要求。见 `DeviceFingerprint`：一次生成后持久化复用，
     /// 冷启动不会变——指纹飘忽正是「刚启动能搜、过一会儿就 412」的根因。

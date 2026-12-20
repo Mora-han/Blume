@@ -74,6 +74,9 @@ struct SettingsView: View {
     @AppStorage("cardStyle") private var cardStyle = CardStyle.solid.rawValue
     @AppStorage("closeBehavior") private var closeBehavior = CloseBehavior.ask.rawValue
     @AppStorage("favoriteBehavior") private var favoriteBehavior = FavoriteBehavior.defaultFolder.rawValue
+    @AppStorage(RecommendSource.storageKey) private var recommendSource = RecommendSource.web.rawValue
+    @ObservedObject private var appAuth = AppFeedAuthStore.shared
+    @State private var showAppAuth = false
     // 空降助手（键名与 SponsorPreferences 共用，播放器侧直接读 UserDefaults）
     @AppStorage(SponsorPreferences.enabledKey) private var sponsorEnabled = true
     @AppStorage(SponsorPreferences.modeKey) private var sponsorMode = SponsorSkipMode.automatic.rawValue
@@ -103,6 +106,8 @@ struct SettingsView: View {
                 Divider()
                 appearanceSection.padding(.vertical, 16)
                 Divider()
+                recommendSection.padding(.vertical, 16)
+                Divider()
                 // 「关闭窗口后行为」只对有窗口/菜单栏概念的平台有意义（macOS）
                 if AppPlatform.hasWindowManagement {
                     windowSection.padding(.vertical, 16)
@@ -129,6 +134,48 @@ struct SettingsView: View {
         // iOS 15 默认会按大标题排版，标题区吃掉近百 pt；压成 inline
         .modifier(InlineNavTitle())
         .sheet(isPresented: $showLogin) { LoginView() }
+        .sheet(isPresented: $showAppAuth) { AppFeedAuthView() }
+    }
+
+    private var recommendSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("首页推荐")
+            optionRow("推荐来源") {
+                Picker("推荐来源", selection: $recommendSource) {
+                    ForEach(RecommendSource.allCases) { item in
+                        Text(item.label).tag(item.rawValue)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+            }
+            if recommendSource == RecommendSource.app.rawValue {
+                if appAuth.isAuthorized {
+                    HStack {
+                        Label("已授权 App 端个性化推荐", systemImage: "checkmark.circle.fill")
+                            .font(.callout)
+                            .foregroundStyle(.green)
+                        Spacer()
+                        Button("解除授权", role: .destructive) {
+                            appAuth.clear()
+                        }
+                        .controlSize(.small)
+                    }
+                } else {
+                    Button {
+                        showAppAuth = true
+                    } label: {
+                        Label("扫码授权 App 端推荐", systemImage: "qrcode")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+            }
+            Text("「App 端」与手机官方 B 站 App 使用同一推荐流与兴趣画像，首次使用建议扫码授权（不影响原有网页端登录状态）。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
     }
 
     // MARK: - 分组

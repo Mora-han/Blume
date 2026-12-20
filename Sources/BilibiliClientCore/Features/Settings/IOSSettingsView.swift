@@ -18,6 +18,9 @@ struct IOSSettingsView: View {
     @AppStorage("videoDisplayMode") private var displayMode = VideoDisplayMode.card.rawValue
     @AppStorage(SettingsShared.cardTwoColumnKey) private var twoColumnCards = false
     @AppStorage("favoriteBehavior") private var favoriteBehavior = FavoriteBehavior.defaultFolder.rawValue
+    @AppStorage(RecommendSource.storageKey) private var recommendSource = RecommendSource.web.rawValue
+    @ObservedObject private var appAuth = AppFeedAuthStore.shared
+    @State private var showAppAuth = false
     // 空降助手（键名与 SponsorPreferences 共用，播放器侧直接读 UserDefaults）
     @AppStorage(SponsorPreferences.enabledKey) private var sponsorEnabled = true
     @AppStorage(SponsorPreferences.modeKey) private var sponsorMode = SponsorSkipMode.automatic.rawValue
@@ -43,6 +46,7 @@ struct IOSSettingsView: View {
     var body: some View {
         Form {
             appearanceSection
+            recommendSection
             playbackSection
             danmakuSection
             sponsorSection
@@ -51,6 +55,44 @@ struct IOSSettingsView: View {
             storageSection
         }
         .onAppear { refreshCacheSize() }
+        .sheet(isPresented: $showAppAuth) {
+            AppFeedAuthView()
+        }
+    }
+
+    // MARK: - 推荐来源
+
+    private var recommendSection: some View {
+        Section {
+            Picker("推荐来源", selection: $recommendSource) {
+                ForEach(RecommendSource.allCases) { item in
+                    Text(item.label).tag(item.rawValue)
+                }
+            }
+            if recommendSource == RecommendSource.app.rawValue {
+                if appAuth.isAuthorized {
+                    HStack {
+                        Label("已授权 App 端个性化推荐", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Spacer()
+                        Button("解除授权", role: .destructive) {
+                            appAuth.clear()
+                        }
+                        .font(.footnote)
+                    }
+                } else {
+                    Button {
+                        showAppAuth = true
+                    } label: {
+                        Label("扫码授权 App 端推荐", systemImage: "qrcode")
+                    }
+                }
+            }
+        } header: {
+            Text("首页推荐")
+        } footer: {
+            Text("「App 端」与手机官方 B 站 App 使用同一推荐流与兴趣画像，首次使用建议扫码授权（不影响网页端登录）。")
+        }
     }
 
     private func refreshCacheSize() {

@@ -6,9 +6,17 @@ struct RecommendView: View {
     /// 否则 keep-alive 下会合并进当前窗口（多出刷新 / 编辑按钮）。
     @Environment(\.isTabVisible) private var isTabVisible
     @AppStorage("videoDisplayMode") private var displayMode = VideoDisplayMode.card
+    @AppStorage(RecommendSource.storageKey) private var sourceRaw = RecommendSource.web.rawValue
+    @ObservedObject private var appAuth = AppFeedAuthStore.shared
     @State private var items: [RecommendItem] = []
     @State private var page = 0
+    @State private var appIdx = 0
+    @State private var showAppAuth = false
     @State private var isLoading = false
+
+    private var currentSource: RecommendSource {
+        RecommendSource(rawValue: sourceRaw) ?? .web
+    }
     @State private var isLoadingMore = false
     /// 上一次翻页是否失败（失败时底部显示可点重试行）
     @State private var loadMoreFailed = false
@@ -29,6 +37,28 @@ struct RecommendView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
+                if currentSource == .app && !appAuth.isAuthorized {
+                    HStack(spacing: 10) {
+                        Image(systemName: "sparkles")
+                            .foregroundStyle(Color.accentColor)
+                        Text("当前为匿名 App 推荐，授权后可同步个性化口味")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                        Spacer(minLength: 6)
+                        Button("扫码授权") {
+                            showAppAuth = true
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.bottom, 12)
+                }
+
                 if isLoading && items.isEmpty {
                     // 首屏先用空白占位铺出卡片网格，接口返回后再原地替换成真实内容
                     VideoFeedSkeleton(mode: displayMode)
@@ -136,9 +166,24 @@ struct RecommendView: View {
                     .allowsHitTesting(false)
             }
         }
+        .sheet(isPresented: $showAppAuth) {
+            AppFeedAuthView {
+                Task { await refresh() }
+            }
+        }
+        .biliOnChange(of: sourceRaw) { _, _ in
+            items = []
+            page = 0
+            brush = 1
+            appIdx = 0
+            shownAids = []
+            hasMore = true
+            errorMessage = nil
+            Task { await load(force: true) }
+        }
         .task {
             guard !hasLoaded else { return }
-            if items.isEmpty {
+            if currentSource == .web && items.isEmpty {
                 let snapshot = await Task.detached(priority: .userInitiated) {
                     RecommendSnapshot.load()
                 }.value
@@ -186,6 +231,9 @@ struct RecommendView: View {
     private func refresh() async {
         loadToken &+= 1
         let token = loadToken
+        let source = currentSource
+        let currentAccessKey = appAuth.accessKey
+        let currentAppIdx = appIdx
         let nextIdx = max(page, brush) + 1
         brush = nextIdx
         let currentFirstBvid = items.first?.bvid
@@ -195,8 +243,14 @@ struct RecommendView: View {
         isLoadingMore = false
         errorMessage = nil
 
-        let worker = Task<([RecommendItem], Int), Error> {
+        let worker = Task<([RecommendItem], Int, Int), Error> {
             let service = FeedService()
+            if source == .app {
+                let res = try await service.recommendApp(idx: currentAppIdx,
+                                                         pull: true,
+                                                         accessKey: currentAccessKey)
+                return (res.items, nextIdx, res.nextIdx)
+            }
             let firstAttempt = try await service.recommend(
                 page: nextIdx,
                 brush: nextIdx,
@@ -216,13 +270,13 @@ struct RecommendView: View {
                     freshType: 3,
                     lastShownAids: expanded
                 )
-                return (retried, retryIdx)
+                return (retried, retryIdx, currentAppIdx)
             }
-            return (firstAttempt, nextIdx)
+            return (firstAttempt, nextIdx, currentAppIdx)
         }
 
         do {
-            let (newItems, usedIdx) = try await worker.value
+            let (newItems, usedIdx, nextAppIdx) = try await worker.value
             guard token == loadToken else { return }
             if !newItems.isEmpty {
                 items = newItems
@@ -230,8 +284,12 @@ struct RecommendView: View {
                 BiliImages.prefetch(newItems.map(\.pic), variant: .card)
                 page = usedIdx
                 brush = usedIdx
+                if source == .app {
+                    appIdx = nextAppIdx
+                } else {
+                    RecommendSnapshot.save(newItems, brush: usedIdx)
+                }
                 hasMore = true
-                RecommendSnapshot.save(newItems, brush: usedIdx)
                 #if os(iOS)
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 #endif
@@ -251,6 +309,8 @@ struct RecommendView: View {
         hasLoaded = true
         loadToken &+= 1
         let token = loadToken
+        let source = currentSource
+        let currentAccessKey = appAuth.accessKey
         let requestIdx = max(page, brush)
         brush = requestIdx
         let excludedAids = shownAids
@@ -263,12 +323,21 @@ struct RecommendView: View {
         errorMessage = nil
         var loadedSuccess = false
         do {
-            let newItems = try await FeedService().recommend(
-                page: requestIdx,
-                brush: requestIdx,
-                freshType: 4,
-                lastShownAids: excludedAids
-            )
+            let newItems: [RecommendItem]
+            if source == .app {
+                let res = try await FeedService().recommendApp(idx: 0,
+                                                               pull: true,
+                                                               accessKey: currentAccessKey)
+                newItems = res.items
+                appIdx = res.nextIdx
+            } else {
+                newItems = try await FeedService().recommend(
+                    page: requestIdx,
+                    brush: requestIdx,
+                    freshType: 4,
+                    lastShownAids: excludedAids
+                )
+            }
             guard token == loadToken, !Task.isCancelled else { return }
             items = newItems
             recordShown(newItems)
@@ -276,8 +345,10 @@ struct RecommendView: View {
             page = requestIdx
             hasMore = !newItems.isEmpty
             loadedSuccess = true
-            // 成功才刷新快照：失败时保留上一次的，下次冷启动仍有内容可铺。
-            RecommendSnapshot.save(newItems, brush: requestIdx)
+            if source == .web {
+                // 成功才刷新快照：失败时保留上一次的，下次冷启动仍有内容可铺。
+                RecommendSnapshot.save(newItems, brush: requestIdx)
+            }
         } catch is CancellationError {
             return
         } catch let urlError as URLError where urlError.code == .cancelled {
@@ -297,6 +368,9 @@ struct RecommendView: View {
     private func loadMore() async {
         guard !isLoading, !isLoadingMore, hasMore, !items.isEmpty else { return }
         let token = loadToken
+        let source = currentSource
+        let currentAccessKey = appAuth.accessKey
+        let currentAppIdx = appIdx
         let nextIdx = max(page, brush) + 1
         let excludedAids = shownAids
         isLoadingMore = true
@@ -307,18 +381,31 @@ struct RecommendView: View {
         }
         loadMoreFailed = false
         do {
-            let newItems = try await FeedService().recommend(
-                page: nextIdx,
-                brush: brush,
-                freshType: 4,
-                lastShownAids: excludedAids
-            )
+            let newItems: [RecommendItem]
+            var nextAppCursor = currentAppIdx
+            if source == .app {
+                let res = try await FeedService().recommendApp(idx: currentAppIdx,
+                                                               pull: false,
+                                                               accessKey: currentAccessKey)
+                newItems = res.items
+                nextAppCursor = res.nextIdx
+            } else {
+                newItems = try await FeedService().recommend(
+                    page: nextIdx,
+                    brush: brush,
+                    freshType: 4,
+                    lastShownAids: excludedAids
+                )
+            }
             guard token == loadToken, !Task.isCancelled else { return }
             let fresh = items.appendUnique(newItems)
             recordShown(fresh)
             BiliImages.prefetch(fresh.map(\.pic), variant: .card)
             page = nextIdx
             brush = nextIdx
+            if source == .app {
+                appIdx = nextAppCursor
+            }
             // 本页没有新增内容（接口翻页返回重复或空）时停止自动加载，避免无限转圈
             hasMore = !fresh.isEmpty
         } catch is CancellationError {
