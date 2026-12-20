@@ -69,7 +69,9 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: NO
         CODE_SIGN_STYLE: Automatic
-        DEVELOPMENT_TEAM: WTANQ3L4S3
+        # 韩子墨（TeamName: 子墨 韩）的真实 Team ID 为 W8XC874X4A；
+        # 注意不要误填证书名括号里的 WTANQ3L4S3，否则 Xcode 真机签名会提示无效。
+        DEVELOPMENT_TEAM: W8XC874X4A
         SWIFT_EMIT_LOC_STRINGS: NO
         # 版本号单点来源仍是 version.txt：改了之后连同本文件一起更新这两行
         # 这两个值由 `scripts/gen_xcode_project.sh` 从 version.txt / git 历史注入，
