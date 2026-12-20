@@ -66,11 +66,14 @@ struct CommentCardView: View {
                         }
                     }
 
-                    RichText(text: comment.content?.message ?? "", font: .callout)
+                    let message = comment.content?.message ?? ""
+                    let inlineEmotes = comment.content?.inlineEmotes ?? [:]
+                    RichText(text: message, font: .callout, emotes: inlineEmotes)
 
-                    // 评论表情贴纸预览（若评论含自定义 B 站表情）
-                    if let emotes = comment.content?.emote, !emotes.isEmpty {
-                        CommentEmoteStrip(emotes: Array(emotes.values))
+                    // 仅对正文中未出现的残留表情做底部补充预览，正常行内表情不重复展示
+                    let unmatchedEmotes = RichText.unmatchedEmotes(in: message, emotes: inlineEmotes)
+                    if !unmatchedEmotes.isEmpty {
+                        CommentEmoteStrip(emotes: unmatchedEmotes)
                     }
 
                     // 评论配图缩略图网格
@@ -207,22 +210,19 @@ struct CommentCardView: View {
     }
 }
 
-/// 评论表情条：把 `[doge]` 这类自定义表情以小图直观展示在正文下方。
+/// 评论表情条：兜底展示正文中未直接引用的自定义表情贴纸。
 private struct CommentEmoteStrip: View {
-    let emotes: [CommentItem.Content.Emote]
+    let emotes: [InlineEmote]
 
     var body: some View {
-        let valid = emotes.compactMap { emote -> (String, URL)? in
-            guard let raw = emote.url, !raw.isEmpty, let url = Formatters.https(raw) else { return nil }
-            return (emote.text ?? "", url)
-        }
-        if !valid.isEmpty {
+        if !emotes.isEmpty {
             HStack(spacing: 6) {
-                ForEach(Array(valid.prefix(6).enumerated()), id: \.offset) { _, item in
-                    RemoteImage(url: item.1, variant: .avatar)
-                        .frame(width: 24, height: 24)
-                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        .accessibilityLabel(item.0)
+                ForEach(Array(emotes.prefix(6).enumerated()), id: \.offset) { _, item in
+                    let side: CGFloat = item.isLarge ? 36 : 24
+                    RemoteImage(url: item.url, variant: .avatar)
+                        .frame(width: side, height: side)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .accessibilityLabel(item.text)
                 }
             }
         }
@@ -306,7 +306,9 @@ struct ReplyRowView: View {
                     Spacer()
                 }
 
-                RichText(text: reply.content?.message ?? "", font: .caption)
+                RichText(text: reply.content?.message ?? "",
+                         font: .caption,
+                         emotes: reply.content?.inlineEmotes ?? [:])
 
                 HStack(spacing: 12) {
                     Text(Formatters.timeAgo(reply.ctime ?? 0))

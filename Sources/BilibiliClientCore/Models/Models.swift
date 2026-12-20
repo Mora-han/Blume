@@ -321,8 +321,68 @@ struct DynamicItem: Decodable, Identifiable {
         let desc: Desc?
         let major: Major?
 
+        enum CodingKeys: String, CodingKey {
+            case desc
+            case major
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            desc = try container.decodeIfPresent(Desc.self, forKey: .desc)
+            major = try container.decodeIfPresent(Major.self, forKey: .major)
+            BiliEmoteCatalog.shared.register(nodes: desc?.richTextNodes)
+            BiliEmoteCatalog.shared.register(nodes: major?.opus?.summary?.richTextNodes)
+        }
+
+        /// 动态正文与图文摘要中附带的富文本表情（按 `[表情名]` 索引）。
+        var inlineEmotes: [String: InlineEmote] {
+            var result: [String: InlineEmote] = [:]
+            Self.collectInlineEmotes(from: desc?.richTextNodes, into: &result)
+            Self.collectInlineEmotes(from: major?.opus?.summary?.richTextNodes, into: &result)
+            return result
+        }
+
+        static func collectInlineEmotes(from nodes: [DynamicRichTextNode]?,
+                                        into target: inout [String: InlineEmote]) {
+            guard let nodes else { return }
+            for node in nodes {
+                guard let emoji = node.emoji,
+                      let rawURL = emoji.preferredURLString,
+                      !rawURL.isEmpty,
+                      let url = Formatters.https(rawURL) else {
+                    continue
+                }
+                let rawToken = emoji.text ?? node.text ?? ""
+                let token = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !token.isEmpty else { continue }
+                target[token] = InlineEmote(text: token, url: url, isLarge: (emoji.size ?? 1) >= 2)
+            }
+        }
+
+        struct DynamicRichTextNode: Decodable {
+            let type: String?
+            let text: String?
+            let emoji: Emoji?
+
+            struct Emoji: Decodable {
+                let text: String?
+                let iconUrl: String?
+                let webpUrl: String?
+                let gifUrl: String?
+                let size: Int?
+
+                var preferredURLString: String? {
+                    if let iconUrl, !iconUrl.isEmpty { return iconUrl }
+                    if let webpUrl, !webpUrl.isEmpty { return webpUrl }
+                    if let gifUrl, !gifUrl.isEmpty { return gifUrl }
+                    return nil
+                }
+            }
+        }
+
         struct Desc: Decodable {
             let text: String?
+            let richTextNodes: [DynamicRichTextNode]?
         }
 
         struct Major: Decodable {
@@ -504,6 +564,7 @@ struct DynamicItem: Decodable, Identifiable {
 
                 struct OpusSummary: Decodable {
                     let text: String?
+                    let richTextNodes: [DynamicRichTextNode]?
                 }
 
                 struct OpusPic: Decodable, Hashable {
@@ -638,9 +699,60 @@ struct CommentItem: Decodable, Identifiable {
         let emote: [String: Emote]?
         let pictures: [Picture]?
 
+        enum CodingKeys: String, CodingKey {
+            case message
+            case emote
+            case pictures
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            message = try container.decode(String.self, forKey: .message)
+            emote = try container.decodeIfPresent([String: Emote].self, forKey: .emote)
+            pictures = try container.decodeIfPresent([Picture].self, forKey: .pictures)
+            BiliEmoteCatalog.shared.register(Self.buildInlineEmotes(from: emote))
+        }
+
+        /// 归一化后的行内表情字典（始终优先以 `emote.text` 为键，避免 `convertFromSnakeCase` 改写 `[tv_doge]` 键名）。
+        var inlineEmotes: [String: InlineEmote] {
+            Self.buildInlineEmotes(from: emote)
+        }
+
+        private static func buildInlineEmotes(from raw: [String: Emote]?) -> [String: InlineEmote] {
+            guard let raw, !raw.isEmpty else { return [:] }
+            var result: [String: InlineEmote] = [:]
+            result.reserveCapacity(raw.count)
+            for (key, item) in raw {
+                guard let rawURL = item.preferredURLString,
+                      !rawURL.isEmpty,
+                      let url = Formatters.https(rawURL) else {
+                    continue
+                }
+                let token = (item.text?.isEmpty == false ? item.text! : key)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !token.isEmpty else { continue }
+                result[token] = InlineEmote(text: token, url: url, isLarge: (item.meta?.size ?? 1) >= 2)
+            }
+            return result
+        }
+
         struct Emote: Decodable {
             let text: String?
             let url: String?
+            let gifUrl: String?
+            let webpUrl: String?
+            let meta: Meta?
+
+            var preferredURLString: String? {
+                if let url, !url.isEmpty { return url }
+                if let webpUrl, !webpUrl.isEmpty { return webpUrl }
+                if let gifUrl, !gifUrl.isEmpty { return gifUrl }
+                return nil
+            }
+
+            struct Meta: Decodable {
+                let size: Int?
+            }
         }
 
         struct Picture: Decodable, Identifiable, Hashable {

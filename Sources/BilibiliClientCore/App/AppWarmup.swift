@@ -10,5 +10,6 @@ public enum AppWarmup {
     public static func start() {
         APIClient.shared.warmUp()
         DASHStreamEngine.shared.warmUp()
+        BiliEmoteCatalog.shared.warmUp()
     }
 }

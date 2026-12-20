@@ -78,7 +78,10 @@ struct DynamicDetailView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if let text = mainText(item), !text.isEmpty {
-                        RichText(text: text, font: .body, lineSpacing: 3)
+                        RichText(text: text,
+                                 font: .body,
+                                 lineSpacing: 3,
+                                 emotes: item.modules.moduleDynamic?.inlineEmotes ?? [:])
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
@@ -521,10 +524,9 @@ struct DynamicCommentRowView: View {
                     Spacer()
                 }
 
-                Text(comment.content?.message ?? "")
-                    .font(.callout)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+                RichText(text: comment.content?.message ?? "",
+                         font: .callout,
+                         emotes: comment.content?.inlineEmotes ?? [:])
 
                 HStack(spacing: 14) {
                     Label(Formatters.count(comment.like ?? 0), systemImage: "hand.thumbsup")

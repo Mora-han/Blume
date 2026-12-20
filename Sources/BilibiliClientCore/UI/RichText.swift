@@ -114,17 +114,110 @@ struct BilibiliTextParser {
     }
 }
 
-/// 富文本正文：缓存解析 + 站内 BV 号与时间戳拦截跳转。
+/// 富文本正文：缓存解析 + 行内表情包图文混排 + 站内 BV 号与时间戳拦截跳转。
+///
+/// 表情解析优先级：
+/// 1. 当前消息携带的 `emotes`（评论 `emote` / 动态 `rich_text_nodes`）；
+/// 2. `BiliEmoteCatalog.shared` 全局词典（官方公开表情包 + 登录个人面板 + 已见过的所有自定义表情）。
+/// 未命中或尚未下载完成时先回退展示 `[表情名]` 原文，下载完成后整批切换为清晰的 Retina 行内图片。
 struct RichText: View {
     let text: String
     var font: Font = .callout
     var lineSpacing: CGFloat?
     var selectable = true
+    var emotes: [String: InlineEmote] = [:]
 
     @Environment(\.biliSeekTimestamp) private var seekTimestamp
+    @Environment(\.displayScale) private var displayScale
+
+    @State private var loadedEmotes: [URL: PlatformImage] = [:]
+    @State private var catalogRevision = 0
+
+    private static let emoteRegex = try? NSRegularExpression(pattern: #"\[[^\[\]\n\r]{1,28}\]"#)
+
+    /// 提取正文中**未**实际出现的表情条目，供调用方决定是否还要兜底展示表情条（避免重复）。
+    static func unmatchedEmotes(in text: String, emotes: [String: InlineEmote]) -> [InlineEmote] {
+        guard !emotes.isEmpty else { return [] }
+        var seen = Set<URL>()
+        return emotes.values
+            .filter { !text.contains($0.text) && seen.insert($0.url).inserted }
+            .sorted { $0.text < $1.text }
+    }
+
+    private enum Segment {
+        case text(String)
+        case emote(token: String, resolved: InlineEmote?)
+    }
+
+    private var fontPointSize: CGFloat {
+        switch font {
+        case .largeTitle: return 34
+        case .title: return 28
+        case .title2: return 22
+        case .title3: return 20
+        case .headline: return 17
+        case .body: return 17
+        case .callout: return 16
+        case .subheadline: return 15
+        case .footnote: return 13
+        case .caption: return 12
+        case .caption2: return 11
+        default: return 16
+        }
+    }
+
+    private var parsedContent: (segments: [Segment], missing: [InlineEmote], hasUnresolvedToken: Bool) {
+        _ = catalogRevision
+        guard text.contains("["), let regex = Self.emoteRegex else {
+            return ([.text(text)], [], false)
+        }
+        let source = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: source.length))
+        guard !matches.isEmpty else {
+            return ([.text(text)], [], false)
+        }
+
+        let catalog = BiliEmoteCatalog.shared
+        var segments: [Segment] = []
+        var missing: [InlineEmote] = []
+        var seenMissing = Set<URL>()
+        var hasUnresolvedToken = false
+        var cursor = 0
+
+        for match in matches {
+            if match.range.location > cursor {
+                segments.append(.text(source.substring(with: NSRange(location: cursor,
+                                                                     length: match.range.location - cursor))))
+            }
+            let token = source.substring(with: match.range)
+            if let resolved = catalog.lookup(token, local: emotes) {
+                segments.append(.emote(token: token, resolved: resolved))
+                if loadedEmotes[resolved.url] == nil &&
+                    catalog.cachedInlineImage(for: resolved,
+                                              fontPointSize: fontPointSize,
+                                              displayScale: displayScale) == nil &&
+                    seenMissing.insert(resolved.url).inserted {
+                    missing.append(resolved)
+                }
+            } else {
+                hasUnresolvedToken = true
+                segments.append(.emote(token: token, resolved: nil))
+            }
+            cursor = match.range.location + match.range.length
+        }
+
+        if cursor < source.length {
+            segments.append(.text(source.substring(from: cursor)))
+        }
+        return (segments, missing, hasUnresolvedToken)
+    }
 
     var body: some View {
-        Text(BilibiliTextParser().attributedString(for: text))
+        let parsed = parsedContent
+        let needsCatalog = parsed.hasUnresolvedToken && !BiliEmoteCatalog.shared.isWarmLoaded
+        let taskKey = buildTaskKey(missing: parsed.missing, needsCatalog: needsCatalog)
+
+        buildText(segments: parsed.segments)
             .font(font)
             .lineSpacing(lineSpacing ?? 0)
             .fixedSize(horizontal: false, vertical: true)
@@ -147,6 +240,96 @@ struct RichText: View {
                 }
                 return .systemAction
             })
+            .task(id: taskKey) {
+                guard !taskKey.isEmpty else { return }
+                if needsCatalog {
+                    await BiliEmoteCatalog.shared.ensureLoaded()
+                    guard !Task.isCancelled else { return }
+                    catalogRevision &+= 1
+                }
+                // 目录刚加载完时重新解析，把原本未命中的 [表情] 一并纳入本次批量下载
+                let toFetch = needsCatalog ? parsedContent.missing : parsed.missing
+                guard !toFetch.isEmpty else { return }
+                let targetFontSize = fontPointSize
+                let scale = displayScale
+                var fetched: [URL: PlatformImage] = [:]
+                await withTaskGroup(of: (URL, PlatformImage?).self) { group in
+                    for emote in toFetch {
+                        group.addTask {
+                            let img = await BiliEmoteCatalog.shared.loadInlineImage(
+                                for: emote,
+                                fontPointSize: targetFontSize,
+                                displayScale: scale
+                            )
+                            return (emote.url, img)
+                        }
+                    }
+                    for await (url, img) in group {
+                        if let img {
+                            fetched[url] = img
+                        }
+                    }
+                }
+                guard !Task.isCancelled, !fetched.isEmpty else { return }
+                loadedEmotes.merge(fetched) { _, new in new }
+            }
+    }
+
+    private func buildTaskKey(missing: [InlineEmote], needsCatalog: Bool) -> String {
+        if missing.isEmpty && !needsCatalog { return "" }
+        var key = needsCatalog ? "cat|" : ""
+        key += missing.map(\.url.absoluteString).joined(separator: "|")
+        return key
+    }
+
+    private func buildText(segments: [Segment]) -> Text {
+        let parser = BilibiliTextParser()
+        if segments.count == 1, case .text(let only) = segments[0] {
+            return Text(parser.attributedString(for: only))
+        }
+
+        let catalog = BiliEmoteCatalog.shared
+        let ptSize = fontPointSize
+        let scale = displayScale
+
+        var combined = Text(verbatim: "")
+        for segment in segments {
+            switch segment {
+            case .text(let str):
+                combined = Text("\(combined)\(Text(parser.attributedString(for: str)))")
+            case .emote(let token, let resolved):
+                guard let resolved else {
+                    combined = Text("\(combined)\(Text(verbatim: token))")
+                    continue
+                }
+                if let img = loadedEmotes[resolved.url]
+                    ?? catalog.cachedInlineImage(for: resolved,
+                                                 fontPointSize: ptSize,
+                                                 displayScale: scale) {
+                    let imageHeight = img.size.height > 0
+                        ? img.size.height
+                        : BiliEmoteCatalog.targetHeight(for: resolved, fontPointSize: ptSize)
+                    let baselineOffset = resolved.isLarge
+                        ? -(imageHeight * 0.2)
+                        : (ptSize * 0.72 - imageHeight) / 2
+                    let inlineText = Text(platformImage(img))
+                        .baselineOffset(baselineOffset)
+                        .accessibilityLabel(resolved.text)
+                    combined = Text("\(combined)\(inlineText)")
+                } else {
+                    combined = Text("\(combined)\(Text(verbatim: token))")
+                }
+            }
+        }
+        return combined
+    }
+
+    private func platformImage(_ image: PlatformImage) -> Image {
+        #if os(iOS)
+        Image(uiImage: image)
+        #elseif os(macOS)
+        Image(nsImage: image)
+        #endif
     }
 }
 

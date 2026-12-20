@@ -687,7 +687,11 @@ struct DynamicCardView: View {
                     }
 
                     if let text = dynamicText, !text.isEmpty {
-                        RichText(text: text, font: .callout, lineSpacing: 2.5, selectable: false)
+                        RichText(text: text,
+                                 font: .callout,
+                                 lineSpacing: 2.5,
+                                 selectable: false,
+                                 emotes: item.modules.moduleDynamic?.inlineEmotes ?? [:])
                             .lineLimit(6)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -841,7 +845,11 @@ struct DynamicQuoteView: View {
                 }
 
                 if let text = quotedText, !text.isEmpty {
-                    RichText(text: text, font: .footnote, lineSpacing: 2, selectable: false)
+                    RichText(text: text,
+                             font: .footnote,
+                             lineSpacing: 2,
+                             selectable: false,
+                             emotes: origin.modules?.moduleDynamic?.inlineEmotes ?? [:])
                         .foregroundStyle(.secondary)
                         .lineLimit(4)
                         .fixedSize(horizontal: false, vertical: true)
