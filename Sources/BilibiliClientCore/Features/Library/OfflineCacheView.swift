@@ -670,20 +670,36 @@ struct OfflineCacheView: View {
     }
 }
 
-// MARK: - 离线原生播放器（支持本地弹幕叠加、本地字幕、章节跳转、断点续播）
+// MARK: - 离线原生播放器（100% 复用在线播放器的 PlayerSurfaceView / IOSPlayerSurface UI）
 
 private struct OfflineNativePlayer: View {
     let target: OfflinePlayTarget
 
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("danmakuEnabled") private var danmakuEnabled = true
+    @AppStorage("danmakuOpacity") private var danmakuOpacity = DanmakuSettings.default.opacity
+    @AppStorage("danmakuFontScale") private var danmakuFontScale = DanmakuSettings.default.fontScale
+    @AppStorage("danmakuFullscreenScale") private var danmakuFullscreenScale = DanmakuSettings.default.fullscreenScale
+    @AppStorage("danmakuDisplayArea") private var danmakuDisplayArea = DanmakuSettings.default.displayArea.rawValue
+    @AppStorage("danmakuShowsFloating") private var danmakuShowsFloating = DanmakuSettings.default.showsFloating
+    @AppStorage("danmakuShowsTop") private var danmakuShowsTop = DanmakuSettings.default.showsTop
+    @AppStorage("danmakuShowsBottom") private var danmakuShowsBottom = DanmakuSettings.default.showsBottom
+    @AppStorage("danmakuAllowsOverlap") private var danmakuAllowsOverlap = DanmakuSettings.default.allowsOverlap
+
     @State private var player: AVPlayer?
+    @State private var speed: Float = 1
+    @State private var rateBeforeHold: Float = 1
+    @State private var wasPlayingBeforeHold = false
     @State private var danmakuEngine = DanmakuEngine()
-    @State private var danmakuEnabled = true
     @State private var hasDanmaku = false
+    @State private var danmakuHeatmap: [CGFloat] = []
+    @State private var subtitleTracks: [VideoSubtitleTrack] = []
+    @State private var currentSubtitleId: String?
     @State private var subtitleCues: [VideoSubtitleCue] = []
-    @State private var selectedSubtitleID: String?
-    @State private var currentSubtitleText: String?
-    @State private var chapters: [OfflineChapter] = []
+    @State private var chapters: [VideoChapter] = []
+    @State private var qualities: [PlayerController.Quality] = []
+    @State private var currentQualityId: Int?
+    @State private var posterURL: URL?
     @State private var timeObserver: Any?
 
     private var managedTask: DownloadTaskRecord? {
@@ -691,112 +707,78 @@ private struct OfflineNativePlayer: View {
         return nil
     }
 
+    private var danmakuSettings: DanmakuSettings {
+        DanmakuSettings(opacity: danmakuOpacity,
+                        fontScale: danmakuFontScale,
+                        fullscreenScale: danmakuFullscreenScale,
+                        displayArea: DanmakuDisplayArea(rawValue: danmakuDisplayArea) ?? .full,
+                        showsFloating: danmakuShowsFloating,
+                        showsTop: danmakuShowsTop,
+                        showsBottom: danmakuShowsBottom,
+                        allowsOverlap: danmakuAllowsOverlap)
+    }
+
     var body: some View {
         ZStack {
             Color.black
 
             if let player {
-                VideoPlayer(player: player)
-                    .overlay {
-                        if hasDanmaku && danmakuEnabled {
-                            OfflineDanmakuOverlay(engine: danmakuEngine, player: player, enabled: true)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    .overlay(alignment: .bottom) {
-                        if let text = currentSubtitleText, !text.isEmpty {
-                            Text(text)
-                                .font(.callout.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                .padding(.bottom, 64)
-                                .allowsHitTesting(false)
-                        }
-                    }
+                #if os(macOS)
+                PlayerSurfaceView(player: player,
+                                  engine: hasDanmaku ? danmakuEngine : nil,
+                                  danmakuEnabled: hasDanmaku && danmakuEnabled,
+                                  danmakuSettings: danmakuSettings,
+                                  controls: macControls)
+                #else
+                IOSPlayerSurface(player: player,
+                                 engine: hasDanmaku ? danmakuEngine : nil,
+                                 danmakuEnabled: hasDanmaku && danmakuEnabled,
+                                 danmakuSettings: danmakuSettings,
+                                 config: iosControls,
+                                 posterURL: posterURL)
+                #endif
             }
 
-            // 顶部浮动控制栏（弹幕/字幕/章节 + 关闭）
+            // 简洁返回/关闭按钮 + 离线标题（放在左上角，与控制栏互不遮挡）
             VStack {
                 HStack(spacing: 10) {
-                    if let task = managedTask {
-                        Text(task.request.displayName)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .biliGlass(Capsule(), interactive: false)
-                    }
-                    Spacer()
-
-                    if hasDanmaku {
-                        Button {
-                            danmakuEnabled.toggle()
-                        } label: {
-                            Image(systemName: danmakuEnabled ? "text.bubble.fill" : "text.bubble")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(danmakuEnabled ? Color.accentColor : .white)
-                                .frame(width: 36, height: 36)
-                                .biliGlass(Circle(), interactive: true)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(danmakuEnabled ? "关闭弹幕" : "开启弹幕")
-                    }
-
-                    if let task = managedTask, !task.subtitles.isEmpty {
-                        Menu {
-                            Button("关闭字幕") {
-                                selectedSubtitleID = nil
-                                subtitleCues = []
-                                currentSubtitleText = nil
-                            }
-                            ForEach(task.subtitles) { sub in
-                                Button(sub.lanDoc) {
-                                    loadSubtitle(task: task, sub: sub)
-                                }
-                            }
-                        } label: {
-                            Image(systemName: selectedSubtitleID != nil ? "captions.bubble.fill" : "captions.bubble")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(selectedSubtitleID != nil ? Color.accentColor : .white)
-                                .frame(width: 36, height: 36)
-                                .biliGlass(Circle(), interactive: true)
-                        }
-                        .accessibilityLabel("离线字幕")
-                    }
-
-                    if !chapters.isEmpty {
-                        Menu {
-                            ForEach(chapters) { ch in
-                                Button("\(Formatters.duration(Int(ch.from)))  \(ch.title)") {
-                                    player?.seek(to: CMTime(seconds: ch.from, preferredTimescale: 600))
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "list.bullet")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 36, height: 36)
-                                .biliGlass(Circle(), interactive: true)
-                        }
-                        .accessibilityLabel("章节跳转")
-                    }
-
                     Button {
                         dismiss()
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.headline)
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 36, height: 36)
+                            .frame(width: 34, height: 34)
                             .biliGlass(Circle(), interactive: true)
                     }
                     .buttonStyle(.plain)
                     .keyboardShortcut(.cancelAction)
                     .accessibilityLabel("关闭播放器")
+
+                    if let task = managedTask {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.green)
+                            Text(task.request.displayName)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .biliGlass(Capsule(), interactive: false)
+                    } else if case .legacy(let item) = target {
+                        Text(item.title)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .biliGlass(Capsule(), interactive: false)
+                    }
+
+                    Spacer()
                 }
                 .padding(.horizontal, 16)
                 #if os(iOS)
@@ -807,17 +789,129 @@ private struct OfflineNativePlayer: View {
                 Spacer()
             }
         }
-        .onAppear {
-            setup()
-        }
-        .onDisappear {
-            teardown()
+        .background(Color.black)
+        .onAppear(perform: setup)
+        .onDisappear(perform: teardown)
+    }
+
+    // MARK: - 复用在线控制栏配置
+
+    #if os(macOS)
+    private var macControls: PlayerBarConfig {
+        var config = PlayerBarConfig()
+        config.isLive = false
+        config.speed = speed
+        config.danmakuEnabled = hasDanmaku ? danmakuEnabled : nil
+        config.qualities = qualities
+        config.currentQualityId = currentQualityId
+        config.onTogglePlay = { togglePlay() }
+        config.onSeek = { seek(to: $0) }
+        config.onSkip = { skip(by: $0) }
+        config.onToggleDanmaku = { danmakuEnabled.toggle() }
+        config.onSelectQuality = { _ in }
+        config.onSetSpeed = { setSpeed($0) }
+        return config
+    }
+    #else
+    private var iosControls: IOSPlayerSurfaceConfig {
+        var config = IOSPlayerSurfaceConfig()
+        config.isLive = false
+        config.speed = speed
+        config.danmakuEnabled = hasDanmaku ? danmakuEnabled : nil
+        config.qualities = qualities
+        config.currentQualityId = currentQualityId
+        config.subtitles = subtitleTracks
+        config.currentSubtitleId = currentSubtitleId
+        config.subtitleCues = subtitleCues
+        config.chapters = chapters
+        config.danmakuHeatmap = danmakuHeatmap
+        config.onSelectSubtitle = { selectSubtitle($0) }
+        config.onTogglePlay = { togglePlay() }
+        config.onSeek = { seek(to: $0) }
+        config.onToggleDanmaku = { danmakuEnabled.toggle() }
+        config.onSelectQuality = { _ in }
+        config.onSetSpeed = { setSpeed($0) }
+        config.onBeginHoldFastForward = { beginHoldFastForward() }
+        config.onEndHoldFastForward = { endHoldFastForward() }
+        return config
+    }
+    #endif
+
+    // MARK: - 本地播放控制
+
+    private func togglePlay() {
+        guard let player else { return }
+        if player.timeControlStatus == .paused {
+            player.playImmediately(atRate: speed)
+        } else {
+            player.pause()
         }
     }
+
+    private func seek(to seconds: Double) {
+        guard let player, seconds.isFinite else { return }
+        let target = CMTime(seconds: max(seconds, 0), preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: CMTime(seconds: 0.25, preferredTimescale: 600),
+                    toleranceAfter: CMTime(seconds: 0.25, preferredTimescale: 600))
+    }
+
+    private func skip(by seconds: Double) {
+        guard let player else { return }
+        let cur = player.currentTime().seconds
+        guard cur.isFinite else { return }
+        seek(to: max(cur + seconds, 0))
+    }
+
+    private func setSpeed(_ newSpeed: Float) {
+        speed = newSpeed
+        guard let player else { return }
+        player.biliDefaultRate = newSpeed
+        if player.timeControlStatus != .paused {
+            player.rate = newSpeed
+        }
+    }
+
+    private func beginHoldFastForward() {
+        guard let player else { return }
+        rateBeforeHold = speed
+        wasPlayingBeforeHold = player.timeControlStatus != .paused
+        player.rate = 2.0
+    }
+
+    private func endHoldFastForward() {
+        guard let player else { return }
+        if wasPlayingBeforeHold {
+            player.rate = rateBeforeHold
+        } else {
+            player.pause()
+        }
+    }
+
+    private func selectSubtitle(_ track: VideoSubtitleTrack?) {
+        guard let track else {
+            currentSubtitleId = nil
+            subtitleCues = []
+            return
+        }
+        currentSubtitleId = track.id
+        let localURL = track.url
+        Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: localURL),
+                  let cues = try? JSONDecoder().decode([VideoSubtitleCue].self, from: data) else { return }
+            await MainActor.run {
+                if currentSubtitleId == track.id {
+                    subtitleCues = cues
+                }
+            }
+        }
+    }
+
+    // MARK: - 初始化与清理
 
     private func setup() {
         PlayerController.shared.pauseIfPlaying()
         let avPlayer = AVPlayer()
+        avPlayer.biliDefaultRate = speed
         player = avPlayer
 
         switch target {
@@ -825,7 +919,23 @@ private struct OfflineNativePlayer: View {
             avPlayer.replaceCurrentItem(with: AVPlayerItem(url: item.url))
             avPlayer.play()
         case .managed(let task, let source):
-            chapters = task.chapters
+            posterURL = DownloadManager.coverURL(for: task)
+            chapters = task.chapters.map {
+                VideoChapter(id: $0.id, from: $0.from, to: $0.to, title: $0.title)
+            }
+            if let qID = task.qualityID, let qName = task.qualityName {
+                qualities = [PlayerController.Quality(id: qID, name: qName)]
+                currentQualityId = qID
+            }
+            let assetDir = DownloadManager.assetDir(for: task.id)
+            subtitleTracks = task.subtitles.map { sub in
+                let fileURL = assetDir.appendingPathComponent(sub.jsonFileName)
+                return VideoSubtitleTrack(id: sub.id, lan: sub.lan, lanDoc: sub.lanDoc, url: fileURL)
+            }
+            if let firstSub = subtitleTracks.first {
+                selectSubtitle(firstSub)
+            }
+
             let resumeAt = task.lastPlaybackSeconds >= 5 ? task.lastPlaybackSeconds : nil
 
             switch source {
@@ -837,7 +947,7 @@ private struct OfflineNativePlayer: View {
                 }
                 avPlayer.play()
             case .dual(let videoURL, let audioURL):
-                // PiliPlus 极速双轨零拷贝合播：AVMutableComposition 直接挂载本地 video.mp4 + audio.mp4（~5ms 开播，零磁盘拷贝）
+                // 极速双轨零拷贝合播：AVMutableComposition 直接挂载本地 video.mp4 + audio.mp4（~5ms 开播）
                 Task { @MainActor in
                     let composition = AVMutableComposition()
                     let videoAsset = AVURLAsset(url: videoURL)
@@ -873,29 +983,28 @@ private struct OfflineNativePlayer: View {
             }
 
             if let xmlURL = DownloadManager.danmakuXMLURL(for: task) {
+                let dur = Double(task.request.duration ?? 0)
                 Task.detached(priority: .userInitiated) {
                     guard let data = try? Data(contentsOf: xmlURL) else { return }
                     let items = DanmakuService.parseXML(data)
                     guard !items.isEmpty else { return }
+                    let wave = dur > 1 ? DanmakuHeatmap.build(from: items, duration: dur) : []
                     await MainActor.run {
                         danmakuEngine.load(items)
                         hasDanmaku = true
+                        danmakuHeatmap = wave
                     }
                 }
-            }
-            if let firstSub = task.subtitles.first {
-                loadSubtitle(task: task, sub: firstSub)
             }
         }
 
         timeObserver = avPlayer.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
+            forInterval: CMTime(seconds: 1, preferredTimescale: 600),
             queue: .main
         ) { time in
             MainActor.assumeIsolated {
                 let secs = time.seconds
                 guard secs.isFinite else { return }
-                currentSubtitleText = subtitleCues.isEmpty ? nil : VideoMetaService.activeCueText(in: subtitleCues, at: secs)
                 if let task = managedTask {
                     DownloadManager.shared.recordOfflineProgress(id: task.id, seconds: secs)
                 }
@@ -915,54 +1024,4 @@ private struct OfflineNativePlayer: View {
         player = nil
         danmakuEngine.reset()
     }
-
-    private func loadSubtitle(task: DownloadTaskRecord, sub: OfflineSubtitleFile) {
-        let jsonURL = DownloadManager.assetDir(for: task.id).appendingPathComponent(sub.jsonFileName)
-        selectedSubtitleID = sub.id
-        Task.detached(priority: .userInitiated) {
-            guard let data = try? Data(contentsOf: jsonURL),
-                  let cues = try? JSONDecoder().decode([VideoSubtitleCue].self, from: data) else { return }
-            await MainActor.run {
-                subtitleCues = cues
-            }
-        }
-    }
 }
-
-// MARK: - 离线弹幕原生承载桥接（复用现有 DanmakuOverlayView）
-
-#if os(macOS)
-private struct OfflineDanmakuOverlay: NSViewRepresentable {
-    let engine: DanmakuEngine
-    let player: AVPlayer
-    let enabled: Bool
-
-    func makeNSView(context: Context) -> DanmakuOverlayView {
-        let view = DanmakuOverlayView(engine: engine, player: player)
-        view.enabled = enabled
-        return view
-    }
-
-    func updateNSView(_ nsView: DanmakuOverlayView, context: Context) {
-        nsView.player = player
-        nsView.enabled = enabled
-    }
-}
-#else
-private struct OfflineDanmakuOverlay: UIViewRepresentable {
-    let engine: DanmakuEngine
-    let player: AVPlayer
-    let enabled: Bool
-
-    func makeUIView(context: Context) -> DanmakuOverlayView {
-        let view = DanmakuOverlayView(engine: engine, player: player)
-        view.enabled = enabled
-        return view
-    }
-
-    func updateUIView(_ uiView: DanmakuOverlayView, context: Context) {
-        uiView.player = player
-        uiView.enabled = enabled
-    }
-}
-#endif
