@@ -240,21 +240,16 @@ extension VideoDetailView {
                 .buttonStyle(.plain)
                 .help(danmakuEnabled ? "关闭弹幕（⌘D）" : "开启弹幕（⌘D）")
 
-                Button {
-                    showDanmakuSettings.toggle()
+                Menu {
+                    DanmakuSettingsMenuContent()
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(.primary)
-                        .padding(3)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .menuStyle(.borderlessButton)
+                .fixedSize()
                 .help("弹幕设置")
-                .popover(isPresented: $showDanmakuSettings, arrowEdge: .bottom) {
-                    DanmakuSettingsCard()
-                        .biliPresentationCompactPopover()
-                }
 
                 Button {
                     toggleDetach()

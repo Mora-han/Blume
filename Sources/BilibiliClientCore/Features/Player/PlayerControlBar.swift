@@ -310,9 +310,11 @@ final class PlayerBarModel: ObservableObject {
     var displayPosition: Double { scrubPreview ?? position }
 
     func togglePlay(showFeedback: Bool = false) {
+        // 先读取切换前的真实播放状态，避免 onTogglePlay() 同步触发 KVO/刷新后把图标判反
+        let wasPlaying = player.map { $0.timeControlStatus == .playing } ?? isPlaying
         config.onTogglePlay()
         if showFeedback {
-            let willPlay = !isPlaying
+            let willPlay = !wasPlaying
             showOSD(willPlay ? "播放" : "暂停", systemImage: willPlay ? "play.fill" : "pause.fill")
         }
         pokeActivity()
@@ -530,7 +532,6 @@ struct PlayerOverlayChromeView: View {
 
 struct PlayerControlBar: View {
     @ObservedObject var model: PlayerBarModel
-    @State private var showDanmakuSettings = false
     @State private var hoveringVolume = false
 
     private var activePreviewFraction: Double? {
@@ -621,13 +622,6 @@ struct PlayerControlBar: View {
             }
         }
         .onHover { model.setHoveringBar($0) }
-        // 全屏控制栏贴在屏幕底边，用原生 .popover(arrowEdge: .top) 向上展开弹幕设置
-        .popover(isPresented: $showDanmakuSettings, arrowEdge: .top) {
-            DanmakuSettingsCard()
-        }
-        .biliOnChange(of: showDanmakuSettings) { _, open in
-            model.setPanelOpen(open)
-        }
     }
 
     private var playPauseButton: some View {
@@ -678,13 +672,16 @@ struct PlayerControlBar: View {
                 .controlPill()
                 .help(model.danmakuEnabled ? "关闭弹幕（⌘D）" : "开启弹幕（⌘D）")
 
-                Button {
-                    showDanmakuSettings.toggle()
+                Menu {
+                    DanmakuSettingsMenuContent()
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 11, weight: .semibold))
                         .frame(width: 24, height: 22)
                 }
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
+                .fixedSize()
                 .controlPill()
                 .help("弹幕设置")
             }
