@@ -18,8 +18,13 @@ struct RecommendView: View {
     /// 推荐流刷新批次号（同步用于 `brush` 与 `fresh_idx` / `fresh_idx_1h`）：
     /// 每次刷新与翻页均递增，确保接口返回全新一批推荐。
     @State private var brush = 1
+    /// 最近已展示的视频 aid 队列（传给 `last_showlist` 做服务端去重，避免登录态反复推同一批）。
+    @State private var shownAids: [Int] = []
     /// 刷新代次：允许用户主动刷新直接打断冷启动/旧批次请求并丢弃过期响应。
     @State private var loadToken = 0
+    /// 下拉刷新失败时的轻提示（避免已有列表时静默失败看起来像「刷新无效」）。
+    @State private var refreshToast: String?
+    @State private var toastHideTask: Task<Void, Never>?
 
     var body: some View {
         ScrollView {
@@ -118,6 +123,19 @@ struct RecommendView: View {
                 }
             }
         }
+        .overlay(alignment: .top) {
+            if let refreshToast {
+                Label(refreshToast, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .biliGlass(Capsule(style: .continuous))
+                    .padding(.top, 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+        }
         .task {
             guard !hasLoaded else { return }
             if items.isEmpty {
@@ -126,6 +144,7 @@ struct RecommendView: View {
                 }.value
                 if let snapshot, items.isEmpty {
                     items = snapshot.items
+                    recordShown(snapshot.items)
                     // 快照已用掉 brush，冷启动静默刷新应直接请求下一批
                     brush = snapshot.brush + 1
                 }
@@ -134,12 +153,97 @@ struct RecommendView: View {
         }
     }
 
-    /// 下拉/按钮刷新：递增 `brush` 与 `fresh_idx`，让 B 站接口真的换一批全新推荐；
-    /// 即使首屏请求仍在途，也允许用户主动刷新立即发起新一轮（靠 `loadToken` 丢弃过期结果）。
+    private func recordShown(_ list: [RecommendItem]) {
+        var seen = Set(shownAids)
+        for item in list where item.id > 0 && seen.insert(item.id).inserted {
+            shownAids.append(item.id)
+        }
+        if shownAids.count > 120 {
+            shownAids.removeFirst(shownAids.count - 120)
+        }
+    }
+
+    private func showRefreshToast(_ message: String) {
+        toastHideTask?.cancel()
+        withAnimation(.snappy(duration: 0.22)) {
+            refreshToast = message
+        }
+        toastHideTask = Task { @MainActor in
+            await Task.biliSleep(seconds: 2.5)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                refreshToast = nil
+            }
+        }
+    }
+
+    /// 下拉/按钮刷新：
+    /// 1) 独立 Task 执行网络请求，避免 SwiftUI `.refreshable` 在松手/回弹/布局刷新瞬间
+    ///    取消包装任务导致下拉刷新静默中止；
+    /// 2) 携带 `last_showlist` + 递增 `fresh_idx` / `brush` 请求全新内容；若服务端仍返回
+    ///    与当前首条完全相同的缓存批次，自动切换 `fresh_type=3` 再拉一批；
+    /// 3) 若失败则弹出顶部轻提示，绝不静默吞错。
     private func refresh() async {
-        brush += 1
+        loadToken &+= 1
+        let token = loadToken
+        let nextIdx = max(page, brush) + 1
+        brush = nextIdx
+        let currentFirstBvid = items.first?.bvid
+        let excludedAids = shownAids
         hasMore = true
-        await load(force: true)
+        isLoading = false
+        isLoadingMore = false
+        errorMessage = nil
+
+        let worker = Task<([RecommendItem], Int), Error> {
+            let service = FeedService()
+            let firstAttempt = try await service.recommend(
+                page: nextIdx,
+                brush: nextIdx,
+                freshType: 4,
+                lastShownAids: excludedAids
+            )
+            // 若登录态推荐池仍原样返回相同首条，自动换 fresh_type=3 + nextIdx+1 强制换池重试一次
+            if let currentFirstBvid,
+               !firstAttempt.isEmpty,
+               firstAttempt.first?.bvid == currentFirstBvid {
+                let retryIdx = nextIdx + 1
+                var expanded = excludedAids
+                expanded.append(contentsOf: firstAttempt.map(\.id))
+                let retried = try await service.recommend(
+                    page: retryIdx,
+                    brush: retryIdx,
+                    freshType: 3,
+                    lastShownAids: expanded
+                )
+                return (retried, retryIdx)
+            }
+            return (firstAttempt, nextIdx)
+        }
+
+        do {
+            let (newItems, usedIdx) = try await worker.value
+            guard token == loadToken else { return }
+            if !newItems.isEmpty {
+                items = newItems
+                recordShown(newItems)
+                BiliImages.prefetch(newItems.map(\.pic), variant: .card)
+                page = usedIdx
+                brush = usedIdx
+                hasMore = true
+                RecommendSnapshot.save(newItems, brush: usedIdx)
+                #if os(iOS)
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                #endif
+            } else {
+                showRefreshToast("暂时没有新推荐")
+            }
+        } catch {
+            guard token == loadToken else { return }
+            let message = error.localizedDescription
+            errorMessage = message
+            showRefreshToast("刷新失败：\(message)")
+        }
     }
 
     private func load(force: Bool = false) async {
@@ -147,7 +251,9 @@ struct RecommendView: View {
         hasLoaded = true
         loadToken &+= 1
         let token = loadToken
-        let requestIdx = brush
+        let requestIdx = max(page, brush)
+        brush = requestIdx
+        let excludedAids = shownAids
         isLoading = true
         defer {
             if token == loadToken {
@@ -157,9 +263,15 @@ struct RecommendView: View {
         errorMessage = nil
         var loadedSuccess = false
         do {
-            let newItems = try await FeedService().recommend(page: requestIdx, brush: requestIdx)
+            let newItems = try await FeedService().recommend(
+                page: requestIdx,
+                brush: requestIdx,
+                freshType: 4,
+                lastShownAids: excludedAids
+            )
             guard token == loadToken, !Task.isCancelled else { return }
             items = newItems
+            recordShown(newItems)
             BiliImages.prefetch(newItems.map(\.pic), variant: .card)
             page = requestIdx
             hasMore = !newItems.isEmpty
@@ -186,6 +298,7 @@ struct RecommendView: View {
         guard !isLoading, !isLoadingMore, hasMore, !items.isEmpty else { return }
         let token = loadToken
         let nextIdx = max(page, brush) + 1
+        let excludedAids = shownAids
         isLoadingMore = true
         defer {
             if token == loadToken {
@@ -194,9 +307,15 @@ struct RecommendView: View {
         }
         loadMoreFailed = false
         do {
-            let newItems = try await FeedService().recommend(page: nextIdx, brush: brush)
+            let newItems = try await FeedService().recommend(
+                page: nextIdx,
+                brush: brush,
+                freshType: 4,
+                lastShownAids: excludedAids
+            )
             guard token == loadToken, !Task.isCancelled else { return }
             let fresh = items.appendUnique(newItems)
+            recordShown(fresh)
             BiliImages.prefetch(fresh.map(\.pic), variant: .card)
             page = nextIdx
             brush = nextIdx
