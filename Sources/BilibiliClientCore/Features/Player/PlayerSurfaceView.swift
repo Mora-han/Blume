@@ -202,6 +202,7 @@ final class DanmakuPlayerView: AVPlayerView {
 
     override func layout() {
         super.layout()
+        ensureKeyMonitor()
         // 布局过程中不能改视图树（会触发 layoutSubtreeIfNeeded 递归告警），延后一拍再挂
         guard (danmakuView == nil && danmakuEngine != nil) || controlsHost == nil || sponsorNoticeHost == nil,
               !attachScheduled else { return }
@@ -218,19 +219,22 @@ final class DanmakuPlayerView: AVPlayerView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if delegate == nil { delegate = self }
-        // 挂上窗口即登记为"当前播放器"，顶部菜单的全屏开关据此找到它
         if window != nil {
             PlaybackMenuState.shared.attachPlayerView(self)
             PlaybackMenuState.shared.setSupportsPiP(controlsModel.supportsPictureInPicture)
             PlaybackMenuState.shared.setMuted(controlsModel.isMuted)
+            ensureKeyMonitor()
         } else {
             PlaybackMenuState.shared.detachPlayerView(self)
+            keyMonitor?.stop()
+            keyMonitor = nil
+            cancelHold()
         }
-        keyMonitor?.stop()
-        keyMonitor = nil
-        cancelHold()
-        guard window != nil else { return }
-        // 本地键盘监听（空格 / ← / →）：返回 nil 表示吞掉事件，交回原事件则继续分发
+    }
+
+    /// 幂等确保本地键盘监视器在窗口内始终存活（覆盖进出全屏/视图重挂等边界场景）。
+    func ensureKeyMonitor() {
+        guard window != nil, keyMonitor == nil else { return }
         keyMonitor = NSEventMonitor(context: .local, matching: [.keyDown, .keyUp]) { [weak self] event in
             guard let self, self.handleKey(event) else { return event }
             return nil
@@ -238,14 +242,28 @@ final class DanmakuPlayerView: AVPlayerView {
         keyMonitor?.start()
     }
 
+    /// 仅当焦点确实落在「可编辑输入控件」里时才让出快捷键；
+    /// SwiftUI `.textSelection(.enabled)` 生成的只读 `NSTextView` 不应吞掉播放快捷键。
+    private static func isEditingText(in window: NSWindow) -> Bool {
+        guard let responder = window.firstResponder as? NSView else { return false }
+        if let textView = responder as? NSTextView {
+            return textView.isEditable
+        }
+        if let field = responder as? NSTextField {
+            return field.isEditable && (field is NSSearchField || field.currentEditor() != nil)
+        }
+        return false
+    }
+
     /// 返回 true 表示事件已被播放器消费。
     private func handleKey(_ event: NSEvent) -> Bool {
-        guard let window, let eventWindow = event.window, eventWindow.isKeyWindow else { return false }
-        // AVKit 原生全屏时事件属于 AVKit 的全屏窗口
-        guard eventWindow === window || isNativeFullscreen else { return false }
-        // 正在输入框里打字（搜索框等）：不抢按键
-        if let responder = eventWindow.firstResponder as? NSView,
-           responder is NSTextField || responder is NSTextView {
+        guard let window, let eventWindow = event.window else { return false }
+        guard !isHiddenOrHasHiddenAncestor else { return false }
+        // 允许在主窗口 key 状态或 AVKit 原生全屏窗口下响应
+        guard eventWindow === window || liveIsFullscreen else { return false }
+        guard eventWindow.isKeyWindow || liveIsFullscreen else { return false }
+        // 正在输入框里打字（搜索框 / 评论框等）：不抢按键
+        if Self.isEditingText(in: eventWindow) {
             return false
         }
         // 带命令/控制/option 的组合键留给系统与菜单

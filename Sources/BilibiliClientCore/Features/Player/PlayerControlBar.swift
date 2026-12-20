@@ -1118,6 +1118,11 @@ final class PlayerControlsHostView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        // 点击播放画面时释放输入框焦点（如侧栏搜索框 / 评论框），确保空格/方向键立刻恢复可用
+        if let responder = window?.firstResponder as? NSView,
+           (responder as? NSTextView)?.isEditable == true || (responder as? NSTextField)?.isEditable == true {
+            window?.makeFirstResponder(nil)
+        }
         let loc = convert(event.locationInWindow, from: nil)
         // 控制栏区域留给内部按钮/滑块处理
         if model.isBarVisible && loc.y < 120 {

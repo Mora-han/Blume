@@ -205,22 +205,22 @@ extension VideoDetailView {
     }
 
     /// 视频下方统一外置控制栏（仅 macOS 非全屏场景显示，零重复）：
-    /// 集中收纳画面外移出的在线人数、弹幕开关/设置、分离/置顶、章节、字幕、倍速、画质、静音、画中画与全屏。
+    /// 开启/正常可用功能保持清晰高对比白色（浅色模式下为主色），仅关闭/未开启态显示淡灰。
     @ViewBuilder
     var playbackToolbar: some View {
         #if os(iOS)
         EmptyView()
         #else
         if player.player != nil {
-            HStack(spacing: 10) {
+            HStack(spacing: 14) {
                 if let text = player.onlineText, !text.isEmpty {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Image(systemName: "person.2.fill")
                         Text("\(text) 人在看")
                             .monospacedDigit()
                     }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.primary.opacity(0.9))
                     .lineLimit(1)
                     .help("同时在看的观众数")
                 }
@@ -228,12 +228,14 @@ extension VideoDetailView {
                 Button {
                     danmakuEnabled.toggle()
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Image(systemName: danmakuEnabled ? "text.bubble.fill" : "text.bubble")
                         Text("弹幕")
                     }
-                    .font(.caption)
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(danmakuEnabled ? Color.primary : Color.secondary)
+                    .padding(.vertical, 3)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(danmakuEnabled ? "关闭弹幕（⌘D）" : "开启弹幕（⌘D）")
@@ -242,8 +244,10 @@ extension VideoDetailView {
                     showDanmakuSettings = true
                 } label: {
                     Image(systemName: "slider.horizontal.3")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .padding(3)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("弹幕设置")
@@ -256,8 +260,10 @@ extension VideoDetailView {
                     toggleDetach()
                 } label: {
                     Image(systemName: playbackWindow.isDetached ? "rectangle.inset.filled.and.person.filled" : "macwindow.badge.plus")
-                        .font(.caption)
-                        .foregroundStyle(playbackWindow.isDetached ? Color.accentColor : Color.secondary)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(playbackWindow.isDetached ? Color.accentColor : Color.primary)
+                        .padding(3)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(playbackWindow.isDetached ? "吸附回播放页（⇧⌘D）" : "分离为独立窗口（⇧⌘D）")
@@ -267,14 +273,16 @@ extension VideoDetailView {
                         playbackWindow.toggleAlwaysOnTop()
                     } label: {
                         Image(systemName: playbackWindow.isAlwaysOnTop ? "pin.fill" : "pin")
-                            .font(.caption)
+                            .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(playbackWindow.isAlwaysOnTop ? Color.accentColor : Color.secondary)
+                            .padding(3)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help(playbackWindow.isAlwaysOnTop ? "取消置顶（⇧⌘P）" : "窗口置顶（⇧⌘P）")
                 }
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 6)
 
                 if !chapters.isEmpty {
                     Menu {
@@ -287,8 +295,8 @@ extension VideoDetailView {
                         }
                     } label: {
                         Image(systemName: "list.bullet")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.primary)
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
@@ -320,7 +328,7 @@ extension VideoDetailView {
                         }
                     } label: {
                         Image(systemName: currentSubtitleId != nil ? "captions.bubble.fill" : "captions.bubble")
-                            .font(.caption)
+                            .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(currentSubtitleId != nil ? Color.primary : Color.secondary)
                     }
                     .menuStyle(.borderlessButton)
@@ -342,9 +350,9 @@ extension VideoDetailView {
                     }
                 } label: {
                     Text(PlayerController.speedText(player.speed))
-                        .font(.caption.weight(.medium))
+                        .font(.system(size: 13, weight: .medium))
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.primary)
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
@@ -365,8 +373,8 @@ extension VideoDetailView {
                         }
                     } label: {
                         Text(player.currentQualityName ?? "画质")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.primary)
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
@@ -377,8 +385,10 @@ extension VideoDetailView {
                     menuState.performToggleMute()
                 } label: {
                     Image(systemName: menuState.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .font(.caption)
-                        .foregroundStyle(menuState.isMuted ? Color.primary : Color.secondary)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(menuState.isMuted ? Color.secondary : Color.primary)
+                        .padding(3)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(menuState.isMuted ? "取消静音（M）" : "静音（M）")
@@ -388,8 +398,10 @@ extension VideoDetailView {
                         menuState.performTogglePictureInPicture()
                     } label: {
                         Image(systemName: "pip")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .padding(3)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .help("画中画")
@@ -399,12 +411,15 @@ extension VideoDetailView {
                     menuState.performToggleFullscreen()
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .padding(3)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("全屏（⌘F）")
             }
+            .padding(.vertical, 2)
         }
         #endif
     }
