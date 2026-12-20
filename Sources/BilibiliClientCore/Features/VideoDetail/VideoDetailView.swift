@@ -74,10 +74,6 @@ struct VideoDetailView: View {
     @State var favoriteFolders: [FavFolder] = []
     @State var showFavoritePicker = false
     @State var showDanmakuSettings = false
-    @State var showChapterPopover = false
-    @State var showSubtitlePopover = false
-    @State var showSpeedPopover = false
-    @State var showQualityPopover = false
     @State var isFollowing = false
     @State var relationLoaded = false
     @State var likeCount = 0

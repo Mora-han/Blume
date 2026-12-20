@@ -531,15 +531,7 @@ struct PlayerOverlayChromeView: View {
 struct PlayerControlBar: View {
     @ObservedObject var model: PlayerBarModel
     @State private var showDanmakuSettings = false
-    @State private var showChapterPopover = false
-    @State private var showSubtitlePopover = false
-    @State private var showSpeedPopover = false
-    @State private var showQualityPopover = false
     @State private var hoveringVolume = false
-
-    private var anyPopoverOpen: Bool {
-        showDanmakuSettings || showChapterPopover || showSubtitlePopover || showSpeedPopover || showQualityPopover
-    }
 
     private var activePreviewFraction: Double? {
         if model.isScrubbing, model.duration > 0 {
@@ -629,11 +621,11 @@ struct PlayerControlBar: View {
             }
         }
         .onHover { model.setHoveringBar($0) }
-        // 全屏控制栏贴在屏幕底边，所有弹出卡片统一从按钮上边缘顺滑向上展开，绝不翻转闪跳
-        .anchoredCardPopover(isPresented: $showDanmakuSettings, direction: .up) {
+        // 全屏控制栏贴在屏幕底边，用原生 .popover(arrowEdge: .top) 向上展开弹幕设置
+        .popover(isPresented: $showDanmakuSettings, arrowEdge: .top) {
             DanmakuSettingsCard()
         }
-        .biliOnChange(of: anyPopoverOpen) { _, open in
+        .biliOnChange(of: showDanmakuSettings) { _, open in
             model.setPanelOpen(open)
         }
     }
@@ -796,74 +788,77 @@ struct PlayerControlBar: View {
         }
     }
 
-    // MARK: 章节 / 字幕 / 倍速 / 画质弹出卡片（与弹幕设置同款样式）
+    // MARK: 章节 / 字幕 / 倍速 / 画质菜单
 
     private var chapterMenu: some View {
-        Button {
-            showChapterPopover.toggle()
+        Menu {
+            ForEach(model.chapters) { chapter in
+                Button {
+                    model.seek(to: chapter.from, showFeedback: true)
+                } label: {
+                    Text("\(Formatters.duration(Int(chapter.from)))  \(chapter.title)")
+                }
+            }
         } label: {
             Image(systemName: "list.bullet")
                 .font(.system(size: 11, weight: .semibold))
                 .frame(width: 24, height: 22)
         }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .fixedSize()
         .controlPill()
         .help("视频章节")
-        .anchoredCardPopover(isPresented: $showChapterPopover, direction: .up) {
-            PlayerOptionCardPopover(
-                title: "视频章节",
-                systemImage: "list.bullet",
-                items: model.chapters,
-                itemTitle: { $0.title },
-                itemSubtitle: { Formatters.duration(Int($0.from)) },
-                isSelected: { VideoMetaService.activeChapter(in: model.chapters, at: model.position)?.id == $0.id },
-                onSelect: { chapter in
-                    showChapterPopover = false
-                    model.seek(to: chapter.from, showFeedback: true)
-                },
-                width: 276
-            )
-        }
     }
 
     private var subtitleMenu: some View {
-        let items: [PlayerChoiceItem<VideoSubtitleTrack?>] = [
-            PlayerChoiceItem(id: "__off__", title: "关闭字幕", value: nil)
-        ] + model.subtitles.map {
-            PlayerChoiceItem(id: $0.id, title: $0.lanDoc, value: $0)
-        }
-        return Button {
-            showSubtitlePopover.toggle()
+        Menu {
+            Button {
+                model.selectSubtitle(nil)
+            } label: {
+                if model.currentSubtitleId == nil {
+                    Label("关闭字幕", systemImage: "checkmark")
+                } else {
+                    Text("关闭字幕")
+                }
+            }
+            Divider()
+            ForEach(model.subtitles) { track in
+                Button {
+                    model.selectSubtitle(track)
+                } label: {
+                    if model.currentSubtitleId == track.id {
+                        Label(track.lanDoc, systemImage: "checkmark")
+                    } else {
+                        Text(track.lanDoc)
+                    }
+                }
+            }
         } label: {
             Image(systemName: model.currentSubtitleId != nil ? "captions.bubble.fill" : "captions.bubble")
                 .font(.system(size: 11, weight: .semibold))
                 .frame(width: 24, height: 22)
         }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .fixedSize()
         .controlPill()
         .help("字幕")
-        .anchoredCardPopover(isPresented: $showSubtitlePopover, direction: .up) {
-            PlayerOptionCardPopover(
-                title: "CC 字幕",
-                systemImage: "captions.bubble",
-                items: items,
-                itemTitle: { $0.title },
-                isSelected: { choice in
-                    model.currentSubtitleId == choice.value?.id
-                },
-                onSelect: { choice in
-                    showSubtitlePopover = false
-                    model.selectSubtitle(choice.value)
-                },
-                width: 220
-            )
-        }
     }
 
     private var speedButton: some View {
-        let items: [PlayerChoiceItem<Float>] = PlayerController.speedOptions.map {
-            PlayerChoiceItem(id: "\($0)", title: PlayerController.speedText($0), value: $0)
-        }
-        return Button {
-            showSpeedPopover.toggle()
+        Menu {
+            ForEach(PlayerController.speedOptions, id: \.self) { option in
+                Button {
+                    model.setSpeed(option, showFeedback: true)
+                } label: {
+                    if abs(model.speed - option) < 0.01 {
+                        Label(PlayerController.speedText(option), systemImage: "checkmark")
+                    } else {
+                        Text(PlayerController.speedText(option))
+                    }
+                }
+            }
         } label: {
             HStack(spacing: 3) {
                 Image(systemName: "gauge")
@@ -874,50 +869,36 @@ struct PlayerControlBar: View {
             }
             .frame(height: 22)
         }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
         .fixedSize()
         .controlPill()
         .help("播放速度（Z/X/C）")
-        .anchoredCardPopover(isPresented: $showSpeedPopover, direction: .up) {
-            PlayerOptionCardPopover(
-                title: "播放速度",
-                systemImage: "gauge",
-                items: items,
-                itemTitle: { $0.title },
-                isSelected: { abs($0.value - model.speed) < 0.01 },
-                onSelect: { choice in
-                    showSpeedPopover = false
-                    model.setSpeed(choice.value, showFeedback: true)
-                },
-                width: 200
-            )
-        }
     }
 
     private var qualityMenu: some View {
-        Button {
-            showQualityPopover.toggle()
+        Menu {
+            ForEach(model.qualities) { quality in
+                Button {
+                    model.selectQuality(quality)
+                } label: {
+                    if quality.id == model.currentQualityId {
+                        Label(quality.name, systemImage: "checkmark")
+                    } else {
+                        Text(quality.name)
+                    }
+                }
+            }
         } label: {
             Text(currentQualityName ?? "画质")
                 .font(.system(size: 11, weight: .semibold))
                 .frame(height: 22)
         }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
         .fixedSize()
         .controlPill()
         .help("清晰度")
-        .anchoredCardPopover(isPresented: $showQualityPopover, direction: .up) {
-            PlayerOptionCardPopover(
-                title: "清晰度",
-                systemImage: "sparkles.tv",
-                items: model.qualities,
-                itemTitle: { $0.name },
-                isSelected: { $0.id == model.currentQualityId },
-                onSelect: { quality in
-                    showQualityPopover = false
-                    model.selectQuality(quality)
-                },
-                width: 228
-            )
-        }
     }
 
     private var currentQualityName: String? {
