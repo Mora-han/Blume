@@ -507,31 +507,17 @@ final class DownloadManager: ObservableObject {
 
             let transport = ByteRangeTransport(credentials: .current, options: options)
 
-            // 2) 并发探测音视频体积 + 官方 upos 镜像并发微测速优选
-            async let videoInfoTask = transport.probe(plan.video.urls)
-            let audioStream = options.muxAudio ? plan.audio : nil
-            async let audioInfoTask: ByteRangeTransport.ResourceInfo? = {
-                guard let audioStream else { return nil }
-                return try? await transport.probe(audioStream.urls)
-            }()
-            async let videoRaceTask = transport.raceAndRankURLs(plan.video.urls, label: "\(snapshot.request.bvid)-V")
-            let videoInfo = try await videoInfoTask
-            let audioInfo = await audioInfoTask
-            let (rankedVideoURLs, bestCDNSummary) = await videoRaceTask
-            // 音频流优先按视频测速胜出的高速 host 顺序重排（减少二次测速等待）
-            let winnerHostOrder = rankedVideoURLs.compactMap { $0.host?.lowercased() }
-            let rankedAudioURLs: [URL] = {
-                guard let audioStream else { return [] }
-                return audioStream.urls.sorted { a, b in
-                    let ia = winnerHostOrder.firstIndex(of: (a.host ?? "").lowercased()) ?? Int.max
-                    let ib = winnerHostOrder.firstIndex(of: (b.host ?? "").lowercased()) ?? Int.max
-                    return ia < ib
-                }
-            }()
+            // 2) 探测大小（若续传则对比总体积是否一致）
+            let videoInfo = try await transport.probe(plan.video.urls)
             guard let videoSize = videoInfo.totalSize, videoSize > 0 else {
                 throw DownloadError.unknownResourceSize
             }
-            let audioSize: Int64 = audioInfo?.totalSize ?? 0
+            var audioInfo: ByteRangeTransport.ResourceInfo?
+            var audioSize: Int64 = 0
+            if let audio = plan.audio, options.muxAudio {
+                audioInfo = try? await transport.probe(audio.urls)
+                audioSize = audioInfo?.totalSize ?? 0
+            }
             guard !Task.isCancelled, workerGenerations[id] == gen else { return }
 
             let totalBytes = videoSize + audioSize
@@ -552,7 +538,7 @@ final class DownloadManager: ObservableObject {
                 $0.completedVideoChunks = videoChunks
                 $0.completedAudioChunks = audioChunks
                 $0.status = .downloading
-                $0.statusDetail = "节点 \(bestCDNSummary)"
+                $0.statusDetail = "正在下载视频轨"
                 $0.updatedAt = Date()
             }
             saveManifest(force: true)
@@ -587,69 +573,48 @@ final class DownloadManager: ObservableObject {
                 writeSRT: exportSidecars
             )
 
-            // 4) 音视频轨并行下载 + 实时双轨字节聚合
-            final class DualTrackBytes: @unchecked Sendable {
-                private let lock = NSLock()
-                private var video: Int64 = 0
-                private var audio: Int64 = 0
-                func setVideo(_ value: Int64) -> Int64 {
-                    lock.withLock {
-                        video = max(video, value)
-                        return video + audio
-                    }
-                }
-                func setAudio(_ value: Int64) -> Int64 {
-                    lock.withLock {
-                        audio = max(audio, value)
-                        return video + audio
-                    }
-                }
-            }
-            let dualBytes = DualTrackBytes()
+            // 4) 分片续传视频轨
             let videoTempURL = pendingDir.appendingPathComponent("video.mp4")
-            let audioDestURL = pendingDir.appendingPathComponent("audio.mp4")
-
-            async let videoDownload: Void = {
-                if videoInfo.supportsRanges {
-                    do {
-                        try await transport.download(
-                            urls: rankedVideoURLs,
-                            to: videoTempURL,
-                            totalSize: videoSize,
-                            completedChunks: videoChunks,
-                            onChunkCompleted: { [weak self] chunkIndex in
-                                Task { @MainActor [weak self] in
-                                    guard let self, self.workerGenerations[id] == gen else { return }
-                                    self.updateTask(id: id) { $0.completedVideoChunks.insert(chunkIndex) }
-                                    self.saveManifest(force: false)
-                                }
-                            },
-                            onBytes: { [weak self] received in
-                                let sum = dualBytes.setVideo(received)
-                                Task { @MainActor [weak self] in
-                                    self?.recordProgress(id: id, generation: gen, bytes: sum, total: totalBytes)
-                                }
+            if videoInfo.supportsRanges {
+                do {
+                    try await transport.download(
+                        urls: plan.video.urls,
+                        to: videoTempURL,
+                        totalSize: videoSize,
+                        completedChunks: videoChunks,
+                        onChunkCompleted: { [weak self] chunkIndex in
+                            Task { @MainActor [weak self] in
+                                guard let self, self.workerGenerations[id] == gen else { return }
+                                self.updateTask(id: id) { $0.completedVideoChunks.insert(chunkIndex) }
+                                self.saveManifest(force: false)
                             }
-                        )
-                    } catch DownloadError.rangeUnsupported {
-                        try await transport.downloadSequentially(urls: rankedVideoURLs, to: videoTempURL)
-                        let sum = dualBytes.setVideo(videoSize)
-                        await self.recordProgress(id: id, generation: gen, bytes: sum, total: totalBytes)
-                    }
-                } else {
-                    try await transport.downloadSequentially(urls: rankedVideoURLs, to: videoTempURL)
-                    let sum = dualBytes.setVideo(videoSize)
-                    await self.recordProgress(id: id, generation: gen, bytes: sum, total: totalBytes)
+                        },
+                        onBytes: { [weak self] received in
+                            Task { @MainActor [weak self] in
+                                self?.recordProgress(id: id, generation: gen, bytes: received, total: totalBytes)
+                            }
+                        }
+                    )
+                } catch DownloadError.rangeUnsupported {
+                    try await transport.downloadSequentially(urls: plan.video.urls, to: videoTempURL)
+                    recordProgress(id: id, generation: gen, bytes: videoSize, total: totalBytes)
                 }
-            }()
+            } else {
+                try await transport.downloadSequentially(urls: plan.video.urls, to: videoTempURL)
+                recordProgress(id: id, generation: gen, bytes: videoSize, total: totalBytes)
+            }
+            guard !Task.isCancelled, workerGenerations[id] == gen else { return }
 
-            async let audioDownload: URL? = {
-                guard audioStream != nil else { return nil }
+            // 5) 分片续传音频轨
+            var audioTempURL: URL?
+            if let audio = plan.audio, options.muxAudio {
+                updateTask(id: id) { $0.statusDetail = "正在下载音频轨" }
+                let dest = pendingDir.appendingPathComponent("audio.mp4")
                 if let audioInfo, let aSize = audioInfo.totalSize, aSize > 0, audioInfo.supportsRanges {
                     do {
                         try await transport.download(
-                            urls: rankedAudioURLs,
-                            to: audioDestURL,
+                            urls: audio.urls,
+                            to: dest,
                             totalSize: aSize,
                             completedChunks: audioChunks,
                             onChunkCompleted: { [weak self] chunkIndex in
@@ -660,26 +625,21 @@ final class DownloadManager: ObservableObject {
                                 }
                             },
                             onBytes: { [weak self] received in
-                                let sum = dualBytes.setAudio(received)
                                 Task { @MainActor [weak self] in
-                                    self?.recordProgress(id: id, generation: gen, bytes: sum, total: totalBytes)
+                                    self?.recordProgress(id: id, generation: gen, bytes: videoSize + received, total: totalBytes)
                                 }
                             }
                         )
                     } catch DownloadError.rangeUnsupported {
-                        try await transport.downloadSequentially(urls: rankedAudioURLs, to: audioDestURL)
-                        let sum = dualBytes.setAudio(aSize)
-                        await self.recordProgress(id: id, generation: gen, bytes: sum, total: totalBytes)
+                        try await transport.downloadSequentially(urls: audio.urls, to: dest)
+                        recordProgress(id: id, generation: gen, bytes: totalBytes, total: totalBytes)
                     }
                 } else {
-                    try await transport.downloadSequentially(urls: rankedAudioURLs, to: audioDestURL)
-                    let sum = dualBytes.setAudio(audioSize)
-                    await self.recordProgress(id: id, generation: gen, bytes: sum, total: totalBytes)
+                    try await transport.downloadSequentially(urls: audio.urls, to: dest)
+                    recordProgress(id: id, generation: gen, bytes: totalBytes, total: totalBytes)
                 }
-                return audioDestURL
-            }()
-
-            let (_, audioTempURL) = try await (videoDownload, audioDownload)
+                audioTempURL = dest
+            }
             guard !Task.isCancelled, workerGenerations[id] == gen else { return }
 
             // 6) 无损合流 MP4
@@ -798,10 +758,10 @@ final class DownloadManager: ObservableObject {
         let now = Date()
         if let sample = speedSamples[id] {
             let dt = now.timeIntervalSince(sample.at)
-            if dt >= 0.25 {
+            if dt >= 0.4 {
                 let delta = Double(max(0, clamped - sample.bytes))
                 let inst = delta / dt
-                let ema = sample.ema == 0 ? inst : sample.ema * 0.6 + inst * 0.4
+                let ema = sample.ema == 0 ? inst : sample.ema * 0.65 + inst * 0.35
                 speedSamples[id] = (now, clamped, ema)
                 activeSpeeds[id] = ema
                 if ema > 0, total > clamped {

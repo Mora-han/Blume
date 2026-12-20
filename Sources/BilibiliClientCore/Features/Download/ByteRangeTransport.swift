@@ -19,391 +19,18 @@ struct DownloadCredentials: Sendable {
     }
 }
 
-// MARK: - 全局 CDN 节点健康度与速度tracker
-
-/// 记录各 B 站 CDN 节点的 EWMA 吞吐与连续失败次数，自动降权慢节点并优选高速节点。
-final class CDNHealthTracker: @unchecked Sendable {
-    static let shared = CDNHealthTracker()
-
-    private struct Stats {
-        var bytesPerSecond: Double = 0
-        var consecutiveFailures: Int = 0
-        var cooldownUntil: TimeInterval = 0
-    }
-
-    private let lock = NSLock()
-    private var stats: [String: Stats] = [:]
-
-    func recordSuccess(url: URL, bytes: Int64, elapsed: TimeInterval) {
-        guard let host = url.host?.lowercased(), !host.isEmpty else { return }
-        let now = Date().timeIntervalSinceReferenceDate
-        lock.lock()
-        var s = stats[host] ?? Stats()
-        s.consecutiveFailures = 0
-        s.cooldownUntil = 0
-        if bytes >= 64 * 1024, elapsed >= 0.05 {
-            let speed = Double(bytes) / elapsed
-            s.bytesPerSecond = s.bytesPerSecond == 0 ? speed : (s.bytesPerSecond * 0.65 + speed * 0.35)
-            // 极端低速（< 120 KB/s）短暂冷却 15s，优先让其它节点跑
-            if speed < 120 * 1024 {
-                s.cooldownUntil = now + 15
-            }
-        }
-        stats[host] = s
-        lock.unlock()
-    }
-
-    func recordFailure(url: URL) {
-        guard let host = url.host?.lowercased(), !host.isEmpty else { return }
-        let now = Date().timeIntervalSinceReferenceDate
-        lock.lock()
-        var s = stats[host] ?? Stats()
-        s.consecutiveFailures += 1
-        // 连续失败 2 次起冷却，指数增长（上限 60s）
-        if s.consecutiveFailures >= 2 {
-            let cd = min(pow(2.0, Double(s.consecutiveFailures - 1)) * 4.0, 60.0)
-            s.cooldownUntil = now + cd
-        }
-        stats[host] = s
-        lock.unlock()
-    }
-
-    /// 跨节点轮询散列 + 健康度筛选：确保多个 worker 分散到不同高速节点上叠加带宽。
-    func pickURL(from candidates: [URL], chunkIndex: Int, attempt: Int) -> URL {
-        guard candidates.count > 1 else { return candidates[0] }
-        let now = Date().timeIntervalSinceReferenceDate
-        let snapshot: [String: Stats] = lock.withLock { stats }
-
-        func isSlowMirror(_ url: URL) -> Bool {
-            let host = (url.host ?? "").lowercased()
-            let port = url.port ?? 0
-            return host.contains("mcdn")
-                || host.contains("pcdn")
-                || host.contains("szbdyd")
-                || host.contains("xycdn")
-                || host.contains("bcache")
-                || [8082, 8080, 4480, 8000].contains(port)
-        }
-
-        // 过滤非冷却且非慢镜像节点作为首选健康池
-        var healthy = candidates.filter { url in
-            guard !isSlowMirror(url) else { return false }
-            let s = snapshot[(url.host ?? "").lowercased()]
-            return (s?.cooldownUntil ?? 0) <= now
-        }
-        if healthy.isEmpty {
-            // 退一步：允许任意非冷却节点
-            healthy = candidates.filter { url in
-                let s = snapshot[(url.host ?? "").lowercased()]
-                return (s?.cooldownUntil ?? 0) <= now
-            }
-        }
-        if healthy.isEmpty {
-            healthy = candidates
-        }
-
-        // 若已知多个健康节点中有明确的高速节点（> 1 MB/s），把极慢节点剔出轮询池
-        if healthy.count > 1 {
-            let fast = healthy.filter { url in
-                guard let spd = snapshot[(url.host ?? "").lowercased()]?.bytesPerSecond, spd > 0 else {
-                    return true // 未测速节点保留探测机会
-                }
-                return spd >= 250 * 1024
-            }
-            if !fast.isEmpty {
-                healthy = fast
-            }
-        }
-
-        // 按已知速度降序（未测速居中），再按 (chunkIndex + attempt) 轮询分散负载
-        let ordered = healthy.sorted { a, b in
-            let sa = snapshot[(a.host ?? "").lowercased()]?.bytesPerSecond ?? 0
-            let sb = snapshot[(b.host ?? "").lowercased()]?.bytesPerSecond ?? 0
-            if sa > 0 && sb > 0 { return sa > sb }
-            return false
-        }
-        return ordered[(chunkIndex + attempt) % ordered.count]
-    }
-}
-
-// MARK: - 共享高并发 URLSession 连接池（跨分片/跨任务复用 TLS 与 HTTP/2）
-
-private enum DownloadSessionPool {
-    static let cellular: URLSession = make(allowsCellular: true)
-    static let wifiOnly: URLSession = make(allowsCellular: false)
-
-    static func session(allowsCellular: Bool) -> URLSession {
-        allowsCellular ? cellular : wifiOnly
-    }
-
-    private static func make(allowsCellular: Bool) -> URLSession {
-        let config = URLSessionConfiguration.default
-        config.allowsCellularAccess = allowsCellular
-        config.httpMaximumConnectionsPerHost = 12
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 60 * 60
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.urlCache = nil
-        config.httpShouldSetCookies = false
-        config.httpCookieAcceptPolicy = .never
-        return URLSession(configuration: config)
-    }
-}
-
-// MARK: - 共享流式 URLSession 路由（跨分片/跨任务复用 TLS 1.3 & HTTP/2 连接池，零临时文件双写）
-
-private final class StreamingSessionHub: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    static let cellular = StreamingSessionHub(allowsCellular: true)
-    static let wifiOnly = StreamingSessionHub(allowsCellular: false)
-
-    static func hub(allowsCellular: Bool) -> StreamingSessionHub {
-        allowsCellular ? cellular : wifiOnly
-    }
-
-    private let lock = NSLock()
-    private var handlers: [Int: StreamingChunkTask] = [:]
-    private lazy var session: URLSession = {
-        let config = URLSessionConfiguration.default
-        config.allowsCellularAccess = allowsCellular
-        config.httpMaximumConnectionsPerHost = 12
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 60 * 60
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.urlCache = nil
-        config.httpShouldSetCookies = false
-        config.httpCookieAcceptPolicy = .never
-        let queue = OperationQueue()
-        queue.name = "com.mora.BilibiliClient.download.stream.\(allowsCellular ? "cell" : "wifi")"
-        queue.qualityOfService = .userInitiated
-        queue.maxConcurrentOperationCount = 8
-        return URLSession(configuration: config, delegate: self, delegateQueue: queue)
-    }()
-
-    private let allowsCellular: Bool
-
-    private init(allowsCellular: Bool) {
-        self.allowsCellular = allowsCellular
-        super.init()
-    }
-
-    func start(request: URLRequest, handler: StreamingChunkTask) -> URLSessionDataTask {
-        let task = session.dataTask(with: request)
-        lock.withLock { handlers[task.taskIdentifier] = handler }
-        task.resume()
-        return task
-    }
-
-    private func handler(for task: URLSessionTask) -> StreamingChunkTask? {
-        lock.withLock { handlers[task.taskIdentifier] }
-    }
-
-    private func removeHandler(for task: URLSessionTask) -> StreamingChunkTask? {
-        lock.withLock { handlers.removeValue(forKey: task.taskIdentifier) }
-    }
-
-    func urlSession(_ session: URLSession,
-                    dataTask: URLSessionDataTask,
-                    didReceive response: URLResponse,
-                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard let handler = handler(for: dataTask) else {
-            completionHandler(.cancel)
-            return
-        }
-        handler.handleResponse(response, completionHandler: completionHandler)
-    }
-
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        handler(for: dataTask)?.handleData(data, task: dataTask)
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        removeHandler(for: task)?.handleCompletion(error)
-    }
-}
-
-// MARK: - 零拷贝流式分片直写（pwrite + 实时字节进度）
-
-private final class StreamingChunkTask: @unchecked Sendable {
-    private let descriptor: Int32
-    private let startOffset: Int64
-    private let endOffset: Int64
-    private let allowFullResponse: Bool
-    private let counter: ByteCounter
-    private let limiter: SpeedLimiter?
-
-    private var continuation: CheckedContinuation<Int64, Error>?
-    private var dataTask: URLSessionDataTask?
-    private let lock = NSLock()
-    private var currentOffset: Int64
-    private var receivedBytes: Int64 = 0
-    private var failedError: Error?
-    private var finished = false
-    private let startedAt = Date()
-
-    init(descriptor: Int32,
-         startOffset: Int64,
-         endOffset: Int64,
-         allowFullResponse: Bool,
-         counter: ByteCounter,
-         limiter: SpeedLimiter?) {
-        self.descriptor = descriptor
-        self.startOffset = startOffset
-        self.currentOffset = startOffset
-        self.endOffset = endOffset
-        self.allowFullResponse = allowFullResponse
-        self.counter = counter
-        self.limiter = limiter
-    }
-
-    var writtenBytes: Int64 {
-        lock.withLock { currentOffset - startOffset }
-    }
-
-    func run(request: URLRequest, allowsCellular: Bool) async throws -> (bytes: Int64, elapsed: TimeInterval) {
-        let hub = StreamingSessionHub.hub(allowsCellular: allowsCellular)
-        let bytes = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Int64, Error>) in
-                lock.withLock {
-                    self.continuation = cont
-                    self.dataTask = hub.start(request: request, handler: self)
-                }
-            }
-        } onCancel: { [weak self] in
-            self?.cancel()
-        }
-
-        if let limiter, bytes > 0 {
-            await limiter.consume(bytes)
-        }
-        return (bytes, Date().timeIntervalSince(startedAt))
-    }
-
-    func cancel() {
-        let task: URLSessionDataTask? = lock.withLock { dataTask }
-        task?.cancel()
-    }
-
-    private func complete(_ result: Result<Int64, Error>) {
-        let cont: CheckedContinuation<Int64, Error>? = lock.withLock {
-            guard !finished else { return nil }
-            finished = true
-            let c = continuation
-            continuation = nil
-            dataTask = nil
-            return c
-        }
-        guard let cont else { return }
-        switch result {
-        case .success(let value): cont.resume(returning: value)
-        case .failure(let error): cont.resume(throwing: error)
-        }
-    }
-
-    func handleResponse(_ response: URLResponse,
-                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard let http = response as? HTTPURLResponse else {
-            lock.withLock { failedError = DownloadError.http(-1) }
-            completionHandler(.cancel)
-            return
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            lock.withLock { failedError = DownloadError.http(http.statusCode) }
-            completionHandler(.cancel)
-            return
-        }
-        // CDN 忽略 Range 直接回 200 时立刻断开连接，避免内存/流量浪费
-        guard http.statusCode == 206 || (http.statusCode == 200 && allowFullResponse) else {
-            lock.withLock { failedError = DownloadError.rangeUnsupported }
-            completionHandler(.cancel)
-            return
-        }
-        completionHandler(.allow)
-    }
-
-    func handleData(_ data: Data, task dataTask: URLSessionDataTask) {
-        guard !data.isEmpty else { return }
-        var writeError: Error?
-        var totalWrittenNow: Int64 = 0
-
-        lock.lock()
-        let remaining = endOffset - currentOffset + 1
-        guard remaining > 0 else {
-            lock.unlock()
-            return
-        }
-        let maxToWrite = Int(min(Int64(data.count), remaining))
-        var offset = currentOffset
-        var left = maxToWrite
-
-        // 零拷贝遍历 Data 底层分段直接 pwrite 到目标文件，不创建临时文件、不做额外内存拷贝
-        for region in data.regions {
-            guard left > 0 else { break }
-            let stopNow = region.withUnsafeBytes { buffer -> Bool in
-                guard let base = buffer.baseAddress else { return true }
-                let chunkLen = min(buffer.count, left)
-                var pos = 0
-                while pos < chunkLen {
-                    let n = pwrite(descriptor, base.advanced(by: pos), chunkLen - pos, off_t(offset) + off_t(pos))
-                    if n < 0 {
-                        writeError = DownloadError.writeFailed(String(cString: strerror(errno)))
-                        return true
-                    }
-                    if n == 0 {
-                        writeError = DownloadError.writeFailed("磁盘写入返回 0 字节")
-                        return true
-                    }
-                    pos += n
-                }
-                offset += Int64(chunkLen)
-                left -= chunkLen
-                totalWrittenNow += Int64(chunkLen)
-                return false
-            }
-            if stopNow { break }
-        }
-
-        currentOffset = offset
-        receivedBytes += totalWrittenNow
-        if let writeError {
-            failedError = writeError
-        }
-        lock.unlock()
-
-        if writeError != nil {
-            dataTask.cancel()
-            return
-        }
-        if totalWrittenNow > 0 {
-            counter.add(totalWrittenNow)
-        }
-    }
-
-    func handleCompletion(_ error: Error?) {
-        let (recordedError, bytes) = lock.withLock { (failedError, receivedBytes) }
-        if let recordedError {
-            complete(.failure(recordedError))
-            return
-        }
-        if let error {
-            if let urlError = error as? URLError, urlError.code == .cancelled {
-                complete(.failure(CancellationError()))
-            } else {
-                complete(.failure(error))
-            }
-            return
-        }
-        complete(.success(bytes))
-    }
-}
-
-// MARK: - 传输层主入口
-
-/// 带多 CDN 轮询散列、慢节点自动降权、流式零拷贝 `pwrite` 与分片级断点续传的传输引擎。
+/// 带 Referer / Cookie / Range 的分块传输层。
+///
+/// 职责被刻意收窄成「把字节搬到文件的正确偏移上」：
+/// 它不认识清晰度、不认识合流，只认地址和区间。
+/// 上层要的进度、限速、重试、备用地址轮换都在这里完成。
 final class ByteRangeTransport: @unchecked Sendable {
 
     /// 探测结果。
     struct ResourceInfo: Sendable {
+        /// 资源总字节数，未知为 nil。
         let totalSize: Int64?
+        /// 是否值得尝试分块下载。
         let supportsRanges: Bool
     }
 
@@ -414,89 +41,27 @@ final class ByteRangeTransport: @unchecked Sendable {
     init(credentials: DownloadCredentials, options: DownloadOptions) {
         self.credentials = credentials
         self.options = options
-        self.session = DownloadSessionPool.session(allowsCellular: options.allowsCellular)
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = options.requestTimeout
+        // 单个分块的传输不该被整体超时打断
+        configuration.timeoutIntervalForResource = 60 * 60
+        configuration.httpMaximumConnectionsPerHost = max(4, options.concurrency)
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.allowsCellularAccess = options.allowsCellular
+        self.session = URLSession(configuration: configuration)
     }
 
-    // MARK: - 镜像并发微测速与诊断日志
-
-    /// 对原始节点 + 派生的官方 `upos` 镜像并发拉取 256KB 样本，实测筛选出最快的可达节点并打印诊断日志。
-    /// 若所有派生镜像均不可达（例如签名锁定 host），自动无感保留全部原始地址。
-    func raceAndRankURLs(_ urls: [URL], label: String) async -> (urls: [URL], summary: String) {
-        let candidates = Array(DownloadPlanner.rankCDNURLs(urls).prefix(8))
-        guard candidates.count > 1 else {
-            let host = candidates.first?.host ?? "-"
-            return (urls, host)
-        }
-
-        let probeRange = "bytes=0-262143" // 256 KB
-        let results: [(url: URL, bytesPerSecond: Double)] = await withTaskGroup(of: (URL, Double)?.self) { group in
-            for url in candidates {
-                group.addTask { [self] in
-                    let started = Date()
-                    var req = URLRequest(url: url)
-                    req.timeoutInterval = 2.5
-                    self.applyCommonHeaders(to: &req)
-                    req.setValue(probeRange, forHTTPHeaderField: "Range")
-                    do {
-                        let (data, response) = try await self.session.data(for: req)
-                        guard let http = response as? HTTPURLResponse,
-                              (http.statusCode == 206 || http.statusCode == 200),
-                              data.count >= 16 * 1024 else {
-                            CDNHealthTracker.shared.recordFailure(url: url)
-                            return nil
-                        }
-                        let elapsed = max(Date().timeIntervalSince(started), 0.02)
-                        let speed = Double(data.count) / elapsed
-                        CDNHealthTracker.shared.recordSuccess(url: url, bytes: Int64(data.count), elapsed: elapsed)
-                        return (url, speed)
-                    } catch {
-                        if !(error is CancellationError) {
-                            CDNHealthTracker.shared.recordFailure(url: url)
-                        }
-                        return nil
-                    }
-                }
-            }
-            var wins: [(URL, Double)] = []
-            for await item in group {
-                if let item { wins.append(item) }
-            }
-            return wins
-        }
-
-        let sortedWinners = results.sorted { $0.bytesPerSecond > $1.bytesPerSecond }
-        let winnerURLs = sortedWinners.map(\.url)
-
-        // 日志：一眼看清到底命中了哪个镜像以及实测吞吐
-        let winnerDesc = sortedWinners.prefix(3).map { pair -> String in
-            let host = pair.url.host ?? "-"
-            let mbps = String(format: "%.1fMB/s", pair.bytesPerSecond / (1024 * 1024))
-            return "\(host)(\(mbps))"
-        }.joined(separator: ", ")
-        let rawDesc = urls.prefix(3).compactMap(\.host).joined(separator: ",")
-        AppLog.player.info("下载CDN测速 [\(label)]：候选=\(candidates.count) 命中=\(sortedWinners.count) | 最快=[\(winnerDesc.isEmpty ? "无" : winnerDesc)] | 候选前3=[\(rawDesc)]")
-
-        guard !winnerURLs.isEmpty else {
-            return (urls, urls.first?.host ?? "-")
-        }
-        // 只保留实测可达的节点在前面，并把未进测速或剩余的原始 URL 追加在末尾作为兜底
-        var ordered = winnerURLs
-        let winnerSet = Set(winnerURLs.map { ($0.host ?? "").lowercased() })
-        for url in urls where !winnerSet.contains((url.host ?? "").lowercased()) {
-            ordered.append(url)
-        }
-        let bestHost = sortedWinners.first?.url.host ?? "-"
-        let bestSpeed = sortedWinners.first.map { DownloadFormat.speed($0.bytesPerSecond) } ?? ""
-        let shortHost = bestHost.replacingOccurrences(of: ".bilivideo.com", with: "")
-        return (ordered, bestSpeed.isEmpty ? shortHost : "\(shortHost) · \(bestSpeed)")
+    deinit {
+        session.finishTasksAndInvalidate()
     }
 
-    // MARK: - 探测（先 HEAD，再 Range GET）
+    // MARK: - 探测
 
+    /// 探测资源体积。先试 HEAD（不产生响应体），失败再退回带 Range 的 GET。
     func probe(_ urls: [URL]) async throws -> ResourceInfo {
-        let ranked = DownloadPlanner.rankCDNURLs(urls)
         var lastError: Error?
-        for url in ranked {
+        for url in urls {
             try Task.checkCancellation()
             do {
                 return try await headProbe(url)
@@ -505,11 +70,10 @@ final class ByteRangeTransport: @unchecked Sendable {
             } catch let urlError as URLError where urlError.code == .cancelled {
                 throw CancellationError()
             } catch {
-                CDNHealthTracker.shared.recordFailure(url: url)
                 lastError = error
             }
         }
-        for url in ranked {
+        for url in urls {
             try Task.checkCancellation()
             do {
                 return try await rangedProbe(url)
@@ -518,7 +82,6 @@ final class ByteRangeTransport: @unchecked Sendable {
             } catch let urlError as URLError where urlError.code == .cancelled {
                 throw CancellationError()
             } catch {
-                CDNHealthTracker.shared.recordFailure(url: url)
                 lastError = error
             }
         }
@@ -528,7 +91,6 @@ final class ByteRangeTransport: @unchecked Sendable {
     private func headProbe(_ url: URL) async throws -> ResourceInfo {
         var request = URLRequest(url: url)
         request.httpMethod = "HEAD"
-        request.timeoutInterval = min(options.requestTimeout, 10)
         applyCommonHeaders(to: &request)
 
         let (_, response) = try await session.data(for: request)
@@ -537,13 +99,14 @@ final class ByteRangeTransport: @unchecked Sendable {
 
         let length = http.value(forHTTPHeaderField: "Content-Length").flatMap(Int64.init)
         let rangeHeader = http.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased()
+        // 显式声明不支持 Range 时就不必再试分块；没写这个头则保持乐观，
+        // 真正的判定放在第一次分块请求上（拿到 200 就回退顺序下载）。
         let explicitlyUnitRangeable = rangeHeader != nil && rangeHeader?.contains("bytes") == false
         return ResourceInfo(totalSize: length, supportsRanges: length != nil && !explicitlyUnitRangeable)
     }
 
     private func rangedProbe(_ url: URL) async throws -> ResourceInfo {
         var request = URLRequest(url: url)
-        request.timeoutInterval = min(options.requestTimeout, 10)
         request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         applyCommonHeaders(to: &request)
 
@@ -558,6 +121,7 @@ final class ByteRangeTransport: @unchecked Sendable {
         return ResourceInfo(totalSize: length, supportsRanges: false)
     }
 
+    /// 从 `Content-Range: bytes 0-0/123456` 里取出总长度。
     private static func totalSize(fromContentRange response: HTTPURLResponse) -> Int64? {
         guard let value = response.value(forHTTPHeaderField: "Content-Range"),
               let slash = value.lastIndex(of: "/") else { return nil }
@@ -566,8 +130,15 @@ final class ByteRangeTransport: @unchecked Sendable {
         return Int64(tail)
     }
 
-    // MARK: - 跨 CDN 高并发流式分片下载
+    // MARK: - 分块并发下载
 
+    /// 把 `urls` 指向的资源并发分块下载到 `destination`（支持按分片下标真正断点续传）。
+    ///
+    /// - Parameters:
+    ///   - totalSize: 已知的资源总字节数，文件会预先按这个长度落盘。
+    ///   - completedChunks: 之前已成功落盘的分片下标集合（续传时直接跳过）。
+    ///   - onChunkCompleted: 每完成一个分片回调下标，供上层原子持久化。
+    ///   - onBytes: 累计已接收字节的回调，可能被多个 worker 并发触发（内部已做节流）。
     func download(urls: [URL],
                   to destination: URL,
                   totalSize: Int64,
@@ -597,7 +168,7 @@ final class ByteRangeTransport: @unchecked Sendable {
             }
         }
 
-        let rankedURLs = DownloadPlanner.rankCDNURLs(urls)
+        let orderedURLs = DASHStreamEngine.shared.prioritize(urls)
         var initialBytes: Int64 = 0
         var pending: [(index: Int, chunk: Chunk)] = []
         pending.reserveCapacity(chunks.count)
@@ -614,37 +185,35 @@ final class ByteRangeTransport: @unchecked Sendable {
         guard !pending.isEmpty else { return }
 
         let limiter = options.speedLimit.map { SpeedLimiter(limit: $0) }
-        let maxInFlight = min(options.concurrency, pending.count)
-
         try await withThrowingTaskGroup(of: Void.self) { group in
             var next = 0
+            let inFlight = min(options.concurrency, pending.count)
 
-            while next < maxInFlight {
+            while next < inFlight {
                 let item = pending[next]
                 next += 1
                 group.addTask { [self] in
-                    try await fetchStreaming(item.chunk,
-                                             chunkIndex: item.index,
-                                             urls: rankedURLs,
-                                             descriptor: descriptor,
-                                             counter: counter,
-                                             limiter: limiter,
-                                             allowFullResponse: chunks.count == 1)
+                    try await fetch(item.chunk,
+                                    urls: orderedURLs,
+                                    descriptor: descriptor,
+                                    counter: counter,
+                                    limiter: limiter,
+                                    allowFullResponse: chunks.count == 1)
                     onChunkCompleted?(item.index)
                 }
             }
+            // 每完成一块就补一块，保持固定并发度
             while let _ = try await group.next() {
                 guard next < pending.count else { continue }
                 let item = pending[next]
                 next += 1
                 group.addTask { [self] in
-                    try await fetchStreaming(item.chunk,
-                                             chunkIndex: item.index,
-                                             urls: rankedURLs,
-                                             descriptor: descriptor,
-                                             counter: counter,
-                                             limiter: limiter,
-                                             allowFullResponse: chunks.count == 1)
+                    try await fetch(item.chunk,
+                                    urls: orderedURLs,
+                                    descriptor: descriptor,
+                                    counter: counter,
+                                    limiter: limiter,
+                                    allowFullResponse: chunks.count == 1)
                     onChunkCompleted?(item.index)
                 }
             }
@@ -652,15 +221,13 @@ final class ByteRangeTransport: @unchecked Sendable {
         counter.flush()
     }
 
-    /// 顺序下载兜底（不支持 Range 的 CDN）。
+    /// 顺序下载（服务器不支持 Range 时的兜底）。交给 URLSession 直接落盘，不进内存。
     func downloadSequentially(urls: [URL], to destination: URL) async throws {
-        let ranked = DownloadPlanner.rankCDNURLs(urls)
         var lastError: Error?
-        for url in ranked {
+        for url in urls {
             try Task.checkCancellation()
             do {
                 var request = URLRequest(url: url)
-                request.timeoutInterval = options.requestTimeout
                 applyCommonHeaders(to: &request)
                 let (temporaryURL, response) = try await session.download(for: request)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? -1
@@ -673,22 +240,20 @@ final class ByteRangeTransport: @unchecked Sendable {
             } catch let urlError as URLError where urlError.code == .cancelled {
                 throw CancellationError()
             } catch {
-                CDNHealthTracker.shared.recordFailure(url: url)
                 lastError = error
             }
         }
         throw lastError ?? DownloadError.unknownResourceSize
     }
 
-    // MARK: - 单分片流式拉取（精确 cursor 断点续传 + CDN 健康度调度）
+    // MARK: - 单块传输
 
-    private func fetchStreaming(_ chunk: Chunk,
-                                chunkIndex: Int,
-                                urls: [URL],
-                                descriptor: Int32,
-                                counter: ByteCounter,
-                                limiter: SpeedLimiter?,
-                                allowFullResponse: Bool) async throws {
+    private func fetch(_ chunk: Chunk,
+                       urls: [URL],
+                       descriptor: Int32,
+                       counter: ByteCounter,
+                       limiter: SpeedLimiter?,
+                       allowFullResponse: Bool) async throws {
         guard !urls.isEmpty else { throw DownloadError.unknownResourceSize }
 
         var attempt = 0
@@ -696,45 +261,59 @@ final class ByteRangeTransport: @unchecked Sendable {
 
         while cursor <= chunk.end {
             try Task.checkCancellation()
-            let url = CDNHealthTracker.shared.pickURL(from: urls, chunkIndex: chunkIndex, attempt: attempt)
-            var request = URLRequest(url: url)
-            request.timeoutInterval = options.requestTimeout
-            applyCommonHeaders(to: &request)
-            request.setValue("bytes=\(cursor)-\(chunk.end)", forHTTPHeaderField: "Range")
-
-            let worker = StreamingChunkTask(
-                descriptor: descriptor,
-                startOffset: cursor,
-                endOffset: chunk.end,
-                allowFullResponse: cursor == 0 && allowFullResponse,
-                counter: counter,
-                limiter: limiter
-            )
-
+            // 备用地址轮换：第 n 次重试就换第 n 个地址
+            let url = urls[attempt % urls.count]
             do {
-                let (written, elapsed) = try await worker.run(request: request, allowsCellular: options.allowsCellular)
-                if written <= 0 {
+                let (data, response) = try await requestBytes(
+                    from: url,
+                    range: "\(cursor)-\(chunk.end)",
+                    allowFullResponse: cursor == 0 && allowFullResponse
+                )
+                guard !data.isEmpty else {
+                    // 空响应：已经在区间之外说明本来就没有更多数据了
                     if cursor > chunk.end { return }
-                    throw DownloadError.http(-1)
+                    throw DownloadError.http(response.statusCode)
                 }
-                CDNHealthTracker.shared.recordSuccess(url: url, bytes: written, elapsed: elapsed)
-                cursor += written
+                let maxWritable = Int(chunk.end - cursor + 1)
+                let slice = data.count > maxWritable ? data.prefix(maxWritable) : data[...]
+
+                try Self.write(descriptor: descriptor, data: Data(slice), offset: cursor)
+                cursor += Int64(slice.count)
+                counter.add(Int64(slice.count))
+                if let limiter { await limiter.consume(Int64(slice.count)) }
                 attempt = 0
             } catch is CancellationError {
                 throw CancellationError()
             } catch let urlError as URLError where urlError.code == .cancelled {
                 throw CancellationError()
             } catch {
-                // 失败前已流式落盘的字节直接保留，下次重试从精确 cursor 接着拉并切换健康 CDN
-                cursor += worker.writtenBytes
                 if Self.isFatal(error) { throw error }
-                CDNHealthTracker.shared.recordFailure(url: url)
                 attempt += 1
                 guard attempt <= options.maxRetries else { throw error }
-                let delay = min(options.retryBackoff * pow(1.7, Double(attempt - 1)), 8.0)
+                let delay = options.retryBackoff * pow(2, Double(attempt - 1))
                 try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
         }
+    }
+
+    private func requestBytes(from url: URL,
+                              range: String?,
+                              allowFullResponse: Bool) async throws -> (Data, HTTPURLResponse) {
+        var request = URLRequest(url: url)
+        applyCommonHeaders(to: &request)
+        if let range {
+            request.setValue("bytes=\(range)", forHTTPHeaderField: "Range")
+        }
+        // 交由 CFNetwork 原生落盘下载到临时文件，彻底消除逐字节 async 迭代的性能瓶颈与 OOM 风险
+        let (tempURL, response) = try await session.download(for: request)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        guard let http = response as? HTTPURLResponse else { throw DownloadError.http(-1) }
+        guard (200..<300).contains(http.statusCode) else { throw DownloadError.http(http.statusCode) }
+        guard http.statusCode == 206 || (http.statusCode == 200 && allowFullResponse) else {
+            throw DownloadError.rangeUnsupported
+        }
+        let data = try Data(contentsOf: tempURL, options: .mappedIfSafe)
+        return (data, http)
     }
 
     private func applyCommonHeaders(to request: inout URLRequest) {
@@ -745,6 +324,7 @@ final class ByteRangeTransport: @unchecked Sendable {
         }
     }
 
+    /// 重试也救不回来的错误，直接往上抛。
     private static func isFatal(_ error: Error) -> Bool {
         guard let downloadError = error as? DownloadError else { return false }
         switch downloadError {
@@ -755,7 +335,7 @@ final class ByteRangeTransport: @unchecked Sendable {
         }
     }
 
-    // MARK: - 分块规划
+    // MARK: - 写入
 
     private struct Chunk: Sendable {
         let start: Int64
@@ -763,8 +343,11 @@ final class ByteRangeTransport: @unchecked Sendable {
     }
 
     private static func makeChunks(totalSize: Int64, chunkSize: Int64, desiredCount: Int) -> [Chunk] {
-        guard totalSize > 0 else { return [] }
-        // 保证文件够大时至少切出 desiredCount 块以充分利用多 CDN；下限 256 KB
+        guard totalSize > 0, chunkSize > 0 else { return [] }
+
+        // 小文件如果按固定分块切，会出现「整条流只有一块」的情况，
+        // 那样并发度再高也只有一条连接在跑。这里按目标并发数反推分块大小，
+        // 保证文件够大时至少能切出 desiredCount 块；下限 256 KB 避免请求碎片化。
         var effectiveSize = chunkSize
         if desiredCount > 1 {
             let ideal = totalSize / Int64(desiredCount)
@@ -782,10 +365,35 @@ final class ByteRangeTransport: @unchecked Sendable {
         }
         return chunks
     }
+
+    /// 用 pwrite 写到指定偏移。不同偏移之间是线程安全的，所以多个 worker 可以共用同一个 fd。
+    private static func write(descriptor: Int32, data: Data, offset: Int64) throws {
+        try data.withUnsafeBytes { buffer in
+            guard let base = buffer.baseAddress else { return }
+            var written = 0
+            while written < buffer.count {
+                let result = pwrite(descriptor,
+                                    base.advanced(by: written),
+                                    buffer.count - written,
+                                    off_t(offset) + off_t(written))
+                if result < 0 {
+                    throw DownloadError.writeFailed(String(cString: strerror(errno)))
+                }
+                if result == 0 {
+                    throw DownloadError.writeFailed("磁盘写入返回 0 字节")
+                }
+                written += result
+            }
+        }
+    }
 }
 
-// MARK: - 进度计数（每包实时上报 + 0.12s 顺滑节流）
+// MARK: - 进度计数
 
+/// 并发安全的字节计数与节流回调。
+///
+/// 8 个 worker 每 4 MB 就回调一次会把手 UI 刷爆，所以这里按 0.2 秒节流，
+/// 节流窗口之外的那一次一定会在最后一次调用里补上。
 private final class ByteCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var received: Int64 = 0
@@ -801,7 +409,7 @@ private final class ByteCounter: @unchecked Sendable {
         lock.lock()
         received += delta
         let now = Date().timeIntervalSinceReferenceDate
-        let shouldEmit = now - lastEmit >= 0.12
+        let shouldEmit = now - lastEmit >= 0.2
         if shouldEmit { lastEmit = now }
         let value = received
         lock.unlock()
@@ -816,6 +424,7 @@ private final class ByteCounter: @unchecked Sendable {
 
 // MARK: - 限速
 
+/// 平均速率限速器：按「已发送字节 / 限额」算出应该花掉的时间，快了就补睡。
 private final class SpeedLimiter: @unchecked Sendable {
     private let limit: Int64
     private let startedAt = Date()
@@ -828,6 +437,7 @@ private final class SpeedLimiter: @unchecked Sendable {
 
     func consume(_ bytes: Int64) async {
         let sent = record(bytes)
+
         let expected = Double(sent) / Double(limit)
         let actual = Date().timeIntervalSince(startedAt)
         let deficit = expected - actual
@@ -836,6 +446,7 @@ private final class SpeedLimiter: @unchecked Sendable {
         }
     }
 
+    /// 加锁的部分单独拆成同步方法：NSLock 不能在异步上下文里直接 lock/unlock。
     private func record(_ bytes: Int64) -> Int64 {
         lock.lock()
         defer { lock.unlock() }
