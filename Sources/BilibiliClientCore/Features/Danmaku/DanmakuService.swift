@@ -30,12 +30,34 @@ enum DanmakuService {
 
         // 放到后台线程解析 XML，避免高密度弹幕阻塞主线程导致画面掉帧
         return await Task.detached(priority: .userInitiated) {
-            let parser = XMLParser(data: data)
-            let delegate = DanmakuXMLParserDelegate()
-            parser.delegate = delegate
-            parser.parse()
-            return delegate.items.sorted { $0.time < $1.time }
+            Self.parseXML(data)
         }.value
+    }
+
+    /// 同步抓取原始弹幕 XML（供离线下载缓存与 ASS 导出复用）。
+    static func fetchRawXML(cid: Int) async throws -> Data {
+        guard let url = URL(string: "https://comment.bilibili.com/\(cid).xml") else {
+            throw APIError.invalidResponse
+        }
+        var request = URLRequest(url: url)
+        request.setValue(APIConstants.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(APIConstants.referer, forHTTPHeaderField: "Referer")
+        request.timeoutInterval = 15
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            throw APIError.http((response as? HTTPURLResponse)?.statusCode ?? -1)
+        }
+        return data
+    }
+
+    /// 解析 B 站弹幕 XML 原始字节（供在线与离线播放共用）。
+    static func parseXML(_ data: Data) -> [DanmakuItem] {
+        let parser = XMLParser(data: data)
+        let delegate = DanmakuXMLParserDelegate()
+        parser.delegate = delegate
+        parser.parse()
+        return delegate.items.sorted { $0.time < $1.time }
     }
 
     /// 发送一条视频弹幕（需要已登录，`csrf` = `bili_jct`）。

@@ -1,29 +1,54 @@
 import AVFoundation
 import AVKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
-/// 本地已缓存的离线视频文件条目。
+/// 独立遗留文件条目（兼容展示此前未写入 manifest 的纯 MP4 文件）。
 struct OfflineVideoItem: Identifiable, Hashable {
     let url: URL
     let title: String
     let fileSize: Int64
     let modifiedAt: Date
-
     var id: URL { url }
 }
 
-/// 「我的 → 离线缓存」：管理已下载到本地的离线 MP4 视频，支持零网络原生播放与空间清理。
-struct OfflineCacheView: View {
-    @State private var items: [OfflineVideoItem] = []
-    @State private var playingItem: OfflineVideoItem?
-    @State private var showClearConfirm = false
-    @State private var deleteError: String?
+private enum OfflinePlayTarget: Identifiable {
+    case managed(DownloadTaskRecord, URL)
+    case legacy(OfflineVideoItem)
 
-    private static let sizeFormatter: ByteCountFormatter = {
-        let f = ByteCountFormatter()
-        f.countStyle = .file
-        return f
-    }()
+    var id: String {
+        switch self {
+        case .managed(let task, _): return "managed:\(task.id)"
+        case .legacy(let item): return "legacy:\(item.url.path)"
+        }
+    }
+
+    var url: URL {
+        switch self {
+        case .managed(_, let url): return url
+        case .legacy(let item): return item.url
+        }
+    }
+}
+
+/// 「我的 → 离线缓存」升级版：**完整下载中心**（正在下载 / 已完成 + 并发控制 + 断点续传 + `.ass` 弹幕与 `.srt` 字幕导出 + 离线弹幕/字幕/章节播放器）。
+struct OfflineCacheView: View {
+    @ObservedObject private var manager = DownloadManager.shared
+    @State private var tab: CenterTab = .completed
+    @State private var legacyItems: [OfflineVideoItem] = []
+    @State private var playingTarget: OfflinePlayTarget?
+    @State private var showClearConfirm = false
+    @State private var actionNotice: String?
+
+    private enum CenterTab: Int, CaseIterable, Identifiable {
+        case active = 0
+        case completed = 1
+        var id: Int { rawValue }
+    }
 
     private static let dateFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -31,43 +56,20 @@ struct OfflineCacheView: View {
         return f
     }()
 
-    private var totalBytes: Int64 {
-        items.reduce(0) { $0 + $1.fileSize }
-    }
+    private var activeTasks: [DownloadTaskRecord] { manager.activeTasks }
+    private var completedTasks: [DownloadTaskRecord] { manager.completedTasks }
+    private var totalLegacyBytes: Int64 { legacyItems.reduce(0) { $0 + $1.fileSize } }
+    private var totalCompletedBytes: Int64 { manager.totalCompletedBytes + totalLegacyBytes }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if !items.isEmpty {
-                    HStack {
-                        Label("已缓存 \(items.count) 个视频 · 共 \(Self.sizeFormatter.string(fromByteCount: totalBytes))",
-                              systemImage: "internaldrive")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                        Spacer()
-                        Button("全部清空", role: .destructive) {
-                            showClearConfirm = true
-                        }
-                        .font(.caption.weight(.medium))
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.red)
-                    }
-                    .padding(.horizontal, 4)
+            VStack(alignment: .leading, spacing: 14) {
+                headerBar
 
-                    LazyVStack(spacing: 10) {
-                        ForEach(items) { item in
-                            offlineRow(item)
-                        }
-                    }
+                if tab == .active {
+                    activeSection
                 } else {
-                    ContentUnavailableView(
-                        "暂无离线缓存视频",
-                        systemImage: "arrow.down.circle",
-                        description: Text("在任意视频详情页点击「下载」缓存后，可在这里随时离线观看")
-                    )
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 64)
+                    completedSection
                 }
             }
             .contentWidth()
@@ -78,64 +80,384 @@ struct OfflineCacheView: View {
             .padding(20)
             #endif
         }
-        .feedRefreshable { await refreshList() }
-        .task { await refreshList() }
-        .confirmationDialog("清空全部离线缓存视频？",
+        .overlay(alignment: .bottom) {
+            if let text = actionNotice {
+                Text(text)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .biliGlass(Capsule(), interactive: false)
+                    .padding(.bottom, 18)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .feedRefreshable { await refreshLegacyFiles() }
+        .task {
+            if !activeTasks.isEmpty {
+                tab = .active
+            }
+            await refreshLegacyFiles()
+        }
+        .confirmationDialog("清空全部已完成下载？",
                             isPresented: $showClearConfirm,
                             titleVisibility: .visible) {
-            Button("全部删除（\(Self.sizeFormatter.string(fromByteCount: totalBytes))）", role: .destructive) {
-                clearAll()
+            Button("全部删除（\(DownloadFormat.size(totalCompletedBytes))）", role: .destructive) {
+                clearAllCompleted()
             }
             Button("取消", role: .cancel) {}
         }
-        .alert("操作失败", isPresented: Binding(
-            get: { deleteError != nil },
-            set: { if !$0 { deleteError = nil } }
-        )) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text(deleteError ?? "")
-        }
         #if os(iOS)
-        .fullScreenCover(item: $playingItem) { item in
-            OfflineNativePlayer(url: item.url)
+        .fullScreenCover(item: $playingTarget) { target in
+            OfflineNativePlayer(target: target)
                 .ignoresSafeArea()
         }
         #else
-        .sheet(item: $playingItem) { item in
-            OfflineNativePlayer(url: item.url)
-                .frame(minWidth: 760, minHeight: 460)
+        .sheet(item: $playingTarget) { target in
+            OfflineNativePlayer(target: target)
+                .frame(minWidth: 820, minHeight: 500)
         }
         #endif
     }
 
-    private func offlineRow(_ item: OfflineVideoItem) -> some View {
+    // MARK: - 顶部控制栏
+
+    private var headerBar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Picker("下载列表", selection: $tab) {
+                    Text(activeTasks.isEmpty ? "正在下载" : "正在下载（\(activeTasks.count)）")
+                        .tag(CenterTab.active)
+                    let doneCount = completedTasks.count + legacyItems.count
+                    Text(doneCount == 0 ? "已完成" : "已完成（\(doneCount)）")
+                        .tag(CenterTab.completed)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 320)
+
+                Spacer()
+
+                Menu {
+                    if !activeTasks.isEmpty {
+                        Button("全部开始 / 恢复", systemImage: "play.fill") {
+                            manager.resumeAll()
+                        }
+                        Button("全部暂停", systemImage: "pause.fill") {
+                            manager.pauseAll()
+                        }
+                        Divider()
+                    }
+                    Menu("同时下载任务数（当前 \(manager.preferences.maxConcurrentTasks)）") {
+                        ForEach(1...4, id: \.self) { count in
+                            Button {
+                                manager.preferences.maxConcurrentTasks = count
+                            } label: {
+                                if manager.preferences.maxConcurrentTasks == count {
+                                    Label("\(count) 个并发任务", systemImage: "checkmark")
+                                } else {
+                                    Text("\(count) 个并发任务")
+                                }
+                            }
+                        }
+                    }
+                    #if os(iOS)
+                    Toggle("允许蜂窝网络下载", isOn: $manager.preferences.allowsCellular)
+                    #endif
+                    Toggle("同步导出 .ass / .srt 到视频旁", isOn: $manager.preferences.exportSidecarsBesideVideo)
+                    if (completedTasks.count + legacyItems.count) > 0 {
+                        Divider()
+                        Button("清空已完成缓存", systemImage: "trash", role: .destructive) {
+                            showClearConfirm = true
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("下载中心设置")
+            }
+
+            HStack(spacing: 12) {
+                if tab == .active {
+                    if manager.totalActiveSpeed > 0 {
+                        Label("总速度 \(DownloadFormat.speed(manager.totalActiveSpeed)) · 运行中 \(manager.runningCount)/\(manager.preferences.maxConcurrentTasks)",
+                              systemImage: "arrow.down.circle.fill")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.accentColor)
+                            .monospacedDigit()
+                    } else {
+                        Label("并发上限 \(manager.preferences.maxConcurrentTasks) · 支持断点续传",
+                              systemImage: "internaldrive")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Label("已缓存 \(completedTasks.count + legacyItems.count) 个视频 · 共 \(DownloadFormat.size(totalCompletedBytes))",
+                          systemImage: "internaldrive")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 2)
+        }
+    }
+
+    // MARK: - 正在下载队列
+
+    @ViewBuilder
+    private var activeSection: some View {
+        if activeTasks.isEmpty {
+            ContentUnavailableView(
+                "当前没有下载任务",
+                systemImage: "arrow.down.circle",
+                description: Text("在任意视频详情页点击「下载」，或在收藏夹/稍后再看一键缓存")
+            )
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 64)
+        } else {
+            LazyVStack(spacing: 10) {
+                ForEach(activeTasks) { task in
+                    activeTaskRow(task)
+                }
+            }
+        }
+    }
+
+    private func activeTaskRow(_ task: DownloadTaskRecord) -> some View {
+        HStack(spacing: 12) {
+            thumbnailView(for: task)
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text(task.request.displayName)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+
+                HStack(spacing: 6) {
+                    tagChip(task.status.label, color: statusColor(task.status))
+                    if let q = task.qualityName { tagChip(q, color: .secondary) }
+                    if let c = task.resolvedCodecName { tagChip(c, color: .secondary) }
+                    if task.includeDanmaku { tagChip("弹幕", color: .blue) }
+                    if task.includeSubtitles { tagChip("字幕", color: .purple) }
+                }
+
+                ProgressView(value: task.fraction)
+                    .progressViewStyle(.linear)
+
+                HStack(spacing: 8) {
+                    if task.bytesTotal > 0 {
+                        Text("\(DownloadFormat.size(task.bytesReceived)) / \(DownloadFormat.size(task.bytesTotal))")
+                    } else {
+                        Text(task.statusDetail ?? task.status.label)
+                    }
+                    if task.status == .downloading, let speed = manager.activeSpeeds[task.id] {
+                        Text(DownloadFormat.speed(speed))
+                        if let eta = manager.activeETAs[task.id] {
+                            Text(DownloadFormat.remaining(eta))
+                        }
+                    }
+                    Spacer()
+                    Text("\(Int((task.fraction * 100).rounded()))%")
+                }
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+            }
+
+            VStack(spacing: 6) {
+                if task.status.isActive {
+                    Button {
+                        manager.pause(id: task.id)
+                    } label: {
+                        Image(systemName: "pause.fill")
+                            .frame(width: 32, height: 32)
+                            .background(Color.primary.opacity(0.08), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("暂停")
+                } else {
+                    Button {
+                        manager.resume(id: task.id)
+                    } label: {
+                        Image(systemName: "play.fill")
+                            .frame(width: 32, height: 32)
+                            .background(Color.accentColor.opacity(0.16), in: Circle())
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("继续")
+                }
+
+                Button {
+                    manager.deleteTask(id: task.id)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("删除任务")
+            }
+        }
+        .padding(12)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    // MARK: - 已完成离线列表
+
+    @ViewBuilder
+    private var completedSection: some View {
+        if completedTasks.isEmpty && legacyItems.isEmpty {
+            ContentUnavailableView(
+                "暂无离线缓存视频",
+                systemImage: "arrow.down.circle",
+                description: Text("在任意视频详情页点击「下载」缓存后，可在这里随时离线观看")
+            )
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 64)
+        } else {
+            LazyVStack(spacing: 10) {
+                ForEach(completedTasks) { task in
+                    completedTaskRow(task)
+                }
+                ForEach(legacyItems) { item in
+                    legacyRow(item)
+                }
+            }
+        }
+    }
+
+    private func completedTaskRow(_ task: DownloadTaskRecord) -> some View {
         HStack(spacing: 12) {
             Button {
-                playingItem = item
+                if let url = DownloadManager.resolvedVideoURL(for: task) {
+                    playingTarget = .managed(task, url)
+                } else {
+                    showNotice("视频文件已被移动或删除")
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    thumbnailView(for: task)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(task.request.displayName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+
+                        HStack(spacing: 6) {
+                            if let owner = task.request.ownerName, !owner.isEmpty {
+                                Text(owner).lineLimit(1)
+                            }
+                            if let q = task.qualityName { tagChip(q, color: .secondary) }
+                            if let c = task.resolvedCodecName { tagChip(c, color: .secondary) }
+                            if task.hasDanmaku { tagChip("弹幕", color: .blue) }
+                            if !task.subtitles.isEmpty { tagChip("字幕", color: .purple) }
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+
+                        HStack(spacing: 10) {
+                            Text(DownloadFormat.size(task.fileSize))
+                            Text(Self.dateFormatter.string(from: task.completedAt ?? task.updatedAt))
+                            if task.lastPlaybackSeconds >= 5 {
+                                Text("看到 \(Formatters.duration(Int(task.lastPlaybackSeconds)))")
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Menu {
+                if let videoURL = DownloadManager.resolvedVideoURL(for: task) {
+                    ShareLink(item: videoURL) {
+                        Label("分享 / 导出视频 MP4", systemImage: "square.and.arrow.up")
+                    }
+                    Button(revealTitle, systemImage: "folder") {
+                        reveal(videoURL)
+                    }
+                }
+                if task.hasDanmaku, let assURL = manager.exportASSURL(for: task) {
+                    Divider()
+                    ShareLink(item: assURL) {
+                        Label("导出 .ass 弹幕（IINA/VLC/Infuse）", systemImage: "text.bubble")
+                    }
+                    #if os(macOS)
+                    Button("在访达显示 .ass 弹幕", systemImage: "doc.text") {
+                        reveal(assURL)
+                    }
+                    #endif
+                }
+                if !task.subtitles.isEmpty {
+                    Divider()
+                    ForEach(task.subtitles) { sub in
+                        if let srtURL = manager.exportSRTURL(for: task, subtitle: sub) {
+                            ShareLink(item: srtURL) {
+                                Label("导出 .srt 字幕（\(sub.lanDoc)）", systemImage: "captions.bubble")
+                            }
+                        }
+                    }
+                }
+                Divider()
+                Button("删除离线缓存", systemImage: "trash", role: .destructive) {
+                    if case .managed(let current, _) = playingTarget, current.id == task.id {
+                        playingTarget = nil
+                    }
+                    withAnimation(.snappy(duration: 0.2)) {
+                        manager.deleteTask(id: task.id)
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("更多操作")
+        }
+        .padding(12)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func legacyRow(_ item: OfflineVideoItem) -> some View {
+        HStack(spacing: 12) {
+            Button {
+                playingTarget = .legacy(item)
             } label: {
                 HStack(spacing: 12) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .fill(Color.accentColor.opacity(0.14))
-                            .frame(width: 56, height: 42)
+                            .frame(width: 84, height: 52)
                         Image(systemName: "play.fill")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Color.accentColor)
                     }
-
                     VStack(alignment: .leading, spacing: 4) {
                         Text(item.title)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(2)
-                            .multilineTextAlignment(.leading)
                         HStack(spacing: 10) {
-                            Text(Self.sizeFormatter.string(fromByteCount: item.fileSize))
+                            Text(DownloadFormat.size(item.fileSize))
                             Text(Self.dateFormatter.string(from: item.modifiedAt))
+                            tagChip("本地文件", color: .secondary)
                         }
-                        .font(.caption2)
-                        .monospacedDigit()
+                        .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 4)
@@ -145,24 +467,109 @@ struct OfflineCacheView: View {
             .buttonStyle(.plain)
 
             Button {
-                delete(item)
+                deleteLegacy(item)
             } label: {
                 Image(systemName: "trash")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 34, height: 34)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("删除离线视频 \(item.title)")
+            .accessibilityLabel("删除 \(item.title)")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(12)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    private func refreshList() async {
+    // MARK: - 视觉辅助
+
+    @ViewBuilder
+    private func thumbnailView(for task: DownloadTaskRecord) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.accentColor.opacity(0.14))
+            if let coverFile = DownloadManager.coverURL(for: task),
+               let img = loadLocalImage(coverFile) {
+                img
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else if let remote = task.request.coverURL, !remote.isEmpty,
+                      let remoteURL = Formatters.https(remote) {
+                RemoteImage(url: remoteURL, variant: .card)
+            } else {
+                Image(systemName: "play.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+            }
+        }
+        .frame(width: 88, height: 54)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func loadLocalImage(_ url: URL) -> Image? {
+        #if os(macOS)
+        guard let ns = NSImage(contentsOf: url) else { return nil }
+        return Image(nsImage: ns)
+        #else
+        guard let ui = UIImage(contentsOfFile: url.path) else { return nil }
+        return Image(uiImage: ui)
+        #endif
+    }
+
+    private func tagChip(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.12), in: Capsule(style: .continuous))
+    }
+
+    private func statusColor(_ status: DownloadTaskStatus) -> Color {
+        switch status {
+        case .completed: return .green
+        case .failed: return .orange
+        case .paused: return .secondary
+        case .queued, .preparing, .downloading, .muxing: return .accentColor
+        }
+    }
+
+    private var revealTitle: String {
+        #if os(macOS)
+        "在访达中显示"
+        #else
+        "在「文件」中查看"
+        #endif
+    }
+
+    private func reveal(_ url: URL) {
+        #if os(macOS)
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+        #else
+        let folder = url.deletingLastPathComponent()
+        let encoded = folder.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? folder.path
+        if let filesURL = URL(string: "shareddocuments://\(encoded)") {
+            UIApplication.shared.open(filesURL)
+        }
+        #endif
+    }
+
+    private func showNotice(_ text: String) {
+        withAnimation(.snappy(duration: 0.2)) { actionNotice = text }
+        Task {
+            try? await Task.sleep(for: .seconds(2.2))
+            withAnimation(.snappy(duration: 0.2)) {
+                if actionNotice == text { actionNotice = nil }
+            }
+        }
+    }
+
+    // MARK: - 遗留纯 MP4 发现与清理
+
+    private func refreshLegacyFiles() async {
         let dir = DownloadOptions.defaultOutputDirectory
+        let managedNames = Set(manager.tasks.compactMap(\.videoFileName))
         let list = await Task.detached(priority: .userInitiated) { () -> [OfflineVideoItem] in
             let fm = FileManager.default
             guard let urls = try? fm.contentsOfDirectory(
@@ -174,23 +581,26 @@ struct OfflineCacheView: View {
             }
             let mediaExts: Set<String> = ["mp4", "mov", "m4v"]
             return urls.compactMap { url in
-                guard mediaExts.contains(url.pathExtension.lowercased()) else { return nil }
+                guard mediaExts.contains(url.pathExtension.lowercased()),
+                      !managedNames.contains(url.lastPathComponent) else { return nil }
                 let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-                let size = Int64(values?.fileSize ?? 0)
-                let date = values?.contentModificationDate ?? .distantPast
-                let title = url.deletingPathExtension().lastPathComponent
-                return OfflineVideoItem(url: url, title: title, fileSize: size, modifiedAt: date)
+                return OfflineVideoItem(
+                    url: url,
+                    title: url.deletingPathExtension().lastPathComponent,
+                    fileSize: Int64(values?.fileSize ?? 0),
+                    modifiedAt: values?.contentModificationDate ?? .distantPast
+                )
             }.sorted { $0.modifiedAt > $1.modifiedAt }
         }.value
         withAnimation(.snappy(duration: 0.2)) {
-            items = list
+            legacyItems = list
         }
     }
 
-    private func delete(_ item: OfflineVideoItem) {
+    private func deleteLegacy(_ item: OfflineVideoItem) {
         let url = item.url
         Task {
-            let errorMessage = await Task.detached(priority: .userInitiated) { () -> String? in
+            let err = await Task.detached(priority: .userInitiated) { () -> String? in
                 do {
                     #if os(macOS)
                     try FileManager.default.trashItem(at: url, resultingItemURL: nil)
@@ -202,97 +612,287 @@ struct OfflineCacheView: View {
                     return error.localizedDescription
                 }
             }.value
-            if let errorMessage {
-                deleteError = errorMessage
+            if let err {
+                showNotice("删除失败：\(err)")
                 return
             }
-            if playingItem?.id == item.id {
-                playingItem = nil
+            if case .legacy(let current) = playingTarget, current.id == item.id {
+                playingTarget = nil
             }
             withAnimation(.snappy(duration: 0.2)) {
-                items.removeAll { $0.id == item.id }
+                legacyItems.removeAll { $0.id == item.id }
             }
         }
     }
 
-    private func clearAll() {
-        let targets = items
+    private func clearAllCompleted() {
+        manager.clearCompleted()
+        let targets = legacyItems
         Task {
-            let failedURLs = await Task.detached(priority: .userInitiated) { () -> Set<URL> in
-                var failed = Set<URL>()
+            await Task.detached(priority: .userInitiated) {
                 for item in targets {
-                    do {
-                        #if os(macOS)
-                        try FileManager.default.trashItem(at: item.url, resultingItemURL: nil)
-                        #else
-                        try FileManager.default.removeItem(at: item.url)
-                        #endif
-                    } catch {
-                        failed.insert(item.url)
-                    }
+                    #if os(macOS)
+                    try? FileManager.default.trashItem(at: item.url, resultingItemURL: nil)
+                    #else
+                    try? FileManager.default.removeItem(at: item.url)
+                    #endif
                 }
-                return failed
             }.value
-            if let playing = playingItem, !failedURLs.contains(playing.url) {
-                playingItem = nil
-            }
             withAnimation(.snappy(duration: 0.2)) {
-                items.removeAll { !failedURLs.contains($0.url) }
-            }
-            if !failedURLs.isEmpty {
-                deleteError = "有 \(failedURLs.count) 个文件删除失败，请稍后重试"
+                legacyItems.removeAll()
             }
         }
     }
 }
 
-/// 100% 原生本地离线视频播放器（支持倍速、画中画、AirPlay 与全屏）。
+// MARK: - 离线原生播放器（支持本地弹幕叠加、本地字幕、章节跳转、断点续播）
+
 private struct OfflineNativePlayer: View {
-    let url: URL
-    @State private var player: AVPlayer?
+    let target: OfflinePlayTarget
+
     @Environment(\.dismiss) private var dismiss
+    @State private var player: AVPlayer?
+    @State private var danmakuEngine = DanmakuEngine()
+    @State private var danmakuEnabled = true
+    @State private var hasDanmaku = false
+    @State private var subtitleCues: [VideoSubtitleCue] = []
+    @State private var selectedSubtitleID: String?
+    @State private var currentSubtitleText: String?
+    @State private var chapters: [OfflineChapter] = []
+    @State private var timeObserver: Any?
+
+    private var managedTask: DownloadTaskRecord? {
+        if case .managed(let task, _) = target { return task }
+        return nil
+    }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        ZStack {
+            Color.black
+
             if let player {
                 VideoPlayer(player: player)
-                    .onAppear {
-                        PlayerController.shared.pauseIfPlaying()
-                        player.play()
+                    .overlay {
+                        if hasDanmaku && danmakuEnabled {
+                            OfflineDanmakuOverlay(engine: danmakuEngine, player: player, enabled: true)
+                                .allowsHitTesting(false)
+                        }
                     }
-                    .onDisappear { player.pause() }
-            } else {
-                Color.black
+                    .overlay(alignment: .bottom) {
+                        if let text = currentSubtitleText, !text.isEmpty {
+                            Text(text)
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .padding(.bottom, 64)
+                                .allowsHitTesting(false)
+                        }
+                    }
             }
 
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .biliGlass(Circle(), interactive: true)
+            // 顶部浮动控制栏（弹幕/字幕/章节 + 关闭）
+            VStack {
+                HStack(spacing: 10) {
+                    if let task = managedTask {
+                        Text(task.request.displayName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .biliGlass(Capsule(), interactive: false)
+                    }
+                    Spacer()
+
+                    if hasDanmaku {
+                        Button {
+                            danmakuEnabled.toggle()
+                        } label: {
+                            Image(systemName: danmakuEnabled ? "text.bubble.fill" : "text.bubble")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(danmakuEnabled ? Color.accentColor : .white)
+                                .frame(width: 36, height: 36)
+                                .biliGlass(Circle(), interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(danmakuEnabled ? "关闭弹幕" : "开启弹幕")
+                    }
+
+                    if let task = managedTask, !task.subtitles.isEmpty {
+                        Menu {
+                            Button("关闭字幕") {
+                                selectedSubtitleID = nil
+                                subtitleCues = []
+                                currentSubtitleText = nil
+                            }
+                            ForEach(task.subtitles) { sub in
+                                Button(sub.lanDoc) {
+                                    loadSubtitle(task: task, sub: sub)
+                                }
+                            }
+                        } label: {
+                            Image(systemName: selectedSubtitleID != nil ? "captions.bubble.fill" : "captions.bubble")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(selectedSubtitleID != nil ? Color.accentColor : .white)
+                                .frame(width: 36, height: 36)
+                                .biliGlass(Circle(), interactive: true)
+                        }
+                        .accessibilityLabel("离线字幕")
+                    }
+
+                    if !chapters.isEmpty {
+                        Menu {
+                            ForEach(chapters) { ch in
+                                Button("\(Formatters.duration(Int(ch.from)))  \(ch.title)") {
+                                    player?.seek(to: CMTime(seconds: ch.from, preferredTimescale: 600))
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "list.bullet")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 36, height: 36)
+                                .biliGlass(Circle(), interactive: true)
+                        }
+                        .accessibilityLabel("章节跳转")
+                    }
+
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .biliGlass(Circle(), interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityLabel("关闭播放器")
+                }
+                .padding(.horizontal, 16)
+                #if os(iOS)
+                .padding(.top, 52)
+                #else
+                .padding(.top, 14)
+                #endif
+                Spacer()
             }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
-            .accessibilityLabel("关闭播放器")
-            .padding(.horizontal, 16)
-            #if os(iOS)
-            .padding(.top, 52)
-            #else
-            .padding(.top, 14)
-            #endif
         }
         .onAppear {
-            PlayerController.shared.pauseIfPlaying()
-            if player == nil {
-                player = AVPlayer(url: url)
-            }
+            setup()
         }
         .onDisappear {
-            player?.pause()
-            player = nil
+            teardown()
+        }
+    }
+
+    private func setup() {
+        PlayerController.shared.pauseIfPlaying()
+        let avPlayer = AVPlayer(url: target.url)
+        player = avPlayer
+
+        if let task = managedTask {
+            chapters = task.chapters
+            if task.lastPlaybackSeconds >= 5 {
+                let targetTime = CMTime(seconds: task.lastPlaybackSeconds, preferredTimescale: 600)
+                avPlayer.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+            if let xmlURL = DownloadManager.danmakuXMLURL(for: task) {
+                Task.detached(priority: .userInitiated) {
+                    guard let data = try? Data(contentsOf: xmlURL) else { return }
+                    let items = DanmakuService.parseXML(data)
+                    guard !items.isEmpty else { return }
+                    await MainActor.run {
+                        danmakuEngine.load(items)
+                        hasDanmaku = true
+                    }
+                }
+            }
+            if let firstSub = task.subtitles.first {
+                loadSubtitle(task: task, sub: firstSub)
+            }
+        }
+
+        timeObserver = avPlayer.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
+            queue: .main
+        ) { time in
+            MainActor.assumeIsolated {
+                let secs = time.seconds
+                guard secs.isFinite else { return }
+                currentSubtitleText = subtitleCues.isEmpty ? nil : VideoMetaService.activeCueText(in: subtitleCues, at: secs)
+                if let task = managedTask {
+                    DownloadManager.shared.recordOfflineProgress(id: task.id, seconds: secs)
+                }
+            }
+        }
+        avPlayer.play()
+    }
+
+    private func teardown() {
+        if let observer = timeObserver, let player {
+            player.removeTimeObserver(observer)
+        }
+        timeObserver = nil
+        if let task = managedTask, let seconds = player?.currentTime().seconds, seconds.isFinite {
+            DownloadManager.shared.recordOfflineProgress(id: task.id, seconds: seconds)
+        }
+        player?.pause()
+        player = nil
+        danmakuEngine.reset()
+    }
+
+    private func loadSubtitle(task: DownloadTaskRecord, sub: OfflineSubtitleFile) {
+        let jsonURL = DownloadManager.assetDir(for: task.id).appendingPathComponent(sub.jsonFileName)
+        selectedSubtitleID = sub.id
+        Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: jsonURL),
+                  let cues = try? JSONDecoder().decode([VideoSubtitleCue].self, from: data) else { return }
+            await MainActor.run {
+                subtitleCues = cues
+            }
         }
     }
 }
+
+// MARK: - 离线弹幕原生承载桥接（复用现有 DanmakuOverlayView）
+
+#if os(macOS)
+private struct OfflineDanmakuOverlay: NSViewRepresentable {
+    let engine: DanmakuEngine
+    let player: AVPlayer
+    let enabled: Bool
+
+    func makeNSView(context: Context) -> DanmakuOverlayView {
+        let view = DanmakuOverlayView(engine: engine, player: player)
+        view.enabled = enabled
+        return view
+    }
+
+    func updateNSView(_ nsView: DanmakuOverlayView, context: Context) {
+        nsView.player = player
+        nsView.enabled = enabled
+    }
+}
+#else
+private struct OfflineDanmakuOverlay: UIViewRepresentable {
+    let engine: DanmakuEngine
+    let player: AVPlayer
+    let enabled: Bool
+
+    func makeUIView(context: Context) -> DanmakuOverlayView {
+        let view = DanmakuOverlayView(engine: engine, player: player)
+        view.enabled = enabled
+        return view
+    }
+
+    func updateUIView(_ uiView: DanmakuOverlayView, context: Context) {
+        uiView.player = player
+        uiView.enabled = enabled
+    }
+}
+#endif

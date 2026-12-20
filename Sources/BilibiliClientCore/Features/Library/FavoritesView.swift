@@ -124,6 +124,26 @@ struct FavoritesView: View {
                                     .background(Color.accentColor, in: Capsule(style: .continuous))
                             }
                             .buttonStyle(.plain)
+
+                            Button {
+                                let batch = usableMedias.compactMap { media -> (bvid: String, title: String, cover: String?, ownerName: String?, duration: Int?)? in
+                                    guard let bvid = media.bvid, !bvid.isEmpty else { return nil }
+                                    return (bvid: bvid,
+                                            title: media.title ?? "",
+                                            cover: media.cover,
+                                            ownerName: media.upper?.name,
+                                            duration: media.duration)
+                                }
+                                DownloadManager.shared.enqueueBatchFromBvids(batch)
+                            } label: {
+                                Label("全部缓存", systemImage: "arrow.down.circle")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Color.accentColor.opacity(0.12), in: Capsule(style: .continuous))
+                            }
+                            .buttonStyle(.plain)
                             Spacer()
                         }
                         .padding(.bottom, 10)

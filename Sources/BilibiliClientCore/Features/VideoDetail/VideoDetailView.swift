@@ -1348,7 +1348,7 @@ struct VideoDetailView: View {
         return view.cid
     }
 
-    /// 下载入口用的请求描述：跟着当前选中的分P 走。
+    /// 下载入口用的请求描述：跟着当前选中的分P 走，并携带封面/UP/时长供离线元数据展示。
     private func downloadRequest(for view: VideoDetailData.VideoView) -> DownloadRequest {
         let cid = activePageCid
         let page = view.pages?.first { $0.cid == cid }
@@ -1356,7 +1356,11 @@ struct VideoDetailView: View {
                                cid: cid,
                                title: view.title,
                                pageTitle: page?.part,
-                               pageIndex: page?.page)
+                               pageIndex: page?.page,
+                               coverURL: view.pic,
+                               ownerName: view.owner.name,
+                               ownerMid: view.owner.mid,
+                               duration: page?.duration ?? view.duration)
     }
 
     /// 分P选集：标题行 + 可横向滑动的分P卡片列表（点击切换播放）。
@@ -1876,8 +1880,10 @@ struct VideoDetailView: View {
             .hoverScale(scale: 1.06)
             .accessibilityLabel(watchLaterAdded ? "从稍后再看移除" : "加入稍后再看")
 
-            // 下载入口：跟随当前选中的分P
-            DownloadActionItem(request: downloadRequest(for: view))
+            // 下载入口：直连全局下载中心（支持多 P 勾选、合集批量、弹幕/字幕可选）
+            DownloadActionItem(request: downloadRequest(for: view),
+                               pages: view.pages ?? [],
+                               season: view.ugcSeason)
 
             Spacer()
         }

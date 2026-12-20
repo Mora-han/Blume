@@ -37,6 +37,13 @@ struct BiliDownloadEngine: Sendable {
         return plan.qualities
     }
 
+    /// 一次解析同时返回可用清晰度与可用音质（供新版下载弹窗使用，避免重复请求 playurl）。
+    func options(for request: DownloadRequest,
+                 options: DownloadOptions = DownloadOptions()) async throws -> (qualities: [DownloadQuality], audios: [DownloadAudioOption]) {
+        let plan = try await planner.plan(for: request, options: options.normalized())
+        return (plan.qualities, plan.audioOptions)
+    }
+
     // MARK: - 下载
 
     /// 执行一次下载。

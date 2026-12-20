@@ -2,8 +2,8 @@ import Foundation
 
 // MARK: - 请求
 
-/// 一次下载请求的描述。引擎只认这四项，不关心界面怎么拿到它们。
-struct DownloadRequest: Sendable, Equatable {
+/// 一次下载请求的描述。
+struct DownloadRequest: Sendable, Equatable, Codable {
     /// 视频 bvid。
     var bvid: String
     /// 要下载的分P cid。
@@ -14,12 +14,212 @@ struct DownloadRequest: Sendable, Equatable {
     var pageTitle: String?
     /// 分P 序号，从 1 开始（多P 视频才有）。
     var pageIndex: Int?
+    /// 封面图 URL（默认随视频缓存）。
+    var coverURL: String?
+    /// UP 主昵称（用于离线元数据展示）。
+    var ownerName: String?
+    /// UP 主 mid。
+    var ownerMid: Int?
+    /// 视频时长（秒）。
+    var duration: Int?
+
+    init(bvid: String,
+         cid: Int,
+         title: String,
+         pageTitle: String? = nil,
+         pageIndex: Int? = nil,
+         coverURL: String? = nil,
+         ownerName: String? = nil,
+         ownerMid: Int? = nil,
+         duration: Int? = nil) {
+        self.bvid = bvid
+        self.cid = cid
+        self.title = title
+        self.pageTitle = pageTitle
+        self.pageIndex = pageIndex
+        self.coverURL = coverURL
+        self.ownerName = ownerName
+        self.ownerMid = ownerMid
+        self.duration = duration
+    }
+
+    /// 唯一任务 ID（同一视频同一分 P 去重）。
+    var taskID: String { "\(bvid)-\(cid)" }
 
     /// 出现在文件名里的显示名：多P 时带上分P 标题。
     var displayName: String {
         guard let pageTitle, !pageTitle.isEmpty, pageTitle != title else { return title }
         if let pageIndex { return "\(title) - P\(pageIndex) \(pageTitle)" }
         return "\(title) - \(pageTitle)"
+    }
+}
+
+// MARK: - 音质选项
+
+/// 一条可选的音频轨。
+struct DownloadAudioOption: Identifiable, Hashable, Sendable {
+    /// B 站 audio id，例如 30280(192K)、30232(132K)、30216(64K)、30250(杜比)、30251(Hi-Res)。
+    let id: Int
+    let name: String
+    let detail: String
+    let bandwidth: Int
+    let estimatedSize: Int64?
+    let codec: String?
+    let isExotic: Bool
+}
+
+// MARK: - 下载偏好（跨会话持久化记忆）
+
+struct DownloadPreferences: Codable, Sendable, Equatable {
+    /// 上次选定的清晰度 qn；nil = 默认最高兼容档。
+    var preferredQualityID: Int?
+    /// 上次选定的视频编码（rawValue: avc / hevc / av1 / any），默认 avc 兼容性最优。
+    var preferredCodecRaw: String = DownloadOptions.VideoCodecPreference.avc.rawValue
+    /// 上次选定的音质 id；nil = 默认最高兼容码率。
+    var preferredAudioID: Int?
+    /// 是否缓存弹幕（默认关闭，按需开启）。
+    var includeDanmaku: Bool = false
+    /// 是否缓存字幕（默认关闭，按需开启）。
+    var includeSubtitles: Bool = false
+    /// 同时下载的任务数（1...4）。
+    var maxConcurrentTasks: Int = 2
+    /// 是否允许蜂窝网络下载（iOS）。
+    var allowsCellular: Bool = true
+    /// 下载完成后是否同步将 `.ass` / `.srt` 导出到 MP4 同级目录（方便 IINA/VLC/Infuse 直接自动加载）。
+    var exportSidecarsBesideVideo: Bool = false
+
+    var preferredCodec: DownloadOptions.VideoCodecPreference {
+        get { DownloadOptions.VideoCodecPreference(rawValue: preferredCodecRaw) ?? .avc }
+        set { preferredCodecRaw = newValue.rawValue }
+    }
+}
+
+// MARK: - 章节与离线元数据
+
+struct OfflineChapter: Codable, Hashable, Sendable, Identifiable {
+    let id: Int
+    let from: Double
+    let to: Double
+    let title: String
+}
+
+struct OfflineSubtitleFile: Codable, Hashable, Sendable, Identifiable {
+    let lan: String
+    let lanDoc: String
+    /// 相对 `assets/<taskID>/` 的 JSON 文件名。
+    let jsonFileName: String
+    /// 相对 `assets/<taskID>/` 的 SRT 文件名（按需导出）。
+    let srtFileName: String?
+
+    var id: String { lan.isEmpty ? jsonFileName : lan }
+}
+
+/// 随每个下载视频自动落盘的 `meta.json`（默认启用）。
+struct OfflineAssetMeta: Codable, Sendable {
+    let taskID: String
+    let bvid: String
+    let cid: Int
+    let title: String
+    let pageTitle: String?
+    let pageIndex: Int?
+    let ownerName: String?
+    let ownerMid: Int?
+    let duration: Int?
+    let qualityID: Int?
+    let qualityName: String?
+    let codecName: String?
+    let audioName: String?
+    let chapters: [OfflineChapter]
+    let subtitles: [OfflineSubtitleFile]
+    let hasCover: Bool
+    let hasDanmaku: Bool
+    let downloadedAt: Date
+}
+
+// MARK: - 持久化任务记录
+
+enum DownloadTaskStatus: Codable, Equatable, Sendable {
+    case queued
+    case preparing
+    case downloading
+    case muxing
+    case paused
+    case completed
+    case failed(String)
+
+    var isActive: Bool {
+        switch self {
+        case .queued, .preparing, .downloading, .muxing: true
+        case .paused, .completed, .failed: false
+        }
+    }
+
+    var isRunning: Bool {
+        switch self {
+        case .preparing, .downloading, .muxing: true
+        default: false
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .queued: "等待中"
+        case .preparing: "解析中"
+        case .downloading: "下载中"
+        case .muxing: "合流中"
+        case .paused: "已暂停"
+        case .completed: "已完成"
+        case .failed: "失败"
+        }
+    }
+}
+
+struct DownloadTaskRecord: Codable, Identifiable, Sendable, Equatable {
+    let id: String
+    var request: DownloadRequest
+    var qualityID: Int?
+    var qualityName: String?
+    var codecPreferenceRaw: String
+    var resolvedCodecName: String?
+    var audioID: Int?
+    var resolvedAudioName: String?
+    var includeDanmaku: Bool
+    var includeSubtitles: Bool
+
+    var status: DownloadTaskStatus
+    var statusDetail: String?
+
+    var bytesReceived: Int64
+    var bytesTotal: Int64
+    var videoTotalBytes: Int64
+    var audioTotalBytes: Int64
+    /// 已落盘的分片下标（支持暂停/重启后的真分片级断点续传）。
+    var completedVideoChunks: Set<Int>
+    var completedAudioChunks: Set<Int>
+    var chunkSize: Int64
+
+    /// 最终 MP4 的绝对路径（macOS `~/Downloads/BilibiliClient/...`，iOS 相对于 `Documents/` 存文件名以防沙盒 UUID 变更）。
+    var videoFileName: String?
+    /// 伴生资源目录是否存在封面 / 弹幕 / 字幕 / 元数据。
+    var hasCover: Bool
+    var hasDanmaku: Bool
+    var subtitles: [OfflineSubtitleFile]
+    var chapters: [OfflineChapter]
+
+    var fileSize: Int64
+    var lastPlaybackSeconds: Double
+    var createdAt: Date
+    var updatedAt: Date
+    var completedAt: Date?
+
+    var codecPreference: DownloadOptions.VideoCodecPreference {
+        DownloadOptions.VideoCodecPreference(rawValue: codecPreferenceRaw) ?? .avc
+    }
+
+    var fraction: Double {
+        if status == .completed { return 1 }
+        guard bytesTotal > 0 else { return 0 }
+        return min(max(Double(bytesReceived) / Double(bytesTotal), 0), 1)
     }
 }
 

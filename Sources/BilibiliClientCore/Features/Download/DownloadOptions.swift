@@ -62,6 +62,15 @@ struct DownloadOptions: Sendable {
     /// 全局限速（字节/秒）。nil = 不限速。
     var speedLimit: Int64?
 
+    /// 是否允许通过蜂窝网络下载（iOS）。
+    var allowsCellular = true
+
+    /// 是否一并缓存弹幕（默认关闭，按需开启）。
+    var includeDanmaku = false
+
+    /// 是否一并缓存字幕（默认关闭，按需开启）。
+    var includeSubtitles = false
+
     // MARK: - 合流
 
     /// 是否把音频轨合进最终文件。false = 只下视频轨。
@@ -91,8 +100,9 @@ struct DownloadOptions: Sendable {
         case strictly(Int)
     }
 
-    /// 视频编码偏好。
-    enum VideoCodecPreference: Sendable, Equatable, CaseIterable {
+    /// 视频编码偏好。默认 AVC：兼容性最好，也最容易走通无重编码的 passthrough 合流。
+    enum VideoCodecPreference: String, Codable, Sendable, Equatable, CaseIterable, Identifiable {
+        var id: String { rawValue }
         /// H.264，兼容性最好，优先选它。
         case avc
         /// H.265 / HEVC，同画质体积更小。
@@ -106,6 +116,15 @@ struct DownloadOptions: Sendable {
             switch self {
             case .avc: "AVC / H.264"
             case .hevc: "HEVC / H.265"
+            case .av1: "AV1"
+            case .any: "自动"
+            }
+        }
+
+        var shortName: String {
+            switch self {
+            case .avc: "AVC"
+            case .hevc: "HEVC"
             case .av1: "AV1"
             case .any: "自动"
             }

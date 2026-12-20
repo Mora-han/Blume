@@ -12,7 +12,7 @@ struct VideoSubtitleTrack: Identifiable, Hashable, Sendable {
 }
 
 /// 单条字幕时间片。
-struct VideoSubtitleCue: Hashable, Sendable {
+struct VideoSubtitleCue: Hashable, Sendable, Codable {
     let from: Double
     let to: Double
     let content: String

@@ -85,6 +85,7 @@ public struct RootView: View {
         case favorites = "收藏"
         case history = "历史"
         case watchLater = "稍后再看"
+        case downloads = "下载"
         case settings = "设置"
         // 「我的」聚合页：iOS 上用顶部分段胶囊切收藏/历史/稍后再看（见 MineView）
         case mine = "我的"
@@ -103,6 +104,7 @@ public struct RootView: View {
             case .favorites: return "bookmark"
             case .history: return "clock.arrow.circlepath"
             case .watchLater: return "clock.badge.checkmark"
+            case .downloads: return "arrow.down.circle"
             case .settings: return "gearshape"
             case .mine: return "person.crop.circle"
             case .search: return "magnifyingglass"
@@ -127,6 +129,7 @@ public struct RootView: View {
             detailStack
         }
         .preferredColorScheme(colorScheme)
+        .overlay(alignment: .bottom) { DownloadToastHost() }
         .sheet(isPresented: $showLogin) {
             LoginView()
         }
@@ -147,6 +150,7 @@ public struct RootView: View {
                     tabStack: { tabStack($0) })
             // 账户卡（点右上角头像弹出）：全局唯一一份，挂在 TabView 这一层。
             .biliAccountCard()
+            .overlay(alignment: .bottom) { DownloadToastHost() }
             .preferredColorScheme(colorScheme)
         #endif
     }
@@ -337,7 +341,7 @@ public struct RootView: View {
     private var sidebarSections: [SourceListSidebar<SidebarItem>.Section] {
         [
             .init(id: "browse", title: "浏览", rows: [.home, .zones, .popular, .live, .dynamics].map(entry)),
-            .init(id: "mine", title: "我的", rows: [.favorites, .history, .watchLater].map(entry)),
+            .init(id: "mine", title: "我的", rows: [.favorites, .history, .watchLater, .downloads].map(entry)),
             // 设置已移出侧边栏：macOS 用原生独立设置窗口（菜单「设置…」⌘, 唤起）；
             // iOS 仍在底部 Tab / 我的页面里。
         ]
@@ -443,6 +447,13 @@ extension RootView {
             HistoryView()
         case .watchLater:
             WatchLaterView()
+        case .downloads:
+            #if os(macOS)
+            OfflineCacheView()
+                .navigationTitle("下载中心")
+            #else
+            OfflineCacheView()
+            #endif
         case .settings:
             #if os(iOS)
             // iOS 的设置是**账户卡里的二级页**（见 `AccountCardSheet` 的「设置」行），
@@ -487,6 +498,24 @@ private struct MineView: View {
     var body: some View { EmptyView() }
 }
 #endif
+
+private struct DownloadToastHost: View {
+    @ObservedObject private var manager = DownloadManager.shared
+
+    var body: some View {
+        if let message = manager.toastMessage {
+            Label(message, systemImage: "arrow.down.circle.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .biliGlass(Capsule(), interactive: false)
+                .padding(.bottom, 22)
+                .allowsHitTesting(false)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+}
 
 /// 启动参数（视觉回归用）。`-openVideo <bvid>` 让应用起来就落在视频详情页，
 /// 免去模拟器无 GUI 时「点不进目标页面」的麻烦；正常启动不带参数，零影响。

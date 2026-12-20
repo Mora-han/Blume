@@ -1,18 +1,57 @@
 import SwiftUI
 
-/// 视频详情页动作栏里的「下载」入口。
+/// 视频详情页动作栏里的「下载」入口（直连全局持久化下载中心 `DownloadManager.shared`）。
 ///
-/// 自成一个视图：按钮 + 弹层（清晰度列表 + 常用可选项 + 下载进度）都在这里，
-/// 详情页只需要把 `DownloadRequest` 传进来。
+/// 能力：
+/// - 自动记忆上次选择的清晰度、编码（AVC/HEVC/AV1/自动）、音质与伴生开关（弹幕/字幕默认关闭）；
+/// - 多 P 视频支持切换到「多 P 批量勾选」（全选 / 反选 / 跳过已缓存）；
+/// - 合集视频（`ugcSeason`）支持一键批量加入合集下载队列；
+/// - 实时镜像全局任务状态与进度，离开页面再回来依然同步显示。
 struct DownloadActionItem: View {
     let request: DownloadRequest
+    var pages: [VideoDetailData.VideoPage] = []
+    var season: VideoDetailData.UGCSeason? = nil
 
-    @StateObject private var controller = DownloadController()
+    @ObservedObject private var manager = DownloadManager.shared
+
+    @State private var showPicker = false
+    @State private var isLoadingOptions = false
+    @State private var loadError: String?
+    @State private var qualities: [DownloadQuality] = []
+    @State private var audioOptions: [DownloadAudioOption] = []
+    @State private var loadedKey: String?
+
+    @State private var selectedQualityID: Int?
+    @State private var selectedCodec: DownloadOptions.VideoCodecPreference = .avc
+    @State private var selectedAudioID: Int?
+    @State private var includeDanmaku = false
+    @State private var includeSubtitles = false
+
+    @State private var mode: PickerMode = .single
+    @State private var selectedPageCids: Set<Int> = []
+
+    private enum PickerMode: Int, CaseIterable, Identifiable {
+        case single = 0
+        case multiPage = 1
+        var id: Int { rawValue }
+    }
+
+    private var currentTask: DownloadTaskRecord? {
+        manager.task(for: request)
+    }
+
+    private var hasMultiplePages: Bool {
+        pages.count > 1
+    }
 
     var body: some View {
         Button {
-            controller.loadQualitiesIfNeeded(for: request)
-            controller.showPicker = true
+            syncDraftFromPreferences()
+            if hasMultiplePages && mode == .multiPage && selectedPageCids.isEmpty {
+                selectedPageCids = Set(pages.map(\.cid).filter { !manager.isDownloaded(bvid: request.bvid, cid: $0) })
+            }
+            showPicker = true
+            Task { await loadStreamOptionsIfNeeded() }
         } label: {
             VStack(spacing: 3) {
                 Image(systemName: iconName)
@@ -28,414 +67,517 @@ struct DownloadActionItem: View {
         .accessibilityLabel("下载")
         .hoverScale(scale: 1.06)
         .help("下载这个视频")
-        .popover(isPresented: $controller.showPicker, arrowEdge: .bottom) {
-            card
-                .animation(.snappy(duration: 0.2), value: controller.phase)
-                // iPhone 上 popover 会自适应成 sheet：清晰度/进度卡片被拉成整屏很别扭，
-                // 显式要求紧凑宽度下仍按 popover 呈现。
+        .popover(isPresented: $showPicker, arrowEdge: .bottom) {
+            pickerContent
+                .animation(.snappy(duration: 0.2), value: mode)
+                .animation(.snappy(duration: 0.2), value: isLoadingOptions)
                 .biliPresentationCompactPopover()
-                .onDisappear { controller.dismiss() }
         }
         .onChange(of: request.cid) { _, _ in
-            if !controller.phase.isBusy {
-                controller.reset()
-            }
+            loadedKey = nil
         }
     }
 
-    // MARK: - 按钮外观
-
-    /// 产物定位那一行的文案：macOS 是访达，iOS 是「文件」App。
-    private var revealTitle: String {
-        #if os(macOS)
-        "在访达中显示"
-        #else
-        "在「文件」中查看"
-        #endif
-    }
+    // MARK: - 入口图标与文案
 
     private var iconName: String {
-        switch controller.phase {
-        case .downloading, .loadingQualities: "arrow.down.circle"
-        case .finished: "checkmark.circle.fill"
-        case .failed: "exclamationmark.circle"
-        case .idle: "arrow.down.circle"
+        guard let task = currentTask else { return "arrow.down.circle" }
+        switch task.status {
+        case .completed: return "checkmark.circle.fill"
+        case .paused: return "pause.circle.fill"
+        case .failed: return "exclamationmark.circle"
+        case .queued, .preparing, .downloading, .muxing: return "arrow.down.circle.fill"
         }
     }
 
     private var labelText: String {
-        switch controller.phase {
+        guard let task = currentTask else { return "下载" }
+        switch task.status {
+        case .completed: return "已缓存"
+        case .paused: return "已暂停"
+        case .failed: return "重试"
+        case .queued: return "排队中"
+        case .preparing: return "解析中"
+        case .muxing: return "合流中"
         case .downloading:
-            controller.progress?.percentText ?? "下载中"
-        case .loadingQualities:
-            "获取中"
-        case .finished:
-            "已下载"
-        case .failed:
-            "重试"
-        case .idle:
-            "下载"
+            let pct = Int((task.fraction * 100).rounded())
+            return "\(pct)%"
         }
     }
 
     private var iconColor: Color {
-        switch controller.phase {
-        case .finished: .green
-        case .failed: .orange
-        case .downloading, .loadingQualities: .accentColor
-        case .idle: .primary
+        guard let task = currentTask else { return .primary }
+        switch task.status {
+        case .completed: return .green
+        case .failed: return .orange
+        case .paused: return .secondary
+        case .queued, .preparing, .downloading, .muxing: return .accentColor
         }
     }
 
-    // MARK: - 弹层
+    // MARK: - 弹层主内容
 
-    private var card: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 10)
-                .padding(.top, 8)
-                .padding(.bottom, 6)
-
-            Divider().padding(.horizontal, 10)
-
-            switch controller.phase {
-            case .loadingQualities:
-                loadingSection
-            case .downloading:
-                progressSection
-            case .finished:
-                finishedSection
-            case .failed(let message):
-                failureSection(message)
-            case .idle:
-                idleSection
+    private var pickerContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(hasMultiplePages && mode == .multiPage ? "批量缓存分P" : "缓存到本地")
+                    .font(.headline)
+                Spacer()
+                if hasMultiplePages {
+                    Picker("模式", selection: $mode) {
+                        Text("当前 P").tag(PickerMode.single)
+                        Text("多 P(\(pages.count))").tag(PickerMode.multiPage)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 128)
+                }
             }
-        }
-        .padding(6)
-        // 与弹幕设置卡同一处理：有空间 330，窄屏跟着 popover 收，不越界。
-        .frame(minWidth: 260, maxWidth: 330)
-    }
 
-    private var title: String {
-        switch controller.phase {
-        case .downloading: "正在下载"
-        default: "下载视频 · \(request.displayName)"
-        }
-    }
+            if let task = currentTask, task.status != .completed || mode == .single {
+                if task.status.isActive || task.status == .paused || isFailed(task) || task.status == .completed {
+                    if mode == .single {
+                        currentTaskBanner(task)
+                    }
+                }
+            }
 
-    // MARK: - 各阶段
+            Divider()
 
-    private var loadingSection: some View {
-        HStack(spacing: 8) {
-            ProgressView().controlSize(.small)
-            Text("正在获取可下载清晰度…")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 14)
-    }
-
-    private var idleSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if controller.qualities.isEmpty {
-                Text("当前账号没有可下载的清晰度。")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 12)
+            if mode == .multiPage && hasMultiplePages {
+                multiPageSection
             } else {
-                Text("选择清晰度")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .padding(.horizontal, 10)
-                    .padding(.top, 8)
-                    .padding(.bottom, 2)
-
-                ForEach(controller.qualities) { quality in
-                    DownloadQualityRow(quality: quality) {
-                        controller.start(quality, for: request)
-                    }
-                }
+                streamConfigSection
             }
 
-            Divider().padding(.horizontal, 10).padding(.vertical, 6)
+            Divider()
 
-            optionsSection
+            // 伴生资源可选开关（默认均关闭，按需开启）
+            VStack(spacing: 6) {
+                Toggle("同时缓存弹幕（支持导出 .ass）", isOn: $includeDanmaku)
+                    .font(.subheadline)
+                Toggle("同时缓存字幕（支持导出 .srt）", isOn: $includeSubtitles)
+                    .font(.subheadline)
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+
+            actionButtons
         }
+        .padding(14)
+        .frame(minWidth: 280, maxWidth: 360)
     }
 
-    /// 常用可选项。引擎支持的选项远不止这几个，这里只放最常改的三项。
-    private var optionsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            DownloadOptionRow(title: "输出格式") {
-                DownloadChip(title: "MP4", selected: controller.options.container == .mp4) {
-                    controller.options.container = .mp4
-                }
-                DownloadChip(title: "原始流", selected: controller.options.container == .rawStreams) {
-                    controller.options.container = .rawStreams
-                }
-            }
-
-            DownloadOptionRow(title: "并发数") {
-                ForEach([1, 4, 8, 16], id: \.self) { value in
-                    DownloadChip(title: "\(value)", selected: controller.options.concurrency == value) {
-                        controller.options.concurrency = value
-                    }
-                }
-            }
-
-            DownloadOptionRow(title: "限速") {
-                DownloadChip(title: "不限", selected: controller.options.speedLimit == nil) {
-                    controller.options.speedLimit = nil
-                }
-                ForEach([1, 5, 10], id: \.self) { megabytes in
-                    let bytes = Int64(megabytes) << 20
-                    DownloadChip(title: "\(megabytes)M", selected: controller.options.speedLimit == bytes) {
-                        controller.options.speedLimit = bytes
-                    }
-                }
-            }
-
-            DownloadOptionRow(title: "编码") {
-                ForEach(DownloadOptions.VideoCodecPreference.allCases, id: \.self) { codec in
-                    DownloadChip(title: codec.displayName, selected: controller.options.videoCodec == codec) {
-                        controller.options.videoCodec = codec
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.bottom, 8)
+    private func isFailed(_ task: DownloadTaskRecord) -> Bool {
+        if case .failed = task.status { return true }
+        return false
     }
 
-    private var progressSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            let progress = controller.progress
+    // MARK: - 当前任务实时状态卡
 
+    private func currentTaskBanner(_ task: DownloadTaskRecord) -> some View {
+        HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(progress?.detail ?? "准备中…")
-                    .font(.callout)
-                Text(progress?.fileName ?? request.displayName)
-                    .font(.caption2)
+                HStack(spacing: 6) {
+                    Text(task.status.label)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(iconColor)
+                    if let q = task.qualityName {
+                        Text(q)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    if task.status == .downloading, let speed = manager.activeSpeeds[task.id] {
+                        Text(DownloadFormat.speed(speed))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if task.status == .downloading || task.status == .paused || task.status == .muxing {
+                    ProgressView(value: task.fraction)
+                        .progressViewStyle(.linear)
+                }
+            }
+            Spacer(minLength: 4)
+            switch task.status {
+            case .queued, .preparing, .downloading, .muxing:
+                Button {
+                    manager.pause(id: task.id)
+                } label: {
+                    Image(systemName: "pause.fill")
+                        .frame(width: 28, height: 28)
+                        .background(Color.primary.opacity(0.08), in: Circle())
+                }
+                .buttonStyle(.plain)
+            case .paused, .failed:
+                Button {
+                    manager.resume(id: task.id)
+                } label: {
+                    Image(systemName: "play.fill")
+                        .frame(width: 28, height: 28)
+                        .background(Color.accentColor.opacity(0.15), in: Circle())
+                        .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+            case .completed:
+                Button("定位") {
+                    if let url = DownloadManager.resolvedVideoURL(for: task) {
+                        reveal(url)
+                    }
+                }
+                .font(.caption.weight(.medium))
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    // MARK: - 画质 / 编码 / 音质选择
+
+    private var streamConfigSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("视频编码")
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-
-            DownloadProgressBar(fraction: progress?.fraction)
-
-            HStack(spacing: 6) {
-                Text(progress?.percentText ?? "—")
-                    .monospacedDigit()
-                if let progress, progress.bytesTotal > 0 {
-                    Text("· \(DownloadFormat.size(progress.bytesReceived)) / \(DownloadFormat.size(progress.bytesTotal))")
-                        .monospacedDigit()
+                Picker("编码", selection: $selectedCodec) {
+                    ForEach(DownloadOptions.VideoCodecPreference.allCases) { codec in
+                        Text(codec.shortName).tag(codec)
+                    }
                 }
-                Spacer(minLength: 0)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .onChange(of: selectedCodec) { _, _ in
+                    loadedKey = nil
+                    Task { await loadStreamOptionsIfNeeded(force: true) }
+                }
             }
-            .font(.caption2)
-            .foregroundStyle(.secondary)
 
-            HStack(spacing: 6) {
-                Text(DownloadFormat.speed(progress?.bytesPerSecond ?? 0))
-                Text("· 剩余 \(DownloadFormat.remaining(progress?.estimatedRemaining))")
-                Spacer(minLength: 0)
+            if isLoadingOptions && qualities.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在解析可用清晰度与音质…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 6)
+            } else if let loadError, qualities.isEmpty {
+                HStack {
+                    Text(loadError)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                    Spacer()
+                    Button("重试") {
+                        Task { await loadStreamOptionsIfNeeded(force: true) }
+                    }
+                    .font(.caption)
+                }
+            } else if !qualities.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("清晰度")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    ScrollView {
+                        VStack(spacing: 4) {
+                            ForEach(qualities) { q in
+                                qualityRow(q)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 165)
+                }
             }
-            .font(.caption2)
-            .foregroundStyle(.tertiary)
 
-            Button {
-                controller.cancel()
-            } label: {
-                Text("取消下载")
-                    .font(.callout)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7)
-                            .fill(Color.primary.opacity(0.08))
-                    )
-                    .contentShape(Rectangle())
+            if !audioOptions.isEmpty {
+                HStack {
+                    Text("音质")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("音质", selection: Binding<Int?>(
+                        get: { selectedAudioID },
+                        set: { selectedAudioID = $0 }
+                    )) {
+                        Text("自动最高兼容").tag(Optional<Int>.none)
+                        ForEach(audioOptions) { audio in
+                            Text(audio.isExotic ? "\(audio.name)（受限）" : audio.name)
+                                .tag(Optional(audio.id))
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
             }
-            .buttonStyle(.plain)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 12)
     }
 
-    private var finishedSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func qualityRow(_ q: DownloadQuality) -> some View {
+        let isSelected = (selectedQualityID == q.id) || (selectedQualityID == nil && q.id == qualities.first?.id)
+        return Button {
+            selectedQualityID = q.id
+        } label: {
             HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("下载完成").font(.callout)
-                    if let result = controller.result {
-                        Text("\(result.qualityName) · \(DownloadFormat.size(result.byteCount))")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
+                    Text(q.name)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Text(q.detail)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 10)
-            .padding(.top, 10)
-
-            if let result = controller.result {
-                Text(result.fileURL.lastPathComponent)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-                    .padding(.horizontal, 10)
-            }
-
-            MenuActionRow(icon: "folder", title: revealTitle) {
-                controller.revealResult()
-            }
-            MenuActionRow(icon: "arrow.down.circle", title: "再下载一次") {
-                controller.reset()
-                controller.loadQualitiesIfNeeded(for: request, force: true)
-            }
-        }
-        .padding(.bottom, 6)
-    }
-
-    private func failureSection(_ message: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                Text(message)
-                    .font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 10)
-            .padding(.top, 10)
-
-            MenuActionRow(icon: "arrow.clockwise", title: "重试") {
-                if let lastQuality = controller.lastQuality {
-                    controller.start(lastQuality, for: request)
-                } else {
-                    controller.loadQualitiesIfNeeded(for: request, force: true)
+                Spacer(minLength: 4)
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(Color.accentColor)
                 }
             }
-        }
-        .padding(.bottom, 6)
-    }
-}
-
-// MARK: - 卡片内的基础控件
-
-/// 一条清晰度：名称 + 规格，右侧码率信息。
-private struct DownloadQualityRow: View {
-    let quality: DownloadQuality
-    let action: () -> Void
-
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: "arrow.down.circle")
-                    .frame(width: 18)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(quality.name).font(.callout)
-                    if !quality.detail.isEmpty {
-                        Text(quality.detail)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 7)
             .background(
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(hovering ? Color.primary.opacity(0.08) : Color.clear)
+                isSelected ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.04),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-    }
-}
-
-/// 一行可选项：左侧标题，右侧若干胶囊。
-private struct DownloadOptionRow<Content: View>: View {
-    let title: String
-    let content: Content
-
-    init(title: String, @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.content = content()
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-            HStack(spacing: 6) {
-                content
-                Spacer(minLength: 0)
+    // MARK: - 多 P 批量勾选
+
+    private var multiPageSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Button("全选") {
+                    selectedPageCids = Set(pages.map(\.cid))
+                }
+                Button("跳过已缓存") {
+                    selectedPageCids = Set(pages.map(\.cid).filter {
+                        !manager.isDownloaded(bvid: request.bvid, cid: $0)
+                    })
+                }
+                Button("反选") {
+                    let all = Set(pages.map(\.cid))
+                    selectedPageCids = all.subtracting(selectedPageCids)
+                }
+                Spacer()
+                Text("已选 \(selectedPageCids.count)/\(pages.count)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
-        }
-    }
-}
+            .font(.caption.weight(.medium))
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.accentColor)
 
-/// 可选中的小胶囊。
-private struct DownloadChip: View {
-    let title: String
-    let selected: Bool
-    let action: () -> Void
-
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption2)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(selected
-                              ? Color.accentColor.opacity(0.22)
-                              : Color.primary.opacity(hovering ? 0.12 : 0.06))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .strokeBorder(selected ? Color.accentColor.opacity(0.6) : Color.clear, lineWidth: 1)
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-    }
-}
-
-/// 下载进度条。总量未知时退化为不确定态的滑动条。
-private struct DownloadProgressBar: View {
-    let fraction: Double?
-
-    var body: some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(Color.primary.opacity(0.1))
-                if let fraction {
-                    Capsule()
-                        .fill(Color.accentColor)
-                        .frame(width: max(2, geometry.size.width * min(max(fraction, 0), 1)))
+            ScrollView {
+                VStack(spacing: 4) {
+                    ForEach(pages) { page in
+                        let checked = selectedPageCids.contains(page.cid)
+                        let downloaded = manager.isDownloaded(bvid: request.bvid, cid: page.cid)
+                        Button {
+                            if checked {
+                                selectedPageCids.remove(page.cid)
+                            } else {
+                                selectedPageCids.insert(page.cid)
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(checked ? Color.accentColor : .secondary)
+                                Text("P\(page.page)")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                Text(page.part.isEmpty ? request.title : page.part)
+                                    .font(.caption)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer()
+                                if downloaded {
+                                    Text("已缓存")
+                                        .font(.caption2)
+                                        .foregroundStyle(.green)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
+            .frame(maxHeight: 190)
         }
-        .frame(height: 6)
-        .animation(.easeOut(duration: 0.2), value: fraction)
+    }
+
+    // MARK: - 底部主操作
+
+    private var actionButtons: some View {
+        VStack(spacing: 8) {
+            Button {
+                enqueueAction()
+            } label: {
+                Text(primaryButtonTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(mode == .multiPage && selectedPageCids.isEmpty)
+
+            if let season, let episodes = seasonEpisodes(season), episodes.count > 1 {
+                Button {
+                    enqueueSeason(episodes)
+                } label: {
+                    Label("批量缓存合集（共 \(episodes.count) 集）", systemImage: "square.stack.3d.down.right")
+                        .font(.caption.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+    }
+
+    private var primaryButtonTitle: String {
+        if mode == .multiPage {
+            return "加入下载队列（\(selectedPageCids.count) 个分P）"
+        }
+        if let qID = selectedQualityID, let q = qualities.first(where: { $0.id == qID }) {
+            return "加入下载队列 · \(q.name)"
+        }
+        if let first = qualities.first {
+            return "加入下载队列 · \(first.name)"
+        }
+        return "加入下载队列"
+    }
+
+    private func enqueueAction() {
+        if mode == .multiPage && hasMultiplePages {
+            let reqs = pages
+                .filter { selectedPageCids.contains($0.cid) }
+                .map { page in
+                    DownloadRequest(
+                        bvid: request.bvid,
+                        cid: page.cid,
+                        title: request.title,
+                        pageTitle: page.part,
+                        pageIndex: page.page,
+                        coverURL: request.coverURL,
+                        ownerName: request.ownerName,
+                        ownerMid: request.ownerMid,
+                        duration: page.duration
+                    )
+                }
+            var prefs = manager.preferences
+            prefs.preferredQualityID = selectedQualityID
+            prefs.preferredCodec = selectedCodec
+            prefs.preferredAudioID = selectedAudioID
+            prefs.includeDanmaku = includeDanmaku
+            prefs.includeSubtitles = includeSubtitles
+            manager.preferences = prefs
+            manager.enqueueBatch(reqs,
+                                 qualityID: selectedQualityID,
+                                 codec: selectedCodec,
+                                 audioID: selectedAudioID,
+                                 includeDanmaku: includeDanmaku,
+                                 includeSubtitles: includeSubtitles)
+        } else {
+            let qObj = selectedQualityID.flatMap { id in qualities.first { $0.id == id } } ?? qualities.first
+            let aObj = selectedAudioID.flatMap { id in audioOptions.first { $0.id == id } }
+            manager.enqueue(request,
+                            qualityID: qObj?.id ?? selectedQualityID,
+                            qualityName: qObj?.name,
+                            codec: selectedCodec,
+                            audioID: selectedAudioID,
+                            audioName: aObj?.name,
+                            includeDanmaku: includeDanmaku,
+                            includeSubtitles: includeSubtitles,
+                            rememberPreferences: true)
+            manager.showToastText("已加入下载队列")
+        }
+        showPicker = false
+    }
+
+    private func seasonEpisodes(_ season: VideoDetailData.UGCSeason) -> [VideoDetailData.UGCSeason.Episode]? {
+        let eps = season.sections?.flatMap { $0.episodes ?? [] } ?? []
+        return eps.isEmpty ? nil : eps
+    }
+
+    private func enqueueSeason(_ episodes: [VideoDetailData.UGCSeason.Episode]) {
+        let reqs: [DownloadRequest] = episodes.compactMap { ep in
+            guard let epBvid = ep.bvid, !epBvid.isEmpty, ep.cid > 0 else { return nil }
+            return DownloadRequest(
+                bvid: epBvid,
+                cid: ep.cid,
+                title: ep.title,
+                coverURL: ep.arc?.pic ?? request.coverURL,
+                ownerName: request.ownerName,
+                ownerMid: request.ownerMid,
+                duration: ep.arc?.duration
+            )
+        }
+        manager.enqueueBatch(reqs,
+                             qualityID: selectedQualityID,
+                             codec: selectedCodec,
+                             audioID: selectedAudioID,
+                             includeDanmaku: includeDanmaku,
+                             includeSubtitles: includeSubtitles)
+        showPicker = false
+    }
+
+    // MARK: - 加载可选清晰度与音质
+
+    private func syncDraftFromPreferences() {
+        let prefs = manager.preferences
+        selectedQualityID = prefs.preferredQualityID
+        selectedCodec = prefs.preferredCodec
+        selectedAudioID = prefs.preferredAudioID
+        includeDanmaku = prefs.includeDanmaku
+        includeSubtitles = prefs.includeSubtitles
+    }
+
+    private func loadStreamOptionsIfNeeded(force: Bool = false) async {
+        let key = "\(request.bvid)-\(request.cid)-\(selectedCodec.rawValue)"
+        guard force || loadedKey != key else { return }
+        loadedKey = key
+        isLoadingOptions = true
+        loadError = nil
+        defer { isLoadingOptions = false }
+        var opts = DownloadOptions()
+        opts.videoCodec = selectedCodec
+        opts.allowsExoticAudio = true
+        do {
+            let result = try await BiliDownloadEngine.shared.options(for: request, options: opts)
+            qualities = result.qualities
+            audioOptions = result.audios
+            if let preferred = selectedQualityID, !qualities.contains(where: { $0.id == preferred }) {
+                selectedQualityID = qualities.first(where: { $0.id <= preferred })?.id ?? qualities.first?.id
+            }
+        } catch {
+            loadError = error.localizedDescription
+        }
+    }
+
+    private func reveal(_ url: URL) {
+        #if os(macOS)
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+        #else
+        let folder = url.deletingLastPathComponent()
+        let encodedPath = folder.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? folder.path
+        if let filesURL = URL(string: "shareddocuments://\(encodedPath)") {
+            UIApplication.shared.open(filesURL)
+        } else if let fallback = URL(string: "shareddocuments://") {
+            UIApplication.shared.open(fallback)
+        }
+        #endif
     }
 }

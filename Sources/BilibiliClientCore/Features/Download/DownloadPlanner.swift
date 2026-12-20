@@ -17,6 +17,8 @@ struct DownloadPlan: Sendable {
     let audio: Stream?
     /// 当前账号能下到的全部清晰度，按 qn 从高到低。
     let qualities: [DownloadQuality]
+    /// 当前账号能下到的全部音质选项，按码率从高到低。
+    let audioOptions: [DownloadAudioOption]
 
     /// 一条媒体轨。
     struct Stream: Sendable {
@@ -83,6 +85,7 @@ struct DownloadPlanner {
         let names = Self.qualityNames(from: data)
         let duration = Self.durationSeconds(from: data)
         let qualities = Self.qualityList(from: videos, duration: duration, names: names)
+        let audioOptions = Self.audioOptionList(from: dash.audio ?? [], duration: duration)
 
         let video = try Self.pickVideo(videos, options: options)
         let audio = Self.pickAudio(dash.audio ?? [], options: options)
@@ -93,7 +96,8 @@ struct DownloadPlanner {
             grantedQuality: data.quality,
             video: Self.stream(from: video),
             audio: audio.map(Self.stream(from:)),
-            qualities: qualities
+            qualities: qualities,
+            audioOptions: audioOptions
         )
     }
 
@@ -158,12 +162,57 @@ struct DownloadPlanner {
     }
 
     /// "avc1.640028" → "AVC"；认不出来就返回原串的前半段。
-    private static func codecLabel(_ codecs: String?) -> String? {
+    static func codecLabel(_ codecs: String?) -> String? {
         guard let codecs, !codecs.isEmpty else { return nil }
         if codecs.hasPrefix("avc1") { return "AVC" }
         if codecs.hasPrefix("hev1") || codecs.hasPrefix("hvc1") { return "HEVC" }
         if codecs.hasPrefix("av01") { return "AV1" }
+        if codecs.hasPrefix("mp4a") { return "AAC" }
+        if codecs.hasPrefix("ec-3") || codecs.hasPrefix("ac-3") { return "Dolby" }
+        if codecs.hasPrefix("fLaC") || codecs.hasPrefix("flac") { return "FLAC" }
         return codecs.split(separator: ".").first.map(String.init)
+    }
+
+    private static let audioNames: [Int: String] = [
+        30251: "Hi-Res 无损",
+        30250: "杜比全景声",
+        30280: "192K 高音质",
+        30232: "132K 标准",
+        30216: "64K 流畅",
+    ]
+
+    private static func audioOptionList(from audios: [PlayURLData.DashStream],
+                                        duration: Int?) -> [DownloadAudioOption] {
+        var best: [Int: PlayURLData.DashStream] = [:]
+        for stream in audios {
+            if let existing = best[stream.id], existing.bandwidth >= stream.bandwidth { continue }
+            best[stream.id] = stream
+        }
+        return best.values
+            .sorted { $0.bandwidth > $1.bandwidth }
+            .map { stream in
+                let isExotic = !(stream.codecs?.hasPrefix("mp4a") ?? true)
+                let name = audioNames[stream.id] ?? "\(DownloadFormat.bitrate(stream.bandwidth))"
+                var parts: [String] = []
+                if let codec = codecLabel(stream.codecs) { parts.append(codec) }
+                if stream.bandwidth > 0 { parts.append(DownloadFormat.bitrate(stream.bandwidth)) }
+                if let duration, duration > 0, stream.bandwidth > 0 {
+                    parts.append("约 " + DownloadFormat.size(Int64(stream.bandwidth) * Int64(duration) / 8))
+                }
+                if isExotic { parts.append("MP4 兼容性受限") }
+                return DownloadAudioOption(
+                    id: stream.id,
+                    name: name,
+                    detail: parts.joined(separator: " · "),
+                    bandwidth: stream.bandwidth,
+                    estimatedSize: duration.flatMap { total -> Int64? in
+                        guard total > 0, stream.bandwidth > 0 else { return nil }
+                        return Int64(stream.bandwidth) * Int64(total) / 8
+                    },
+                    codec: codecLabel(stream.codecs),
+                    isExotic: isExotic
+                )
+            }
     }
 
     // MARK: - 选择视频轨
@@ -250,6 +299,7 @@ struct DownloadPlanner {
         for backup in raw.backupUrl ?? [] {
             if let url = URL(string: upgradeToHTTPS(backup)), !urls.contains(url) { urls.append(url) }
         }
+        urls = DASHStreamEngine.shared.prioritize(urls)
         return DownloadPlan.Stream(
             id: raw.id,
             urls: urls,

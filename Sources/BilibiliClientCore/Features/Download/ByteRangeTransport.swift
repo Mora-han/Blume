@@ -48,6 +48,7 @@ final class ByteRangeTransport: @unchecked Sendable {
         configuration.timeoutIntervalForResource = 60 * 60
         configuration.httpMaximumConnectionsPerHost = max(4, options.concurrency)
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.allowsCellularAccess = options.allowsCellular
         self.session = URLSession(configuration: configuration)
     }
 
@@ -131,60 +132,89 @@ final class ByteRangeTransport: @unchecked Sendable {
 
     // MARK: - 分块并发下载
 
-    /// 把 `urls` 指向的资源并发分块下载到 `destination`。
+    /// 把 `urls` 指向的资源并发分块下载到 `destination`（支持按分片下标真正断点续传）。
     ///
     /// - Parameters:
     ///   - totalSize: 已知的资源总字节数，文件会预先按这个长度落盘。
+    ///   - completedChunks: 之前已成功落盘的分片下标集合（续传时直接跳过）。
+    ///   - onChunkCompleted: 每完成一个分片回调下标，供上层原子持久化。
     ///   - onBytes: 累计已接收字节的回调，可能被多个 worker 并发触发（内部已做节流）。
     func download(urls: [URL],
                   to destination: URL,
                   totalSize: Int64,
+                  completedChunks: Set<Int> = [],
+                  onChunkCompleted: (@Sendable (Int) -> Void)? = nil,
                   onBytes: @Sendable @escaping (Int64) -> Void) async throws {
-        let descriptor = Darwin.open(destination.path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
-        guard descriptor >= 0 else {
-            throw DownloadError.writeFailed(String(cString: strerror(errno)))
-        }
-        defer { close(descriptor) }
-
-        guard ftruncate(descriptor, off_t(totalSize)) == 0 else {
-            throw DownloadError.writeFailed(String(cString: strerror(errno)))
-        }
-
-        let counter = ByteCounter(onUpdate: onBytes)
-        let limiter = options.speedLimit.map { SpeedLimiter(limit: $0) }
         let chunks = Self.makeChunks(totalSize: totalSize,
                                      chunkSize: options.chunkSize,
                                      desiredCount: options.concurrency)
         guard !chunks.isEmpty else { return }
 
+        let fileManager = FileManager.default
+        let existingSize: Int64 = (try? fileManager.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? -1
+        let canResume = existingSize == totalSize && !completedChunks.isEmpty
+        let activeCompleted: Set<Int> = canResume ? completedChunks : []
+
+        let flags: Int32 = canResume ? (O_WRONLY | O_CREAT) : (O_WRONLY | O_CREAT | O_TRUNC)
+        let descriptor = Darwin.open(destination.path, flags, 0o644)
+        guard descriptor >= 0 else {
+            throw DownloadError.writeFailed(String(cString: strerror(errno)))
+        }
+        defer { close(descriptor) }
+
+        if !canResume {
+            guard ftruncate(descriptor, off_t(totalSize)) == 0 else {
+                throw DownloadError.writeFailed(String(cString: strerror(errno)))
+            }
+        }
+
+        let orderedURLs = DASHStreamEngine.shared.prioritize(urls)
+        var initialBytes: Int64 = 0
+        var pending: [(index: Int, chunk: Chunk)] = []
+        pending.reserveCapacity(chunks.count)
+        for (idx, chunk) in chunks.enumerated() {
+            if activeCompleted.contains(idx) {
+                initialBytes += (chunk.end - chunk.start + 1)
+            } else {
+                pending.append((idx, chunk))
+            }
+        }
+
+        let counter = ByteCounter(initialBytes: initialBytes, onUpdate: onBytes)
+        counter.flush()
+        guard !pending.isEmpty else { return }
+
+        let limiter = options.speedLimit.map { SpeedLimiter(limit: $0) }
         try await withThrowingTaskGroup(of: Void.self) { group in
             var next = 0
-            let inFlight = min(options.concurrency, chunks.count)
+            let inFlight = min(options.concurrency, pending.count)
 
             while next < inFlight {
-                let chunk = chunks[next]
+                let item = pending[next]
                 next += 1
                 group.addTask { [self] in
-                    try await fetch(chunk,
-                                    urls: urls,
+                    try await fetch(item.chunk,
+                                    urls: orderedURLs,
                                     descriptor: descriptor,
                                     counter: counter,
                                     limiter: limiter,
                                     allowFullResponse: chunks.count == 1)
+                    onChunkCompleted?(item.index)
                 }
             }
             // 每完成一块就补一块，保持固定并发度
             while let _ = try await group.next() {
-                guard next < chunks.count else { continue }
-                let chunk = chunks[next]
+                guard next < pending.count else { continue }
+                let item = pending[next]
                 next += 1
                 group.addTask { [self] in
-                    try await fetch(chunk,
-                                    urls: urls,
+                    try await fetch(item.chunk,
+                                    urls: orderedURLs,
                                     descriptor: descriptor,
                                     counter: counter,
                                     limiter: limiter,
                                     allowFullResponse: chunks.count == 1)
+                    onChunkCompleted?(item.index)
                 }
             }
         }
@@ -274,21 +304,15 @@ final class ByteRangeTransport: @unchecked Sendable {
         if let range {
             request.setValue("bytes=\(range)", forHTTPHeaderField: "Range")
         }
-        // 使用 session.bytes(for:) 先检查状态码再读体：若 CDN 忽略 Range 返回 200，
-        // 立刻抛出 rangeUnsupported 回退顺序落盘下载，避免并发将整部视频塞进内存导致 OOM。
-        let (bytes, response) = try await session.bytes(for: request)
+        // 交由 CFNetwork 原生落盘下载到临时文件，彻底消除逐字节 async 迭代的性能瓶颈与 OOM 风险
+        let (tempURL, response) = try await session.download(for: request)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
         guard let http = response as? HTTPURLResponse else { throw DownloadError.http(-1) }
         guard (200..<300).contains(http.statusCode) else { throw DownloadError.http(http.statusCode) }
         guard http.statusCode == 206 || (http.statusCode == 200 && allowFullResponse) else {
             throw DownloadError.rangeUnsupported
         }
-        var data = Data()
-        if let length = http.value(forHTTPHeaderField: "Content-Length").flatMap(Int.init), length > 0, length <= 64 << 20 {
-            data.reserveCapacity(length)
-        }
-        for try await byte in bytes {
-            data.append(byte)
-        }
+        let data = try Data(contentsOf: tempURL, options: .mappedIfSafe)
         return (data, http)
     }
 
@@ -376,7 +400,8 @@ private final class ByteCounter: @unchecked Sendable {
     private var lastEmit: TimeInterval = 0
     private let onUpdate: @Sendable (Int64) -> Void
 
-    init(onUpdate: @escaping @Sendable (Int64) -> Void) {
+    init(initialBytes: Int64 = 0, onUpdate: @escaping @Sendable (Int64) -> Void) {
+        self.received = initialBytes
         self.onUpdate = onUpdate
     }
 
