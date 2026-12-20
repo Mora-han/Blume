@@ -37,8 +37,12 @@ final class DownloadController: ObservableObject {
 
     private var qualitiesTask: Task<Void, Never>?
     private var downloadTask: Task<Void, Never>?
+    /// 下载任务代次：阻止已取消任务的滞后进度回调或错误覆写新状态。
+    private var downloadGeneration = 0
     /// 记下已经加载过清晰度的分P，切分P 时才需要重新拉。
     private var loadedKey: String?
+    /// 上一次发起下载的清晰度，供失败后「重试」直接重下。
+    private(set) var lastQuality: DownloadQuality?
 
     deinit {
         qualitiesTask?.cancel()
@@ -51,11 +55,15 @@ final class DownloadController: ObservableObject {
     func loadQualitiesIfNeeded(for request: DownloadRequest, force: Bool = false) {
         let key = "\(request.bvid)-\(request.cid)"
         guard force || loadedKey != key else { return }
+        // 若正在下载当前任务，不覆盖 downloading 阶段
+        if phase == .downloading && loadedKey == key { return }
         loadedKey = key
 
         qualitiesTask?.cancel()
         qualities = []
-        phase = .loadingQualities
+        if phase != .downloading {
+            phase = .loadingQualities
+        }
 
         qualitiesTask = Task { [weak self] in
             guard let self else { return }
@@ -63,10 +71,14 @@ final class DownloadController: ObservableObject {
                 let list = try await BiliDownloadEngine.shared.qualities(for: request, options: options)
                 guard !Task.isCancelled else { return }
                 self.qualities = list
-                self.phase = .idle
+                if self.phase == .loadingQualities {
+                    self.phase = .idle
+                }
             } catch {
                 guard !Task.isCancelled else { return }
-                self.phase = .failed(error.localizedDescription)
+                if self.phase != .downloading {
+                    self.phase = .failed(error.localizedDescription)
+                }
             }
         }
     }
@@ -76,15 +88,16 @@ final class DownloadController: ObservableObject {
     func start(_ quality: DownloadQuality, for request: DownloadRequest) {
         guard !phase.isBusy else { return }
 
+        lastQuality = quality
         showPicker = false
         result = nil
         progress = nil
         phase = .downloading
+        downloadGeneration &+= 1
+        let gen = downloadGeneration
 
         let options = self.options
         downloadTask = Task { [weak self] in
-            // 取一次强引用：DownloadController 是 @MainActor 类（因此是 Sendable），
-            // 在下面的 @Sendable 进度闭包里直接用 self 才不会踩到可变捕获。
             guard let self else { return }
             do {
                 let outcome = try await BiliDownloadEngine.shared.download(
@@ -92,18 +105,24 @@ final class DownloadController: ObservableObject {
                     qualityID: quality.id,
                     options: options
                 ) { update in
-                    // 引擎在后台线程回调，状态必须回主线程改
                     Task { @MainActor in
+                        guard self.downloadGeneration == gen, self.phase == .downloading else { return }
                         self.progress = update
                     }
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.downloadGeneration == gen else { return }
                 self.result = outcome
                 self.phase = .finished
             } catch is CancellationError {
+                guard self.downloadGeneration == gen else { return }
+                self.phase = .idle
+                self.progress = nil
+            } catch let urlError as URLError where urlError.code == .cancelled {
+                guard self.downloadGeneration == gen else { return }
                 self.phase = .idle
                 self.progress = nil
             } catch {
+                guard !Task.isCancelled, self.downloadGeneration == gen else { return }
                 self.phase = .failed(error.localizedDescription)
                 self.progress = nil
             }
@@ -111,6 +130,7 @@ final class DownloadController: ObservableObject {
     }
 
     func cancel() {
+        downloadGeneration &+= 1
         downloadTask?.cancel()
         downloadTask = nil
         progress = nil
@@ -127,6 +147,7 @@ final class DownloadController: ObservableObject {
         cancel()
         qualitiesTask?.cancel()
         loadedKey = nil
+        lastQuality = nil
         qualities = []
         result = nil
         phase = .idle
@@ -140,12 +161,9 @@ final class DownloadController: ObservableObject {
         #if os(macOS)
         NSWorkspace.shared.activateFileViewerSelecting([result.fileURL])
         #else
-        // iOS 上把 `file://` 交给 `UIApplication.open` 是静默失败的 —— 用户点了没反应。
-        // 产物在 App 的 Documents 里（Info.plist 已开 `UIFileSharingEnabled`，所以
-        // 「文件」App 的「我的 iPhone」下能看到），这里直接跳到「文件」App。
         let folder = result.fileURL.deletingLastPathComponent()
-        if let filesURL = URL(string: "shareddocuments://\(folder.path)"),
-           UIApplication.shared.canOpenURL(filesURL) {
+        let encodedPath = folder.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? folder.path
+        if let filesURL = URL(string: "shareddocuments://\(encodedPath)") {
             UIApplication.shared.open(filesURL)
         } else if let fallback = URL(string: "shareddocuments://") {
             UIApplication.shared.open(fallback)

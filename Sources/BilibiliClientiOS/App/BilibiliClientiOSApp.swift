@@ -1,8 +1,5 @@
 import SwiftUI
 import BilibiliClientCore
-#if canImport(UIKit)
-import UIKit
-#endif
 
 /// iOS / iPadOS App 入口（100% 原生 iOS 26，零第三方依赖，无假开屏遮罩）。
 @main
@@ -25,7 +22,6 @@ struct BilibiliClientiOSApp: App {
             RootView()
                 .environmentObject(session)
                 .environmentObject(router)
-                .onAppear { session.bootstrap() }
                 .onOpenURL { router.handleIncomingURL($0) }
                 .onContinueUserActivity(AppRouter.viewVideoActivityType) { activity in
                     router.handleUserActivity(activity)

@@ -576,8 +576,7 @@ private struct TabNavStack: View {
     let isSelected: Bool
     @EnvironmentObject private var router: AppRouter
     @State private var path: [AppRoute] = []
-    /// 旧档（iOS 15）的程序化直达通道，见 `BiliNavigationStack`。
-    @State private var programmatic: AppRoute?
+    @State private var didInitialSync = false
     @StateObject private var tabVisibility = TabVisibility()
     /// 本栈专属的卡片 zoom 命名空间（见 `VideoHeroTransition.swift`）：
     /// keep-alive 下多栈并存，同名视频会同时出现在多个标签里，必须每栈一份。
@@ -627,8 +626,15 @@ private struct TabNavStack: View {
                 path = [AppRoute(up: mid)]
             }
             if isSelected, path != router.path {
-                router.path = path
+                // 冷启动通过 Deep Link / Handoff 唤起时 router.path 已有路由，
+                // 首次同步应采纳它而不是被空 path 抹掉。
+                if !didInitialSync && path.isEmpty && !router.path.isEmpty {
+                    path = router.path
+                } else {
+                    router.path = path
+                }
             }
+            didInitialSync = true
         }
         // 两个对 `isSelected` 的响应合并成一处（原先挂了两个 onChange，读起来像遗漏）：
         // ① 分区切走清栈；② 切回时重建详情页并镜像路径。

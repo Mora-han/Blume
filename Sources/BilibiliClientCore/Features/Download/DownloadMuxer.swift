@@ -54,8 +54,13 @@ enum DownloadMuxer {
                    preferredTrackID: kCMPersistentTrackID_Invalid
                ) {
                 let audioDuration = try await audioAsset.load(.duration)
-                // 音视频时长常常差几帧，取短的，免得导出时尾部报错
-                let duration = CMTimeMinimum(videoDuration, audioDuration)
+                // 音视频时长常常差几帧，取短的，免得导出时尾部报错；先校验音频时长有效性
+                let duration: CMTime
+                if audioDuration.isValid && audioDuration.seconds > 0 {
+                    duration = CMTimeMinimum(videoDuration, audioDuration)
+                } else {
+                    duration = videoDuration
+                }
                 try compositionAudio.insertTimeRange(
                     CMTimeRange(start: .zero, duration: duration),
                     of: sourceAudio,
@@ -70,6 +75,7 @@ enum DownloadMuxer {
 
         var lastError: Error?
         for preset in presets {
+            try Task.checkCancellation()
             try? FileManager.default.removeItem(at: output)
             guard let export = AVAssetExportSession(asset: composition, presetName: preset) else {
                 continue
@@ -77,7 +83,12 @@ enum DownloadMuxer {
             do {
                 try await export.export(to: output, as: .mp4)
                 return output
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let urlError as URLError where urlError.code == .cancelled {
+                throw CancellationError()
             } catch {
+                if Task.isCancelled { throw CancellationError() }
                 lastError = error
             }
         }

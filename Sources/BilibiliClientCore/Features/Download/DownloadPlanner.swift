@@ -196,8 +196,12 @@ struct DownloadPlanner {
         guard !sameQuality.isEmpty else { throw DownloadError.noVideoStream }
 
         // 编码偏好：优先选指定编码，选不到就退回同清晰度的全部候选
-        if let prefix = options.videoCodec.codecPrefix {
-            let matched = sameQuality.filter { $0.codecs?.hasPrefix(prefix) ?? false }
+        let prefixes = options.videoCodec.codecPrefixes
+        if !prefixes.isEmpty {
+            let matched = sameQuality.filter { stream in
+                guard let codecs = stream.codecs else { return false }
+                return prefixes.contains { codecs.hasPrefix($0) }
+            }
             if let best = matched.max(by: { $0.bandwidth < $1.bandwidth }) {
                 return best
             }
@@ -235,14 +239,16 @@ struct DownloadPlanner {
 
     // MARK: - 转换
 
+    private static func upgradeToHTTPS(_ rawURL: String) -> String {
+        rawURL.hasPrefix("http://") ? "https://" + rawURL.dropFirst("http://".count) : rawURL
+    }
+
     private static func stream(from raw: PlayURLData.DashStream) -> DownloadPlan.Stream {
         var urls: [URL] = []
-        // B 站 CDN 有时返回 http，统一升级到 https 以免被 ATS 拦掉
-        let primary = raw.baseUrl.replacingOccurrences(of: "http://", with: "https://")
-        if let url = URL(string: primary) { urls.append(url) }
+        // B 站 CDN 有时返回 http，仅替换协议前缀升级到 https 以免被 ATS 拦掉
+        if let url = URL(string: upgradeToHTTPS(raw.baseUrl)) { urls.append(url) }
         for backup in raw.backupUrl ?? [] {
-            let upgraded = backup.replacingOccurrences(of: "http://", with: "https://")
-            if let url = URL(string: upgraded), !urls.contains(url) { urls.append(url) }
+            if let url = URL(string: upgradeToHTTPS(backup)), !urls.contains(url) { urls.append(url) }
         }
         return DownloadPlan.Stream(
             id: raw.id,

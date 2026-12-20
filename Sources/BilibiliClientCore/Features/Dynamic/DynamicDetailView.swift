@@ -15,6 +15,7 @@ struct DynamicDetailView: View {
     @State private var comments: [CommentItem] = []
     @State private var commentPage = 1
     @State private var commentSort: CommentService.Sort = .hot
+    @State private var commentLoadToken = 0
     @State private var isLoadingComments = false
     @State private var hasMoreComments = true
     /// 上一次评论请求是否失败（失败时给一行可点重试，不再静默吞掉）。
@@ -71,6 +72,11 @@ struct DynamicDetailView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     authorHeader(item)
+                    if let opusTitle = item.modules.moduleDynamic?.major?.opus?.title, !opusTitle.isEmpty {
+                        Text(opusTitle)
+                            .font(.title3.bold())
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     if let text = mainText(item), !text.isEmpty {
                         RichText(text: text, font: .body, lineSpacing: 3)
                             .fixedSize(horizontal: false, vertical: true)
@@ -302,6 +308,9 @@ struct DynamicDetailView: View {
             return (type, oid)
         }
         let major = item.modules.moduleDynamic?.major
+        if let aid = major?.archive?.aid, !aid.isEmpty {
+            return (1, aid)
+        }
         if let drawID = major?.draw?.id {
             return (11, "\(drawID)")
         }
@@ -422,48 +431,60 @@ struct DynamicDetailView: View {
     }
 
     private func loadFirstComments() async {
-        guard commentTarget != nil else {
+        guard let target = commentTarget else {
             hasMoreComments = false
             return
         }
+        commentLoadToken &+= 1
+        let token = commentLoadToken
+        let sort = commentSort
         isLoadingComments = true
-        defer { isLoadingComments = false }
         commentError = nil
         do {
-            if let target = commentTarget {
-                let data = try await commentService.comments(type: target.type,
-                                                             oid: target.oid,
-                                                             page: 1,
-                                                             sort: commentSort)
-                comments = []
-                let fresh = comments.appendUnique(data.replies)
-                hasMoreComments = !fresh.isEmpty
-                commentPage = 2
-            }
+            let data = try await commentService.comments(type: target.type,
+                                                         oid: target.oid,
+                                                         page: 1,
+                                                         sort: sort)
+            guard token == commentLoadToken, !Task.isCancelled else { return }
+            comments = []
+            let fresh = comments.appendUnique(data.replies)
+            hasMoreComments = !fresh.isEmpty
+            commentPage = 2
+        } catch is CancellationError {
+            return
         } catch {
+            guard token == commentLoadToken, !Task.isCancelled else { return }
             commentError = error.localizedDescription
+        }
+        if token == commentLoadToken {
+            isLoadingComments = false
         }
     }
 
     private func loadMoreComments() async {
         guard let target = commentTarget, hasMoreComments, !isLoadingComments else { return }
+        let token = commentLoadToken
+        let sort = commentSort
         isLoadingComments = true
-        defer { isLoadingComments = false }
         do {
             let data = try await commentService.comments(type: target.type,
                                                          oid: target.oid,
                                                          page: commentPage,
                                                          pageSize: 20,
-                                                         sort: commentSort)
+                                                         sort: sort)
+            guard token == commentLoadToken, !Task.isCancelled else { return }
             let fresh = comments.appendUnique(data.replies)
             commentPage += 1
             // 空页或全重复即到底（/x/v2/reply 配合 nohot=1 单页可能少于 20 条，不能用 >= 20 过早截断）
             hasMoreComments = !fresh.isEmpty
         } catch {
-            // 首屏失败给重试入口；翻页失败保留 hasMoreComments，用户还能再点一次
+            guard token == commentLoadToken, !Task.isCancelled else { return }
             if comments.isEmpty {
                 commentError = error.localizedDescription
             }
+        }
+        if token == commentLoadToken {
+            isLoadingComments = false
         }
     }
 }
@@ -514,41 +535,4 @@ struct DynamicCommentRowView: View {
         }
         .padding(.vertical, 4)
     }
-}
-
-/// 大图预览（点击任意位置或 Esc 关闭）。
-struct DynamicImagePreview: View {
-    let url: URL
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-
-            RemoteImage(url: url, variant: .keepAspect)
-                .scaledToFit()
-                .frame(maxWidth: 1000, maxHeight: 800)
-                .contentShape(Rectangle())
-                .onTapGesture { dismiss() }
-        }
-        .overlay(alignment: .topTrailing) {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 24))
-                    .foregroundStyle(.white.opacity(0.8))
-                    .padding(14)
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
-        }
-        .frame(minWidth: 300, minHeight: 200)
-    }
-}
-
-/// 预览目标包装（URL 需符合 Identifiable 才能用于 sheet(item:)）。
-private struct PreviewTarget: Identifiable {
-    let id = UUID()
-    let url: URL
 }

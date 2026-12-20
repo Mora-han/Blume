@@ -73,7 +73,7 @@ public final class SessionStore: ObservableObject {
     }
 
     /// 是否需要稍后重试恢复（`phase == .unavailable` 时为 true）。
-    public var needsRestoreRetry: Bool { phase == .unavailable }
+    // MARK: - 用户模型
 
     public struct UserProfile {
         public let mid: Int
@@ -91,6 +91,8 @@ public final class SessionStore: ObservableObject {
     private var bootstrapTask: Task<Void, Never>?
     /// 资料请求串行化。
     private var userTask: Task<Void, Never>?
+    /// Cookie 续期单飞任务（防止启动与 scenePhase.active 并发消耗单次 refresh_token）。
+    private var renewTask: Task<Void, Never>?
     /// 会话代次：每次登录/登出递增，阻止已过期的在途异步任务回写覆盖新状态。
     private var sessionGeneration = 0
     /// 上次检查 Cookie 续期的时间（回到前台按节流周期检查，避免每次切回都打接口）。
@@ -105,9 +107,15 @@ public final class SessionStore: ObservableObject {
     /// 冷启动调用一次（App 入口）。幂等。
     public func bootstrap() {
         guard bootstrapTask == nil else { return }
-        bootstrapTask = Task { [weak self] in
+        let task = Task<Void, Never> { [weak self] in
             await self?.performBootstrap()
-            self?.bootstrapTask = nil
+        }
+        bootstrapTask = task
+        Task { [weak self] in
+            await task.value
+            if self?.bootstrapTask == task {
+                self?.bootstrapTask = nil
+            }
         }
     }
 
@@ -118,6 +126,7 @@ public final class SessionStore: ObservableObject {
             return
         }
         guard phase == .authenticated else { return }
+        guard renewTask == nil else { return }
         if let last = lastRenewalCheckAt, Date().timeIntervalSince(last) < 6 * 3600 { return }
         lastRenewalCheckAt = Date()
         Task { [weak self] in
@@ -135,7 +144,9 @@ public final class SessionStore: ObservableObject {
         let task = Task { [weak self] in await self?.fetchUserProfile(); return () }
         userTask = task
         await task.value
-        userTask = nil
+        if userTask == task {
+            userTask = nil
+        }
     }
 
     // MARK: - 登录 / 登出
@@ -148,14 +159,18 @@ public final class SessionStore: ObservableObject {
         bootstrapTask = nil
         userTask?.cancel()
         userTask = nil
+        renewTask?.cancel()
+        renewTask = nil
+        resetRejection()
         lastKnownSignedIn = true
+        lastRenewalCheckAt = Date()
         commit(cookies, persist: true)
         let gen = sessionGeneration
         Task { [weak self] in
             guard let self, self.sessionGeneration == gen else { return }
-            await self.renewIfNeeded()
-            guard self.sessionGeneration == gen else { return }
-            await self.refreshUser()
+            async let renew: Void = self.renewIfNeeded()
+            async let profile: Void = self.refreshUser()
+            _ = await (renew, profile)
         }
     }
 
@@ -166,9 +181,13 @@ public final class SessionStore: ObservableObject {
         bootstrapTask = nil
         userTask?.cancel()
         userTask = nil
+        renewTask?.cancel()
+        renewTask = nil
         resetRejection()
         lastKnownSignedIn = false
+        lastRenewalCheckAt = nil
         CredentialStore.delete()
+        RecommendSnapshot.clear()
         cookies = BiliCookies()
         user = nil
         APIClient.shared.cookies = BiliCookies()
@@ -179,12 +198,21 @@ public final class SessionStore: ObservableObject {
     // MARK: - 恢复
 
     private func performBootstrap() async {
-        switch CredentialStore.load() {
+        let gen = sessionGeneration
+        let loaded = await Task.detached(priority: .userInitiated) {
+            CredentialStore.load()
+        }.value
+        guard sessionGeneration == gen, !Task.isCancelled else { return }
+
+        switch loaded {
         case .found(let saved) where !saved.isEmpty:
             lastKnownSignedIn = true
+            lastRenewalCheckAt = Date()
             commit(saved, persist: false)
-            await renewIfNeeded()
-            await refreshUser()
+            // 并行拉取用户资料与检查续期，消除冷启动串行瀑布流
+            async let profile: Void = refreshUser()
+            async let renew: Void = renewIfNeeded()
+            _ = await (profile, renew)
 
         case .found, .missing:
             // 两个来源都明确没有：确实未登录
@@ -226,22 +254,33 @@ public final class SessionStore: ObservableObject {
 
     // MARK: - 自动续期
 
-    /// 凭证临期或服务端要求刷新时自动续期。失败时**保留现有凭证继续用**（不登出）。
+    /// 凭证临期或服务端要求刷新时自动续期（单飞防重）。失败时**保留现有凭证继续用**（不登出）。
     private func renewIfNeeded() async {
         guard !cookies.isEmpty else { return }
-        let gen = sessionGeneration
-        let snapshot = cookies
-        let renewed = await AuthService.refreshCookies(snapshot)
-        guard sessionGeneration == gen else { return }
-        guard let renewed else {
-            if snapshot.needsRenewal {
-                AppLog.app.info("凭证续期未成功，继续使用现有凭证",
-                                metadata: ["expired": "\(snapshot.isExpired)"])
-            }
+        if let existing = renewTask {
+            await existing.value
             return
         }
-        commit(renewed, persist: true)
-        AppLog.app.info("凭证已续期")
+        let gen = sessionGeneration
+        let snapshot = cookies
+        let task = Task { [weak self] in
+            let renewed = await AuthService.refreshCookies(snapshot)
+            guard let self, self.sessionGeneration == gen, !Task.isCancelled else { return }
+            guard let renewed else {
+                if snapshot.needsRenewal {
+                    AppLog.app.info("凭证续期未成功，继续使用现有凭证",
+                                    metadata: ["expired": "\(snapshot.isExpired)"])
+                }
+                return
+            }
+            self.commit(renewed, persist: true)
+            AppLog.app.info("凭证已续期")
+        }
+        renewTask = task
+        await task.value
+        if renewTask == task {
+            renewTask = nil
+        }
     }
 
     // MARK: - 用户资料
@@ -255,14 +294,19 @@ public final class SessionStore: ObservableObject {
         await APIClient.shared.ensureFingerprint()
         guard sessionGeneration == gen, !Task.isCancelled else { return }
 
+        struct NavStat: Decodable {
+            let following: Int
+            let follower: Int
+        }
+
+        // 并行请求 /nav 与 /nav/stat，省一次串行往返
+        async let statTask: NavStat? = try? APIClient.shared.get("/x/web-interface/nav/stat")
         let nav: NavData?
         do {
             nav = try await APIClient.shared.get("/x/web-interface/nav")
         } catch APIError.biz(let code, _) where code == -101 {
             guard sessionGeneration == gen else { return }
-            // -101 的含义只有「这次请求没被认成登录」，实测无 cookie、假 cookie、
-            // 缺指纹、被风控都返回它——**不能**据此删凭证。走「延迟确认」。
-            await notePossibleRejection()
+            await notePossibleRejection(generation: gen)
             return
         } catch {
             AppLog.app.debug("nav 拉取失败", metadata: ["error": "\(error)"])
@@ -271,29 +315,22 @@ public final class SessionStore: ObservableObject {
 
         guard sessionGeneration == gen, !Task.isCancelled else { return }
         guard let nav, let mid = nav.mid, let name = nav.uname, !name.isEmpty else {
-            // nav 返回了但内容为空：不覆盖既有资料（可能是风控降级响应）
             return
         }
 
-        // nav/stat：可选，失败按 0 处理
-        struct NavStat: Decodable {
-            let following: Int
-            let follower: Int
-        }
-        var following = 0
-        var follower = 0
-        if let stat: NavStat = try? await APIClient.shared.get("/x/web-interface/nav/stat") {
-            following = stat.following
-            follower = stat.follower
+        // 顺带注入 WBI 密钥，消除冷启动重复请求 /nav
+        if let wbi = nav.wbiImg {
+            await WBISigner.shared.seed(imgUrl: wbi.imgUrl, subUrl: wbi.subUrl)
         }
 
+        let stat = await statTask
         guard sessionGeneration == gen, !Task.isCancelled else { return }
         user = UserProfile(mid: mid,
                            name: name,
                            face: nav.face ?? "",
                            level: nav.levelInfo?.currentLevel ?? 0,
-                           following: following,
-                           follower: follower,
+                           following: stat?.following ?? 0,
+                           follower: stat?.follower ?? 0,
                            coin: nav.money ?? 0)
         resetRejection()
         setPhase(.authenticated)
@@ -313,17 +350,20 @@ public final class SessionStore: ObservableObject {
     private var rejectionCount = 0
     private var firstRejectionAt: Date?
 
-    private func notePossibleRejection() async {
+    private func notePossibleRejection(generation gen: Int) async {
+        guard sessionGeneration == gen else { return }
         if firstRejectionAt == nil { firstRejectionAt = Date() }
         rejectionCount += 1
 
         // 立刻复验：指纹已就绪，能排除「首次请求缺指纹」这条误判路径
         if let nav: NavData = try? await APIClient.shared.get("/x/web-interface/nav"),
            let mid = nav.mid, mid > 0 {
+            guard sessionGeneration == gen else { return }
             resetRejection()
             return
         }
 
+        guard sessionGeneration == gen, !Task.isCancelled else { return }
         let span = Date().timeIntervalSince(firstRejectionAt ?? Date())
         AppLog.app.info("nav 拒绝登录", metadata: [
             "count": "\(rejectionCount)",

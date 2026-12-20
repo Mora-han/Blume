@@ -15,6 +15,14 @@ enum AppearanceMode: String, CaseIterable, Identifiable {
         case .dark: return "深色"
         }
     }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
 }
 
 /// 关闭主窗口时的行为（完全退出 / 菜单栏模式 / 每次询问）

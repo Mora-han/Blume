@@ -62,14 +62,20 @@ enum MP4FragmentParser {
         return Int(ts)
     }
 
-    /// 在数据中找第一个 4 字节对齐的 "moof"
+    /// 在数据中找第一个有效的 "moof" 盒子起始位置（返回 boxStart，即 `size` 字段起点，非 `"moof"` 类型字段起点）。
     static func firstMoofOffset(in data: Data, from start: Int = 0) -> Int? {
         let pattern = Data("moof".utf8)
-        var searchFrom = start
+        var searchFrom = max(start, 0)
         while let found = data.range(of: pattern, options: [], in: searchFrom..<data.count) {
-            let offset = found.lowerBound
-            if offset % 4 == 0 {
-                return offset
+            if found.lowerBound >= 4 {
+                let boxStart = found.lowerBound - 4
+                let size = (Int(data[boxStart]) << 24)
+                    | (Int(data[boxStart + 1]) << 16)
+                    | (Int(data[boxStart + 2]) << 8)
+                    | Int(data[boxStart + 3])
+                if size >= 8 || size == 1 {
+                    return boxStart
+                }
             }
             searchFrom = found.lowerBound + 1
         }

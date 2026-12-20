@@ -93,12 +93,23 @@ public struct BiliCookies: Codable, Equatable {
             let name = (key as? String) ?? String(describing: key)
             guard name.lowercased() == "set-cookie" else { continue }
             let header = String(describing: value)
-            // 只找我们关心的四个字段：多个 Set-Cookie 被合并成一个值时，
-            // `Expires=Wed, 21 Oct ...` 里的逗号会让「按 ; 切段」漏掉后面的 cookie，
-            // 直接按 `name=` 定位才不会受逗号影响。
-            for field in ["SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5"] {
-                guard let found = fieldValue(named: field, inHeader: header) else { continue }
-                result.apply(name: field, value: found)
+            // 只补齐标准 HTTPCookie 解析器漏掉的字段（防止覆盖已正确解析的含逗号 SESSDATA，
+            // 也避开前置 `SESSDATA=deleted` 清空头覆盖真实值）。
+            if result.sessdata == nil || result.sessdata?.isEmpty == true,
+               let found = fieldValue(named: "SESSDATA", inHeader: header) {
+                result.apply(name: "SESSDATA", value: found)
+            }
+            if result.biliJct == nil || result.biliJct?.isEmpty == true,
+               let found = fieldValue(named: "bili_jct", inHeader: header) {
+                result.apply(name: "bili_jct", value: found)
+            }
+            if result.dedeUserID == nil || result.dedeUserID?.isEmpty == true,
+               let found = fieldValue(named: "DedeUserID", inHeader: header) {
+                result.apply(name: "DedeUserID", value: found)
+            }
+            if result.dedeUserIDCkMd5 == nil || result.dedeUserIDCkMd5?.isEmpty == true,
+               let found = fieldValue(named: "DedeUserID__ckMd5", inHeader: header) {
+                result.apply(name: "DedeUserID__ckMd5", value: found)
             }
         }
 
@@ -106,20 +117,39 @@ public struct BiliCookies: Codable, Equatable {
         return result
     }
 
-    /// 在 Set-Cookie 原文里取出 `name=` 后面的值（到 `;` 或 `,` 为止）。
+    /// 在 Set-Cookie 原文里取出 `name=` 后面的最后一个有效非空/非 `deleted` 值。
+    /// 必须检查前置分隔符边界（避免 `foo_SESSDATA=` 误匹配），并跳过 `deleted` 清空头。
     private static func fieldValue(named name: String, inHeader header: String) -> String? {
-        guard let range = header.range(of: "\(name)=") else { return nil }
-        let rest = header[range.upperBound...]
-        let terminators = CharacterSet(charactersIn: ";,")
-        let raw = rest.prefix { character in
-            guard let scalar = character.unicodeScalars.first else { return false }
-            return !terminators.contains(scalar)
+        let needle = "\(name)="
+        var searchStart = header.startIndex
+        var candidate: String?
+
+        while let range = header.range(of: needle, range: searchStart..<header.endIndex) {
+            searchStart = range.upperBound
+
+            // 校验前置边界：位于字符串开头，或紧跟 `;` / `,` / 空白
+            if range.lowerBound > header.startIndex {
+                let prev = header[header.index(before: range.lowerBound)]
+                if prev != ";" && prev != "," && !prev.isWhitespace {
+                    continue
+                }
+            }
+
+            let rest = header[range.upperBound...]
+            let raw = rest.prefix { $0 != ";" }
+            // 若合并了多个 Set-Cookie，只在 `, <token>=` 边界截断（保留 SESSDATA 内部原始逗号）
+            var str = String(raw)
+            if let commaNext = str.range(of: #",\s*[A-Za-z0-9_.-]+="#, options: .regularExpression) {
+                str = String(str[..<commaNext.lowerBound])
+            }
+            var value = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            if value.hasPrefix("\"") && value.hasSuffix("\"") && value.count >= 2 {
+                value = String(value.dropFirst().dropLast())
+            }
+            guard !value.isEmpty, value.lowercased() != "deleted" else { continue }
+            candidate = value
         }
-        var value = String(raw).trimmingCharacters(in: .whitespacesAndNewlines)
-        if value.hasPrefix("\"") && value.hasSuffix("\"") && value.count >= 2 {
-            value = String(value.dropFirst().dropLast())
-        }
-        return value
+        return candidate
     }
 
     private mutating func apply(name: String, value: String) {

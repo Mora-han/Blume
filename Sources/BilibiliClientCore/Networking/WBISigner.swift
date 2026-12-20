@@ -40,6 +40,24 @@ actor WBISigner {
         cachedAt = stored.fetchedAt
     }
 
+    /// 供已拿到 `/x/web-interface/nav` 的调用方直接注入密钥，避免冷启动重复请求 `/nav`。
+    func seed(imgUrl: String, subUrl: String) {
+        guard let img = URL(string: imgUrl)?.deletingPathExtension().lastPathComponent,
+              let sub = URL(string: subUrl)?.deletingPathExtension().lastPathComponent,
+              !img.isEmpty, !sub.isEmpty else { return }
+        let now = Date()
+        cachedKeys = (img, sub)
+        cachedAt = now
+        Self.storeKeys(img: img, sub: sub, fetchedAt: now)
+    }
+
+    /// 服务端零点轮换 WBI 密钥导致签名失效时清空缓存。
+    func invalidate() {
+        cachedKeys = nil
+        cachedAt = nil
+        UserDefaults.standard.removeObject(forKey: Self.storageKey)
+    }
+
     /// 启动预热：把取密钥的往返提前到首屏请求之前并行完成。
     /// 已有缓存时是一次内存命中，直接返回。
     func warmUp() async {
@@ -92,8 +110,15 @@ actor WBISigner {
             let decoder = JSONDecoder()
             decoder.keyDecodingStrategy = .convertFromSnakeCase
 
+            struct MinimalWbiImg: Decodable {
+                let imgUrl: String
+                let subUrl: String
+            }
+            struct MinimalNav: Decodable {
+                let wbiImg: MinimalWbiImg?
+            }
             struct Envelope: Decodable {
-                let data: NavData?
+                let data: MinimalNav?
             }
 
             let envelope = try decoder.decode(Envelope.self, from: data)
@@ -141,7 +166,7 @@ actor WBISigner {
     }
 
     /// 与 JS encodeURIComponent 语义一致：字母数字与 `-_.!~*'()` 保留，其余按大写十六进制转义。
-    private static func encodeURIComponent(_ value: String) -> String {
+    static func encodeURIComponent(_ value: String) -> String {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-_.!~*'()")
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value

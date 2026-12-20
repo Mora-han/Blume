@@ -124,7 +124,8 @@ struct RecommendView: View {
                 }.value
                 if let snapshot, items.isEmpty {
                     items = snapshot.items
-                    brush = snapshot.brush
+                    // 快照已用掉 brush，冷启动静默刷新应直接请求下一批
+                    brush = snapshot.brush + 1
                 }
             }
             await load()
@@ -132,10 +133,8 @@ struct RecommendView: View {
     }
 
     /// 下拉刷新：换一个 brush 再拉首屏，接口才会给一批新的推荐。
-    ///
-    /// 刷新期间不清空列表（原因见 `Support/PullToRefresh.swift` 顶部说明）：
-    /// 内容尺寸在刷新中变化会把 iOS 15 的「下拉空隙」顶回去。
     private func refresh() async {
+        guard !isLoading else { return }
         brush += 1
         page = 0
         hasMore = true
@@ -148,20 +147,22 @@ struct RecommendView: View {
         hasLoaded = true
         isLoading = true
         errorMessage = nil
+        var loadedSuccess = false
         do {
             let newItems = try await FeedService().recommend(page: 1, brush: brush)
             items = newItems
             BiliImages.prefetch(newItems.map(\.pic), variant: .card)
             page = 1
             hasMore = !newItems.isEmpty
+            loadedSuccess = true
             // 成功才刷新快照：失败时保留上一次的，下次冷启动仍有内容可铺。
             RecommendSnapshot.save(newItems, brush: brush)
         } catch {
             errorMessage = error.localizedDescription
         }
         isLoading = false
-        // 首屏就绪后立即预载下一页，让内容缓冲领先于滚动位置
-        if hasMore && !items.isEmpty {
+        // 仅在首屏真正成功后再预载下一页，避免离线失败时仍发无效 page=2 请求
+        if loadedSuccess && hasMore && !items.isEmpty {
             Task { await loadMore() }
         }
     }

@@ -23,7 +23,6 @@ struct LivePlayerSurface: View {
                                   danmakuEnabled: danmakuEnabled,
                                   danmakuSettings: danmakuSettings,
                                   controls: controls)
-                    .id(player)
                 #else
                 IOSPlayerSurface(player: player,
                                  engine: danmakuEngine,

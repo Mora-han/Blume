@@ -106,6 +106,11 @@ struct SearchService {
                     Self.clearRateLimit()
                     return data
                 }
+                // 正常 0 结果查询（无 v_voucher 风控凭证）不要误标端点失败进冷却！
+                if data.voucher == nil, (data.numResults ?? 0) == 0 {
+                    Self.clearRateLimit()
+                    return data
+                }
                 if (data.numResults ?? 0) > 0 { sawPositiveTotal = true }
                 if empty == nil { empty = data }
                 Self.markFailed(endpoint)
@@ -227,18 +232,24 @@ struct SearchService {
             "page": "\(page)",
             "page_size": "20",
         ]
-        if let data: SearchUserResponse = try? await APIClient.shared.get(
-            "/x/web-interface/wbi/search/type",
-            query: query,
-            wbi: true
-        ) {
+        do {
+            let data: SearchUserResponse = try await APIClient.shared.get(
+                "/x/web-interface/wbi/search/type",
+                query: query,
+                wbi: true
+            )
             return data.result ?? []
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            throw CancellationError()
+        } catch {
+            let fallback: SearchUserResponse = try await APIClient.shared.get(
+                "/x/web-interface/search/type",
+                query: query
+            )
+            return fallback.result ?? []
         }
-        let fallback: SearchUserResponse = try await APIClient.shared.get(
-            "/x/web-interface/search/type",
-            query: query
-        )
-        return fallback.result ?? []
     }
 
     func liveRooms(keyword: String, page: Int = 1) async throws -> [SearchLiveRoom] {
@@ -249,18 +260,24 @@ struct SearchService {
             "page": "\(page)",
             "page_size": "20",
         ]
-        if let data: SearchLiveResponse = try? await APIClient.shared.get(
-            "/x/web-interface/wbi/search/type",
-            query: query,
-            wbi: true
-        ) {
+        do {
+            let data: SearchLiveResponse = try await APIClient.shared.get(
+                "/x/web-interface/wbi/search/type",
+                query: query,
+                wbi: true
+            )
             return data.result ?? []
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            throw CancellationError()
+        } catch {
+            let fallback: SearchLiveResponse = try await APIClient.shared.get(
+                "/x/web-interface/search/type",
+                query: query
+            )
+            return fallback.result ?? []
         }
-        let fallback: SearchLiveResponse = try await APIClient.shared.get(
-            "/x/web-interface/search/type",
-            query: query
-        )
-        return fallback.result ?? []
     }
 
     func hotKeywords() async -> [HotSearchWord] {

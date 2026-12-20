@@ -185,7 +185,7 @@ final class DASHStreamEngine: @unchecked Sendable {
         }
     }
 
-    /// 用户拖动/跳转进度条瞬间调用：立刻取消过期预取并抢跑拉取目标分片（与 `AVPlayer.seek` 并行）。
+    /// 用户拖动/跳转进度条瞬间调用：立刻取消过期预取与在途旧分片下载，并抢跑拉取目标分片（与 `AVPlayer.seek` 并行）。
     func notifySeek(to seconds: Double) {
         let session: Session? = stateLock.withLock {
             for task in prefetchTasks.values { task.cancel() }
@@ -195,6 +195,13 @@ final class DASHStreamEngine: @unchecked Sendable {
         guard let session else { return }
         let vIdx = session.video.segmentIndex(at: seconds) ?? 0
         let aIdx = session.audio.segmentIndex(at: seconds) ?? 0
+        let keepKeys: Set<String> = [
+            "\(session.id)/init-v",
+            "\(session.id)/init-a",
+            "\(session.id)/seg-v/\(vIdx)",
+            "\(session.id)/seg-a/\(aIdx)",
+        ]
+        Task { await cache.cancelInFlight(prefix: "\(session.id)/", keeping: keepKeys) }
         scheduleLookahead(session: session, videoIndex: vIdx, audioIndex: aIdx, includeCurrent: true)
     }
 
@@ -240,17 +247,37 @@ final class DASHStreamEngine: @unchecked Sendable {
             }
 
             var firstError: Error?
+            var backupsStarted = false
             while let result = await group.nextResult() {
                 switch result {
                 case .success(let value):
                     group.cancelAll()
                     return value
                 case .failure(let error):
-                    if !(error is CancellationError) {
-                        firstError = firstError ?? error
+                    if error is CancellationError { continue }
+                    if let urlError = error as? URLError, urlError.code == .cancelled { continue }
+                    firstError = firstError ?? error
+                    // 主节点快速失败时立刻并发拉起备用节点，避免空等 450ms
+                    if !backupsStarted {
+                        backupsStarted = true
+                        group.addTask {
+                            var lastErr: Error = error
+                            for backup in urls.dropFirst() {
+                                try Task.checkCancellation()
+                                do {
+                                    return try await self.fetchSingle(url: backup, range: range)
+                                } catch is CancellationError {
+                                    throw CancellationError()
+                                } catch {
+                                    lastErr = error
+                                }
+                            }
+                            throw lastErr
+                        }
                     }
                 }
             }
+            if Task.isCancelled { throw CancellationError() }
             throw firstError ?? APIError.invalidResponse
         }
     }
@@ -335,10 +362,25 @@ final class DASHStreamEngine: @unchecked Sendable {
         }
 
         if triggerLookahead {
-            if resource.hasPrefix("seg-v/"), let idx = Int(resource.dropFirst("seg-v/".count)) {
-                scheduleLookahead(session: session, videoIndex: idx, audioIndex: idx)
-            } else if resource.hasPrefix("seg-a/"), let idx = Int(resource.dropFirst("seg-a/".count)) {
-                scheduleLookahead(session: session, videoIndex: idx, audioIndex: idx)
+            // 音视频分片时长可能不一致，按时间戳交叉换算目标分片索引，避免错位预取
+            if resource.hasPrefix("seg-v/"), let vIdx = Int(resource.dropFirst("seg-v/".count)) {
+                let aIdx: Int
+                if session.video.segmentStartTimes.indices.contains(vIdx) {
+                    let startSec = session.video.segmentStartTimes[vIdx]
+                    aIdx = session.audio.segmentIndex(at: startSec) ?? vIdx
+                } else {
+                    aIdx = vIdx
+                }
+                scheduleLookahead(session: session, videoIndex: vIdx, audioIndex: aIdx)
+            } else if resource.hasPrefix("seg-a/"), let aIdx = Int(resource.dropFirst("seg-a/".count)) {
+                let vIdx: Int
+                if session.audio.segmentStartTimes.indices.contains(aIdx) {
+                    let startSec = session.audio.segmentStartTimes[aIdx]
+                    vIdx = session.video.segmentIndex(at: startSec) ?? aIdx
+                } else {
+                    vIdx = aIdx
+                }
+                scheduleLookahead(session: session, videoIndex: vIdx, audioIndex: aIdx)
             }
         }
         return data
@@ -629,6 +671,7 @@ final class DASHStreamEngine: @unchecked Sendable {
 
         private var cache: [String: Entry] = [:]
         private var inFlight: [String: Task<Data, Error>] = [:]
+        private var generation = 0
         private var clock = 0
         private var totalBytes = 0
         private let limitBytes = 64 * 1024 * 1024
@@ -643,18 +686,29 @@ final class DASHStreamEngine: @unchecked Sendable {
             if let existing = inFlight[key] {
                 return try await existing.value
             }
+            let gen = generation
             let task = Task(priority: .userInitiated) {
                 try await loader()
             }
             inFlight[key] = task
             do {
                 let data = try await task.value
-                inFlight[key] = nil
-                store(data, for: key)
+                if inFlight[key] == task { inFlight[key] = nil }
+                // 仅在会话未被清理的情况下回填缓存，防止过期分片重新污染
+                if generation == gen {
+                    store(data, for: key)
+                }
                 return data
             } catch {
-                inFlight[key] = nil
+                if inFlight[key] == task { inFlight[key] = nil }
                 throw error
+            }
+        }
+
+        func cancelInFlight(prefix: String, keeping: Set<String>) {
+            for (key, task) in inFlight where key.hasPrefix(prefix) && !keeping.contains(key) {
+                task.cancel()
+                inFlight.removeValue(forKey: key)
             }
         }
 
@@ -688,6 +742,7 @@ final class DASHStreamEngine: @unchecked Sendable {
         }
 
         func clearExcept(sessionPrefix: String) {
+            generation &+= 1
             for (k, task) in inFlight where !k.hasPrefix(sessionPrefix) {
                 task.cancel()
                 inFlight.removeValue(forKey: k)
@@ -700,6 +755,7 @@ final class DASHStreamEngine: @unchecked Sendable {
         }
 
         func clearSession(prefix: String) {
+            generation &+= 1
             for (k, task) in inFlight where k.hasPrefix(prefix) {
                 task.cancel()
                 inFlight.removeValue(forKey: k)

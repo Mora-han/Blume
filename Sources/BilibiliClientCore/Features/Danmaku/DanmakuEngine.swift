@@ -246,6 +246,7 @@ final class DanmakuEngine {
             view.stop()
             view.clean()
         }
+        modelCache.removeAll()
         nextIndex = 0
         lastPlayerTime = 0
         lastPlaying = false
@@ -301,8 +302,9 @@ final class DanmakuEngine {
         }
 
         let delta = playerTime - lastPlayerTime
-        if delta < 0 || delta > Self.seekThreshold
-            || (isScrubbing && abs(delta) > Self.pausedSeekEpsilon) {
+        if !items.isEmpty,
+           (delta < 0 || delta > Self.seekThreshold
+            || (isScrubbing && abs(delta) > Self.pausedSeekEpsilon)) {
             Self.onReseed?(wasPlaying, isPlaying, delta)
             reseed(at: playerTime, isPlaying: isPlaying)
             lastPlayerTime = playerTime
@@ -314,7 +316,10 @@ final class DanmakuEngine {
             for view in views where view.status == .play { view.pause() }
             return
         }
-        for view in views where view.status != .play { view.play() }
+        for view in views {
+            if view.status != .play { view.play() }
+            view.pruneExpired()
+        }
         shootDue(until: playerTime)
     }
 
@@ -349,16 +354,19 @@ final class DanmakuEngine {
         target.shoot(danmaku: model)
     }
 
-    /// 直播实时弹幕直推：立即上屏飘过，不写入点播时间轴数组，避免长时间看直播内存增长。
+    /// 直播实时弹幕直推：立即上屏飘过，不写入点播时间轴或 modelCache，避免内存与缓存抖动。
     func shootLive(text: String, color: UInt32 = 0xFFFFFF) {
         guard !text.isEmpty, appliedSettings?.showsFloating ?? true else { return }
-        let item = DanmakuItem(id: Int.random(in: 1...Int.max),
+        let item = DanmakuItem(id: 0,
                                time: 0,
                                mode: 1,
                                fontSize: 25,
                                color: color,
                                text: text)
-        let model = makeModel(item, duration: cachedScrollDuration)
+        let model = BilibiliDanmakuModel(item: item,
+                                         stageScale: stageScale,
+                                         duration: cachedScrollDuration,
+                                         renderScale: displayDensity)
         let target = view(for: model.type)
         if target.status == .stop { target.play() }
         target.shoot(danmaku: model)

@@ -125,7 +125,7 @@ struct SearchView: View {
                     .searchCompletion(word)
             }
         }
-        .onChange(of: input) { _, newValue in
+        .onChange(of: input) { oldValue, newValue in
             suggestTask?.cancel()
             let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
@@ -136,7 +136,9 @@ struct SearchView: View {
                 }
                 return
             }
-            if suggestions.contains(trimmed) {
+            // 仅在点击搜索建议（一次性跳变 ≥2 字符）时自动提交，避免逐字输入刚好命中前缀就被强行打断
+            let previous = oldValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if suggestions.contains(trimmed) && (trimmed.count >= previous.count + 2 || trimmed != previous && !trimmed.hasPrefix(previous)) {
                 submitInput()
                 return
             }
@@ -335,9 +337,6 @@ struct SearchView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(isDeleting ? "删除搜索记录 \(term)" : "搜索 \(term)")
-        #if os(iOS)
-        .sensoryFeedback(.impact(weight: .light), trigger: recent)
-        #endif
     }
 
     /// 点一条最近搜索：填进输入框并直接搜（`submitted` 变化触发 `.task(id:)`）。
@@ -656,12 +655,18 @@ struct SearchView: View {
         #endif
     }
 
+    @State private var searchToken = 0
+
     private func search(reset: Bool, keepingResults: Bool = false) async {
         let trimmed = submitted.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let targetCategory = category
+        let targetOrder = order
+        let targetDuration = durationFilter
+        let token: Int
         if reset {
-            guard !isLoading else { return }
+            searchToken &+= 1
+            token = searchToken
             page = 0
             if !keepingResults {
                 switch targetCategory {
@@ -678,8 +683,10 @@ struct SearchView: View {
             loadMoreFailed = false
             errorMessage = nil
             isLoading = true
+            isLoadingMore = false
         } else {
-            guard !isLoadingMore, hasMore, !currentResultsEmpty else { return }
+            guard !isLoading, !isLoadingMore, hasMore, !currentResultsEmpty else { return }
+            token = searchToken
             isLoadingMore = true
             loadMoreFailed = false
         }
@@ -691,9 +698,10 @@ struct SearchView: View {
                 let data = try await SearchService().videos(
                     keyword: trimmed,
                     page: targetPage,
-                    order: order.apiValue,
-                    duration: durationFilter.rawValue
+                    order: targetOrder.apiValue,
+                    duration: targetDuration.rawValue
                 )
+                guard token == searchToken, !Task.isCancelled else { return }
                 var addedCount = 0
                 if reset {
                     results = data.result
@@ -714,6 +722,7 @@ struct SearchView: View {
 
             case .user:
                 let list = try await SearchService().users(keyword: trimmed, page: targetPage)
+                guard token == searchToken, !Task.isCancelled else { return }
                 let addedCount: Int
                 if reset {
                     userResults = list
@@ -729,6 +738,7 @@ struct SearchView: View {
 
             case .live:
                 let list = try await SearchService().liveRooms(keyword: trimmed, page: targetPage)
+                guard token == searchToken, !Task.isCancelled else { return }
                 let addedCount: Int
                 if reset {
                     liveResults = list
@@ -742,7 +752,10 @@ struct SearchView: View {
                 autoRetryAt = nil
                 hasMore = addedCount >= 10
             }
+        } catch is CancellationError {
+            return
         } catch {
+            guard token == searchToken, !Task.isCancelled else { return }
             autoRetryAt = SearchService.rateLimitRetryAt
             if reset {
                 errorMessage = error.localizedDescription
@@ -750,10 +763,8 @@ struct SearchView: View {
                 loadMoreFailed = true
             }
         }
+        guard token == searchToken else { return }
         isLoading = false
         isLoadingMore = false
-        if reset, submitted.trimmingCharacters(in: .whitespacesAndNewlines) != trimmed {
-            await search(reset: true)
-        }
     }
 }

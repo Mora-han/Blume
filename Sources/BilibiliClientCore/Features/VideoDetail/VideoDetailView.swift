@@ -31,7 +31,7 @@ struct VideoDetailView: View {
         verticalSizeClass == .compact && !PlayerPresentationState.shared.isFullscreen
     }
     /// 全局唯一的播放器：页面被导航栈销毁重建时，播放位置不跟着丢（见 `PlayerController.shared`）。
-    @StateObject private var player = PlayerController.shared
+    @ObservedObject private var player = PlayerController.shared
     @ObservedObject private var queue = PlaybackQueueStore.shared
     @State private var danmaku = DanmakuEngine()
     /// 按需创建的播放窗口：默认不存在，画面就播在页面里
@@ -48,7 +48,6 @@ struct VideoDetailView: View {
     /// 按单栏画一帧再跳成两栏）。
     @State private var hasMeasuredLayout = false
     @AppStorage("danmakuEnabled") private var danmakuEnabled = true
-    @AppStorage("danmakuSpeed") private var danmakuSpeed = DanmakuSpeed.normal.rawValue
     @AppStorage("danmakuOpacity") private var danmakuOpacity = DanmakuSettings.default.opacity
     @AppStorage("danmakuFontScale") private var danmakuFontScale = DanmakuSettings.default.fontScale
     @AppStorage("danmakuFullscreenScale") private var danmakuFullscreenScale = DanmakuSettings.default.fullscreenScale
@@ -65,6 +64,10 @@ struct VideoDetailView: View {
     @State private var showCoinPicker = false
     /// 投币请求在途：挡住连点造成的重复投币（服务端会回 34005，但不该发第二次）。
     @State private var coinBusy = false
+    @State private var likeBusy = false
+    @State private var favBusy = false
+    @State private var watchLaterBusy = false
+    @State private var followBusy = false
     @State private var faved = false
     @State private var watchLaterAdded = false
     @State private var favoriteFolders: [FavFolder] = []
@@ -78,9 +81,7 @@ struct VideoDetailView: View {
     @State private var actionError: String?
     @State private var showLogin = false
     @State private var detail: VideoDetailData?
-    @State private var isLoading = true
-    /// 详情请求在途标志。`isLoading` 初值是 true（首屏骨架），不能拿来当单飞守卫；
-    /// 三个触发源（`.task` / 回到本页 / 标签切回）撞车时靠它只发一次。
+    /// 详情请求在途标志：三个触发源（`.task` / 回到本页 / 标签切回）撞车时靠它只发一次。
     @State private var isDetailLoadInFlight = false
     @State private var errorMessage: String?
     @State private var comments: [CommentItem] = []
@@ -246,11 +247,31 @@ struct VideoDetailView: View {
             }
         }
         .biliOnChange(of: player.state) { _, state in
-            if state == .ready { bindSystemPlayer() }
+            guard state == .ready,
+                  tabVisibility.isVisible,
+                  router.path.count == navBaseCount,
+                  player.isLoaded(bvid: detail?.view.bvid ?? bvid, cid: activePageCid) else { return }
+            bindSystemPlayer()
+        }
+        .biliOnChange(of: session.loggedIn) { _, loggedIn in
+            if loggedIn, let view = detail?.view {
+                Task { await loadUserInteractionState(aid: view.aid, bvid: view.bvid, ownerMid: view.owner.mid) }
+            } else if !loggedIn {
+                liked = false
+                myCoins = 0
+                faved = false
+                watchLaterAdded = false
+                isFollowing = false
+                relationLoaded = false
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { note in
             guard let finished = note.object as? AVPlayerItem,
-                  finished === player.player?.currentItem else { return }
+                  finished === player.player?.currentItem,
+                  tabVisibility.isVisible,
+                  router.path.count == navBaseCount,
+                  player.isLoaded(bvid: detail?.view.bvid ?? bvid, cid: activePageCid) else { return }
+            player.flushHistory(completed: true)
             if autoPlayNextPart,
                let pages = detail?.view.pages, pages.count > 1,
                let idx = pages.firstIndex(where: { $0.cid == activePageCid }),
@@ -310,12 +331,13 @@ struct VideoDetailView: View {
         }
         guard !isDetailLoadInFlight else { return }
         isDetailLoadInFlight = true
-        isLoading = true
         errorMessage = nil
         do {
             let data = try await VideoService().detail(bvid: bvid)
             detail = data
-            isLoading = false
+            if let related = data.related {
+                BiliImages.prefetch(related.map(\.pic), variant: .card)
+            }
             likeCount = data.view.stat.like
             coinCount = data.view.stat.coin ?? 0
             favCount = data.view.stat.favorite ?? 0
@@ -340,7 +362,6 @@ struct VideoDetailView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
-        isLoading = false
         isDetailLoadInFlight = false
     }
 
@@ -1480,11 +1501,10 @@ struct VideoDetailView: View {
                 })
             }
         case .ready:
-            if isPlayingInline, let avPlayer = player.player {
+            if isPlayingInline, player.player != nil {
                 // 播放器只负责填满给定的盒子：`.frame(maxWidth:.infinity, maxHeight:.infinity)`
                 // 保证它接受外层尺寸，而不是反过来撑大外层。
                 surface()
-                    .id(avPlayer)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 // 画面已移入播放窗口（分离/全屏）：页面位置留空
@@ -1777,7 +1797,9 @@ struct VideoDetailView: View {
             // 现在用原生 Button + 原生 popover：排版由 VStack 决定，命中区由 Button
             // 撑满 44pt，选择面板是系统 popover，两端手感一致，也有完整的无障碍标签。
             Button {
-                showCoinPicker = true
+                if requireLogin() {
+                    showCoinPicker = true
+                }
             } label: {
                 VStack(spacing: 3) {
                     Image(systemName: myCoins > 0 ? "dollarsign.circle.fill" : "dollarsign.circle")
@@ -1867,12 +1889,19 @@ struct VideoDetailView: View {
     }
 
     private func toggleLike() async {
-        guard requireLogin() else { return }
+        guard requireLogin(), !likeBusy else { return }
         guard let view = detail?.view else { return }
+        likeBusy = true
+        defer { likeBusy = false }
         do {
             try await UserActionService().like(aid: view.aid, bvid: view.bvid, liked: !liked)
-            liked.toggle()
-            likeCount += liked ? 1 : -1
+            withAnimation(.snappy(duration: 0.2)) {
+                liked.toggle()
+                likeCount = max(0, likeCount + (liked ? 1 : -1))
+            }
+            #if os(iOS)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            #endif
         } catch {
             actionError = error.localizedDescription
         }
@@ -1880,14 +1909,19 @@ struct VideoDetailView: View {
 
     /// 一键三连：点赞 + 投币 1 枚 + 收藏到默认收藏夹。
     private func triple() async {
-        guard requireLogin() else { return }
+        guard requireLogin(), !likeBusy else { return }
         guard let view = detail?.view else { return }
+        likeBusy = true
+        defer { likeBusy = false }
         do {
             try await UserActionService().triple(aid: view.aid, bvid: view.bvid)
-            if !liked { liked = true; likeCount += 1 }
-            if !faved { faved = true; favCount += 1 }
-            // 三连里那一枚硬币是否真的投进去了，只有服务端知道（已投满时三连仍会成功）：
-            // 以服务端返回的投币数为准补齐，避免图标亮着但实际没投。
+            withAnimation(.snappy(duration: 0.22)) {
+                if !liked { liked = true; likeCount += 1 }
+                if !faved { faved = true; favCount += 1 }
+            }
+            #if os(iOS)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            #endif
             await syncCoinState(aid: view.aid)
         } catch {
             actionError = error.localizedDescription
@@ -1931,8 +1965,10 @@ struct VideoDetailView: View {
     }
 
     private func toggleFavorite() async {
-        guard requireLogin() else { return }
+        guard requireLogin(), !favBusy else { return }
         guard let view = detail?.view else { return }
+        favBusy = true
+        defer { favBusy = false }
         do {
             let folders = try await UserActionService().favoriteFolders(aid: view.aid)
             favoriteFolders = folders
@@ -1953,27 +1989,37 @@ struct VideoDetailView: View {
         do {
             try await UserActionService().updateFavorites(aid: view.aid, addIds: addIds, delIds: delIds)
             let wasFaved = faved
-            faved = stillFaved
-            if !wasFaved && stillFaved {
-                favCount += 1
-            } else if wasFaved && !stillFaved {
-                favCount = max(0, favCount - 1)
+            withAnimation(.snappy(duration: 0.2)) {
+                faved = stillFaved
+                if !wasFaved && stillFaved {
+                    favCount += 1
+                } else if wasFaved && !stillFaved {
+                    favCount = max(0, favCount - 1)
+                }
             }
+            #if os(iOS)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            #endif
         } catch {
             actionError = error.localizedDescription
         }
     }
 
     private func addToWatchLater() async {
-        guard requireLogin(), let view = detail?.view else { return }
+        guard requireLogin(), !watchLaterBusy, let view = detail?.view else { return }
+        watchLaterBusy = true
+        defer { watchLaterBusy = false }
         do {
             if watchLaterAdded {
                 try await LibraryService().removeFromWatchLater(aid: view.aid)
-                watchLaterAdded = false
+                withAnimation(.snappy(duration: 0.2)) { watchLaterAdded = false }
             } else {
                 try await LibraryService().addToWatchLater(aid: view.aid, bvid: view.bvid)
-                watchLaterAdded = true
+                withAnimation(.snappy(duration: 0.2)) { watchLaterAdded = true }
             }
+            #if os(iOS)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            #endif
         }
         catch { actionError = error.localizedDescription }
     }
@@ -1987,20 +2033,30 @@ struct VideoDetailView: View {
     }
 
     private func follow(mid: Int) async {
-        guard requireLogin() else { return }
+        guard requireLogin(), !followBusy else { return }
+        followBusy = true
+        defer { followBusy = false }
         do {
             try await RelationService().modify(fid: mid, follow: true)
-            isFollowing = true
+            withAnimation(.snappy(duration: 0.2)) { isFollowing = true }
+            #if os(iOS)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            #endif
         } catch {
             actionError = error.localizedDescription
         }
     }
 
     private func unfollow(mid: Int) async {
-        guard requireLogin() else { return }
+        guard requireLogin(), !followBusy else { return }
+        followBusy = true
+        defer { followBusy = false }
         do {
             try await RelationService().modify(fid: mid, follow: false)
-            isFollowing = false
+            withAnimation(.snappy(duration: 0.2)) { isFollowing = false }
+            #if os(iOS)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            #endif
         } catch {
             actionError = error.localizedDescription
         }
@@ -2433,6 +2489,7 @@ struct VideoDetailView: View {
     private func loadDanmaku(cid: Int) async {
         do {
             let items = try await DanmakuService.fetch(cid: cid)
+            guard activePageCid == cid, !Task.isCancelled else { return }
             danmaku.load(items)
             let pageDuration = detail?.view.pages?.first { $0.cid == cid }?.duration
                 ?? detail?.view.duration

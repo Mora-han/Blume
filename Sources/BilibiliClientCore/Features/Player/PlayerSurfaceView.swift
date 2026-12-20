@@ -257,12 +257,12 @@ final class DanmakuPlayerView: AVPlayerView {
                 onSpace?()
                 return true
             case 123:  // ←
-                guard !event.isARepeat else { return true }
+                guard !event.isARepeat, !controlsModel.isLive else { return true }
                 onSkip?(-15)
                 return true
             case 124:  // →
                 // 按住期间的自动重复不重置长按计时
-                guard !event.isARepeat else { return true }
+                guard !event.isARepeat, !controlsModel.isLive else { return true }
                 rightKeyHeld = true
                 holdTriggered = false
                 holdTask?.cancel()
@@ -277,7 +277,7 @@ final class DanmakuPlayerView: AVPlayerView {
                 return false
             }
         case .keyUp:
-            guard event.keyCode == 124 else { return false }
+            guard event.keyCode == 124, rightKeyHeld else { return false }
             holdTask?.cancel()
             holdTask = nil
             if holdTriggered {
@@ -293,8 +293,12 @@ final class DanmakuPlayerView: AVPlayerView {
         }
     }
 
-    /// 长按右方向键：进入 2 倍速（暂停时也以 2 倍速开始播放）
+    /// 长按右方向键：进入 2 倍速（优先走 PlayerController 以开启 DASH 预取与缓冲扩容）
     private func beginFastForward() {
+        if !controlsModel.isLive, PlayerController.shared.player === player {
+            PlayerController.shared.beginHoldFastForward()
+            return
+        }
         guard let player else { return }
         rateBeforeHold = player.rate
         wasPlayingBeforeHold = player.timeControlStatus == .playing
@@ -306,6 +310,10 @@ final class DanmakuPlayerView: AVPlayerView {
     }
 
     private func endFastForward() {
+        if !controlsModel.isLive, PlayerController.shared.player === player {
+            PlayerController.shared.endHoldFastForward()
+            return
+        }
         guard let player else { return }
         if wasPlayingBeforeHold {
             player.rate = rateBeforeHold > 0 ? rateBeforeHold : 1
@@ -341,7 +349,7 @@ final class DanmakuPlayerView: AVPlayerView {
     }
 
     static func supportsPictureInPicture() -> Bool {
-        AVPlayerView().responds(to: NSSelectorFromString("pictureInPictureButtonTapped:"))
+        AVPlayerView.instancesRespond(to: NSSelectorFromString("pictureInPictureButtonTapped:"))
     }
 
     private func cancelHold() {

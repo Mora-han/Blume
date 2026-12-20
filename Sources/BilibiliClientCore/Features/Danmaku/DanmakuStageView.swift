@@ -122,12 +122,14 @@ final class DanmakuStageView: PlatformView {
         }
     }
 
-    /// 所有弹幕统一使用有界并发后台队列栅格化，防止高密度弹幕引发线程爆炸。
-    private static let renderQueue = DispatchQueue(
-        label: "com.mora.BilibiliClient.danmaku.render",
-        qos: .userInitiated,
-        attributes: .concurrent
-    )
+    /// 所有弹幕统一使用有界并发后台队列栅格化（最多 4 并发），防止高密度弹幕引发线程爆炸。
+    private static let renderQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "com.mora.BilibiliClient.danmaku.render"
+        q.maxConcurrentOperationCount = 4
+        q.qualityOfService = .userInitiated
+        return q
+    }()
 
     private var rootLayer: CALayer? {
         #if os(macOS)
@@ -164,11 +166,9 @@ final class DanmakuStageView: PlatformView {
         guard let root = rootLayer else { return }
         if status == .pause {
             let pausedTime = root.timeOffset
+            root.timeOffset = pausedTime
+            root.beginTime = CACurrentMediaTime()
             root.speed = appliedSpeed
-            root.timeOffset = 0
-            root.beginTime = 0
-            let sincePause = root.convertTime(CACurrentMediaTime(), from: nil) - pausedTime
-            root.beginTime = sincePause
         } else if status == .stop {
             root.speed = appliedSpeed
             root.timeOffset = 0
@@ -197,10 +197,16 @@ final class DanmakuStageView: PlatformView {
 
     func clean() {
         for bullet in liveBullets {
-            bullet.layer.removeAllAnimations()
-            bullet.layer.removeFromSuperlayer()
+            bullet.renderGeneration &+= 1
+            recycleLayer(bullet.layer)
         }
         liveBullets.removeAll(keepingCapacity: true)
+    }
+
+    /// 供引擎节拍主动回收已到期的弹幕（防止顶部/底部固定弹幕在稀疏段落永久残留）。
+    func pruneExpired() {
+        guard !liveBullets.isEmpty else { return }
+        pruneFinished(now: currentStageTime())
     }
 
     // MARK: - 轨道计算
@@ -212,17 +218,17 @@ final class DanmakuStageView: PlatformView {
         floatingTrackCount = max(1, Int(floor(areaHeight / row)))
         fixedTrackCount = max(1, Int(floor(usableHeight / row)))
 
-        // 视口宽度变化（例如全屏过渡）时同步重算在屏居中弹幕的水平中心，避免偏心
+        // 视口宽度变化（例如全屏过渡）时同步重算在屏居中弹幕的水平中心，事务外提减少开销
         let centerX = visibleWidth / 2
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         for bullet in liveBullets where bullet.kind == .top || bullet.kind == .bottom {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
             var pos = bullet.layer.position
             pos.x = centerX
             pos.y = yForTrack(bullet.trackIndex, kind: bullet.kind)
             bullet.layer.position = pos
-            CATransaction.commit()
         }
+        CATransaction.commit()
     }
 
     // MARK: - 发射与拖动回填
@@ -263,6 +269,8 @@ final class DanmakuStageView: PlatformView {
         liveBullets.removeAll { bullet in
             let expired = now >= bullet.startTime + bullet.duration
             if expired {
+                // 递增代次使在途后台栅格化失效，防止复用的 CALayer 被旧弹幕位图覆盖
+                bullet.renderGeneration &+= 1
                 recycleLayer(bullet.layer)
             }
             return expired
@@ -351,7 +359,7 @@ final class DanmakuStageView: PlatformView {
         let size = model.size
         let scale = model.renderScale
         let targetBullet = bullet
-        Self.renderQueue.async {
+        Self.renderQueue.addOperation {
             guard let image = DanmakuTextRenderer.render(model: model, size: size, scale: scale) else { return }
             DanmakuTextRenderer.store(image, for: keyString as NSString)
             DispatchQueue.main.async {
@@ -405,35 +413,32 @@ final class DanmakuStageView: PlatformView {
                                   stageWidth: CGFloat,
                                   now: CFTimeInterval,
                                   progress: Double) -> Bool {
-        let peers = liveBullets.filter { $0.kind == kind && $0.trackIndex == track }
-        guard !peers.isEmpty else { return true }
+        let minGap: CGFloat = 24
+        let newLeadX = stageWidth - (stageWidth + newWidth) * CGFloat(progress)
+        let newTailX = newLeadX + newWidth
 
-        switch kind {
-        case .top, .bottom:
-            return false
-        case .floating:
-            let minGap: CGFloat = 24
-            let newLeadX = stageWidth - (stageWidth + newWidth) * CGFloat(progress)
-            let newTailX = newLeadX + newWidth
-            for peer in peers {
-                let elapsed = max(now - peer.startTime, 0)
-                let peerLeadX = stageWidth - CGFloat(elapsed) * peer.speedPxPerSec
-                let peerTailX = peerLeadX + peer.model.size.width
-                // 当前时刻物理重叠或间距不足
-                if newLeadX < peerTailX + minGap && newTailX + minGap > peerLeadX {
+        // 零堆分配直接遍历 liveBullets（避免在热循环中反复 filter 生成临时数组）
+        for peer in liveBullets where peer.kind == kind && peer.trackIndex == track {
+            if kind != .floating {
+                return false
+            }
+            let elapsed = max(now - peer.startTime, 0)
+            let peerLeadX = stageWidth - CGFloat(elapsed) * peer.speedPxPerSec
+            let peerTailX = peerLeadX + peer.model.size.width
+            // 当前时刻物理重叠或间距不足
+            if newLeadX < peerTailX + minGap && newTailX + minGap > peerLeadX {
+                return false
+            }
+            // 追尾检查：新弹幕更快时，检查在旧弹幕离开左边缘前会不会追上
+            if newSpeed > peer.speedPxPerSec && newLeadX >= peerTailX {
+                let peerRemaining = max(peer.duration - elapsed, 0)
+                let gap = newLeadX - peerTailX
+                if CGFloat(peerRemaining) * (newSpeed - peer.speedPxPerSec) > gap - minGap {
                     return false
                 }
-                // 追尾检查：新弹幕更快时，检查在旧弹幕离开左边缘前会不会追上
-                if newSpeed > peer.speedPxPerSec && newLeadX >= peerTailX {
-                    let peerRemaining = max(peer.duration - elapsed, 0)
-                    let gap = newLeadX - peerTailX
-                    if CGFloat(peerRemaining) * (newSpeed - peer.speedPxPerSec) > gap - minGap {
-                        return false
-                    }
-                }
             }
-            return true
         }
+        return true
     }
 
     private func yForTrack(_ track: Int, kind: DanmakuBulletKind) -> CGFloat {

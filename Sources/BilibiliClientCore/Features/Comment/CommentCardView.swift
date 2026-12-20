@@ -140,7 +140,7 @@ struct CommentCardView: View {
                     .controlSize(.small)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 4)
-            } else if let replyError, replies.isEmpty {
+            } else if let replyError {
                 Text(replyError)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -173,12 +173,18 @@ struct CommentCardView: View {
     }
 
     private func toggleReplies() {
-        isExpanded.toggle()
-        guard isExpanded, replies.isEmpty else { return }
-        // 先用接口返回的内嵌回复预览，立即展示；随后拉取完整列表
-        replies = comment.replies ?? []
-        replyPage = 0
-        Task { await loadReplies() }
+        withAnimation(.snappy(duration: 0.22)) {
+            isExpanded.toggle()
+        }
+        guard isExpanded else { return }
+        if replies.isEmpty {
+            // 先用接口返回的内嵌回复预览，立即展示；随后拉取完整列表
+            replies = comment.replies ?? []
+            replyPage = 0
+        }
+        if replyPage == 0 && !isLoadingReplies {
+            Task { await loadReplies() }
+        }
     }
 
     private func loadReplies() async {
@@ -192,7 +198,8 @@ struct CommentCardView: View {
                                                           page: replyPage + 1)
             replies.appendUnique(data.replies)
             replyPage += 1
-            hasMoreReplies = !data.replies.isEmpty
+            let total = data.page?.count ?? comment.rcount ?? 0
+            hasMoreReplies = !data.replies.isEmpty && (total > 0 ? replies.count < total : data.replies.count >= 20)
         } catch {
             replyError = error.localizedDescription
         }

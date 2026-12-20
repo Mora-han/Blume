@@ -17,6 +17,7 @@ public struct MenuBarPanelView: View {
     @State private var isLoadingMore = false
     /// 上一次翻页是否失败（失败时底部显示可点重试行）
     @State private var loadMoreFailed = false
+    @AppStorage("appearance") private var appearance = AppearanceMode.system
     @State private var hasLoaded = false
     @State private var errorMessage: String?
     @State private var showLogin = false
@@ -28,9 +29,15 @@ public struct MenuBarPanelView: View {
             list
         }
         .frame(width: 380, height: 540)
-        .onAppear {
-            guard !hasLoaded else { return }
-            Task { await load() }
+        .preferredColorScheme(appearance.colorScheme)
+        .task(id: session.loggedIn) {
+            if session.loggedIn {
+                await load()
+            } else {
+                items = []
+                errorMessage = nil
+                hasLoaded = false
+            }
         }
         .sheet(isPresented: $showLogin) {
             LoginView()
@@ -220,9 +227,9 @@ private struct MenuBarDynamicRow: View {
                     .textSelection(.enabled)
             }
 
-            if let archive {
+            if let archive, let bvid = archive.bvid, !bvid.isEmpty {
                 Button {
-                    onOpen(archive.bvid ?? "")
+                    onOpen(bvid)
                 } label: {
                     HStack(spacing: 10) {
                         RemoteImage(url: Formatters.https(archive.cover ?? ""), variant: .card)

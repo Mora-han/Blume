@@ -4,9 +4,6 @@ import VideoToolbox
 
 @MainActor
 final class PlayerController: ObservableObject {
-    /// 应用内同时只允许一个视频播放器工作，避免导航切换时旧页面仍有声音。
-    private static weak var activeController: PlayerController?
-
     /// 全局唯一的视频播放器。
     ///
     /// 播放页会被导航栈销毁重建（进新页面再返回、切标签回来时重建渲染），播放器要是
@@ -65,6 +62,12 @@ final class PlayerController: ObservableObject {
     /// 当前已加载分P的 cid（尚未加载时为 0，供页面判断是否需要切换）。
     private(set) var cid = 0
     private var loadedKey: String?
+    /// 加载代次：切视频 / 切清晰度 / 停止时递增，防止过期异步网络请求回来产生幽灵后台音频。
+    private var loadGeneration = 0
+    /// 是否处于无缝切换清晰度过程中（保留现有 AVPlayer 实例避免全屏销毁）。
+    @Published private(set) var isSwitchingQuality = false
+    /// 是否正在拖拽进度条（拖动期间暂停空降助手自动跳过，避免与用户手势打架）。
+    var isUserScrubbing = false
     private var reportTask: Task<Void, Never>?
     /// 播放监控：只为系统"正在播放"上报（控制中心/媒体键）、缓冲自愈与失败降级服务
     private var playbackObserver: Any?
@@ -143,8 +146,29 @@ final class PlayerController: ObservableObject {
     /// 想继续看按一下播放即可，不会自动播起来。暂停状态的 `AVPlayer` 不解码、
     /// 不拉流，占用可以忽略。
     func pauseForNavigation() {
+        flushHistory()
         guard let player, player.timeControlStatus == .playing else { return }
         player.pause()
+    }
+
+    /// 立即异步上报当前观看进度（切视频、切标签、退出播放页、应用退后台时调用）。
+    func flushHistory(completed: Bool = false) {
+        guard !bvid.isEmpty, aid > 0, cid > 0 else { return }
+        let reportAid = aid
+        let reportCid = cid
+        let progressValue: Int
+        if completed {
+            progressValue = -1
+        } else if let player {
+            let seconds = player.currentTime().seconds
+            guard seconds.isFinite, seconds >= 0 else { return }
+            progressValue = Int(seconds)
+        } else {
+            return
+        }
+        Task {
+            await HistoryReporter.report(aid: reportAid, cid: reportCid, progress: progressValue)
+        }
     }
 
     /// 当前是否就是这一个视频、且已经加载过（页面被重建时用来避免重新起播）。
@@ -246,16 +270,19 @@ final class PlayerController: ObservableObject {
 
     func load(aid: Int, bvid: String, cid: Int) async {
         let key = "\(bvid):\(cid)"
-        if Self.activeController !== self {
-            Self.activeController?.stop()
-            Self.activeController = self
-        }
         guard loadedKey != key else { return }
+        // 切换视频 / 分P 前先抢报上一条的观看进度，避免丢失
+        if loadedKey != nil {
+            flushHistory()
+        }
+        loadGeneration &+= 1
+        let gen = loadGeneration
         loadedKey = key
         self.aid = aid
         self.bvid = bvid
         self.cid = cid
-        await resetAndLoad(qn: 80)
+        isSwitchingQuality = false
+        await resetAndLoad(qn: 80, generation: gen)
     }
 
     func retry(aid: Int, bvid: String, cid: Int) async {
@@ -265,7 +292,7 @@ final class PlayerController: ObservableObject {
 
     func selectQuality(_ quality: Quality) async {
         guard !bvid.isEmpty else { return }
-        // 切换清晰度前记录当前进度与播放状态，切完无缝恢复位置而非归零 00:00
+        // 切换清晰度前记录当前进度与播放状态，切完无缝原位替换 AVPlayerItem（绝不销毁全屏 AVPlayer！）
         let resumeSeconds: Double? = {
             guard let seconds = player?.currentTime().seconds, seconds.isFinite, seconds > 0.5 else {
                 return nil
@@ -273,51 +300,64 @@ final class PlayerController: ObservableObject {
             return seconds
         }()
         let shouldAutoPlay = (player?.timeControlStatus != .paused)
-        state = .loading
+        let keepExistingPlayer = (player != nil)
+        loadGeneration &+= 1
+        let gen = loadGeneration
         errorMessage = nil
-        teardownPlayer()
+        if keepExistingPlayer {
+            isSwitchingQuality = true
+        } else {
+            state = .loading
+            teardownPlayer()
+        }
         do {
             try await loadDASH(qn: quality.id,
                                updateQualities: false,
                                resumeAt: resumeSeconds,
-                               autoPlay: shouldAutoPlay)
+                               autoPlay: shouldAutoPlay,
+                               replaceExistingPlayer: keepExistingPlayer,
+                               generation: gen)
+            guard loadGeneration == gen else { return }
+            isSwitchingQuality = false
+        } catch is CancellationError {
+            guard loadGeneration == gen else { return }
+            isSwitchingQuality = false
         } catch {
-            state = .failed
-            errorMessage = error.localizedDescription
+            guard loadGeneration == gen else { return }
+            isSwitchingQuality = false
+            if !keepExistingPlayer {
+                state = .failed
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
     func stop() {
+        loadGeneration &+= 1
+        isSwitchingQuality = false
         reportTask?.cancel()
         reportTask = nil
         pendingDetachStop?.cancel()
         pendingDetachStop = nil
-        if let player, bvid != "" {
-            let seconds = player.currentTime().seconds
-            if seconds.isFinite, seconds > 0 {
-                Task {
-                    await HistoryReporter.report(aid: aid, cid: cid, progress: Int(seconds))
-                }
-            }
-        }
+        flushHistory()
         teardownPlayer()
         loadedKey = nil
         state = .idle
-        if Self.activeController === self {
-            Self.activeController = nil
-        }
         SystemMediaCenter.shared.playerDidStop(self)
     }
 
     // MARK: - Private
 
-    private func resetAndLoad(qn: Int) async {
+    private func resetAndLoad(qn: Int, generation gen: Int) async {
         state = .loading
         errorMessage = nil
         teardownPlayer()
         do {
-            try await loadDASH(qn: qn, updateQualities: true)
+            try await loadDASH(qn: qn, updateQualities: true, replaceExistingPlayer: false, generation: gen)
+        } catch is CancellationError {
+            return
         } catch {
+            guard loadGeneration == gen else { return }
             state = .failed
             errorMessage = error.localizedDescription
         }
@@ -327,50 +367,64 @@ final class PlayerController: ObservableObject {
     private func loadDASH(qn: Int,
                           updateQualities: Bool,
                           resumeAt: Double? = nil,
-                          autoPlay: Bool = true) async throws {
-        let data = try await service.playURLDASH(bvid: bvid, cid: cid, qn: qn)
+                          autoPlay: Bool = true,
+                          replaceExistingPlayer: Bool = false,
+                          generation gen: Int) async throws {
+        let targetBvid = bvid
+        let targetCid = cid
+        let data = try await service.playURLDASH(bvid: targetBvid, cid: targetCid, qn: qn)
+        guard loadGeneration == gen, !Task.isCancelled else { throw CancellationError() }
         if updateQualities {
             qualities = Self.qualityOptions(from: data)
         }
-        // 兜底用「本次请求的那一档」，不要拿 `qualities` 里的某一端：
-        // 列表是按 qn 降序的，取 `.last` 会静默掉到 360P，取 `.first` 又等于替用户
-        // 升级到 4K。服务端没给 `quality` 时就按请求值走。
         let granted = data.quality ?? qn
         currentQualityId = granted
-        await play(bvid: bvid,
-                   cid: cid,
+        await play(bvid: targetBvid,
+                   cid: targetCid,
                    qn: granted,
                    dashFallback: data,
                    resumeAt: resumeAt,
-                   autoPlay: autoPlay)
+                   autoPlay: autoPlay,
+                   replaceExistingPlayer: replaceExistingPlayer,
+                   generation: gen)
     }
 
-    /// 播放：已有 DASH 流时直接秒开 DASH（避免默认 1080P 时白白多发一次注定降级失败的 html5 MP4 请求）；
-    /// 仅当无 DASH 或 DASH 启动失败时才尝试 html5 MP4 直链或渐进式流兜底。
+    /// 播放：已有 DASH 流时直接秒开 DASH；仅当无 DASH 或 DASH 启动失败时才尝试 MP4 直链或渐进式流兜底。
     private func play(bvid: String,
                       cid: Int,
                       qn: Int,
                       dashFallback: PlayURLData,
                       resumeAt: Double? = nil,
-                      autoPlay: Bool = true) async {
+                      autoPlay: Bool = true,
+                      replaceExistingPlayer: Bool = false,
+                      generation gen: Int) async {
         fetchOnlineCount()
 
-        // 1. 优先直走 DASH（已拿到 dashFallback，零多余 API 往返，且支持 1080P / 1080P60 / 4K）
         var dashError: String?
         if dashFallback.dash != nil {
             dashError = await startDASH(dashFallback,
                                         preferredQuality: qn,
                                         resumeAt: resumeAt,
-                                        autoPlay: autoPlay)
+                                        autoPlay: autoPlay,
+                                        replaceExistingPlayer: replaceExistingPlayer,
+                                        generation: gen)
+            guard loadGeneration == gen, !Task.isCancelled else { return }
             if dashError == nil {
                 state = .ready
                 return
             }
         }
 
+        // 若是原位切清晰度且新清晰度 DASH 失败，保留旧流不破坏全屏/播放
+        if replaceExistingPlayer, player != nil {
+            AppLog.player.error("无缝切清晰度失败，保留原清晰度：\(dashError ?? "-")")
+            return
+        }
+
         // 2. 兜底：MP4 直链（仅在无 DASH 或 DASH 失败时尝试）
         if qn <= 80,
            let mp4 = try? await service.playURLMP4(bvid: bvid, cid: cid, qn: qn),
+           loadGeneration == gen, !Task.isCancelled,
            let grantedMP4 = mp4.quality,
            let first = mp4.durl?.first,
            let url = URL(string: first.url.replacingOccurrences(of: "http://", with: "https://")) {
@@ -378,36 +432,55 @@ final class PlayerController: ObservableObject {
             currentQualityId = grantedMP4
             let item = AVPlayerItem(asset: asset)
             item.preferredForwardBufferDuration = 2.0
-            let newPlayer = AVPlayer(playerItem: item)
-            newPlayer.automaticallyWaitsToMinimizeStalling = true
-            newPlayer.biliDefaultRate = speed
-            player = newPlayer
-            applyInitialPlaybackState(newPlayer, resumeAt: resumeAt, autoPlay: autoPlay)
-            startPlaybackMonitoring()
+            installItem(item, resumeAt: resumeAt, autoPlay: autoPlay, replaceExisting: false)
             state = .ready
             startReportLoop()
             AppLog.player.info("播放源：MP4 直链兜底 qn=\(grantedMP4) bvid=\(bvid) cid=\(cid)")
             return
         }
 
+        guard loadGeneration == gen, !Task.isCancelled else { return }
+
         // 3. 在线流式兜底：进程内代理转发 CDN 字节流（无需 sidx）
         if await tryProgressiveStreaming(dashFallback,
                                          preferredQuality: qn,
                                          resumeAt: resumeAt,
                                          autoPlay: autoPlay) {
+            guard loadGeneration == gen, !Task.isCancelled else { return }
             state = .ready
+            startReportLoop()
         } else {
+            guard loadGeneration == gen, !Task.isCancelled else { return }
             state = .failed
             errorMessage = "该视频暂不支持在此客户端播放（DASH：\(dashError ?? "无可用流")）"
+        }
+    }
+
+    private func installItem(_ item: AVPlayerItem, resumeAt: Double?, autoPlay: Bool, replaceExisting: Bool) {
+        if replaceExisting, let existing = player {
+            stopPlaybackMonitoring()
+            existing.replaceCurrentItem(with: item)
+            existing.biliDefaultRate = speed
+            applyInitialPlaybackState(existing, resumeAt: resumeAt, autoPlay: autoPlay)
+            startPlaybackMonitoring()
+        } else {
+            let newPlayer = AVPlayer(playerItem: item)
+            newPlayer.automaticallyWaitsToMinimizeStalling = true
+            newPlayer.biliDefaultRate = speed
+            player = newPlayer
+            applyInitialPlaybackState(newPlayer, resumeAt: resumeAt, autoPlay: autoPlay)
+            startPlaybackMonitoring()
         }
     }
 
     private func applyInitialPlaybackState(_ target: AVPlayer, resumeAt: Double?, autoPlay: Bool) {
         if let resumeAt, resumeAt > 0 {
             let time = CMTime(seconds: resumeAt, preferredTimescale: 600)
-            target.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak target] _ in
-                guard let target else { return }
-                if autoPlay { target.play() }
+            target.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak target] _ in
+                Task { @MainActor in
+                    guard let self, let target, self.player === target else { return }
+                    if autoPlay { target.play() }
+                }
             }
         } else if autoPlay {
             target.play()
@@ -418,30 +491,28 @@ final class PlayerController: ObservableObject {
     private func startDASH(_ data: PlayURLData,
                            preferredQuality: Int?,
                            resumeAt: Double? = nil,
-                           autoPlay: Bool = true) async -> String? {
+                           autoPlay: Bool = true,
+                           replaceExistingPlayer: Bool = false,
+                           generation gen: Int) async -> String? {
         guard let dash = data.dash else { return "无 DASH 流" }
         guard let video = Self.pickVideo(dash.video ?? [], preferredQuality: preferredQuality ?? data.quality),
               let audio = dash.audio?.first else {
             return "缺少音视频流"
         }
-        // 以实际拉到的视频流为准（服务器降级时如实显示清晰度）
-        currentQualityId = video.id
         do {
             // 音视频 init+sidx 并发拉取（原先串行 4 次往返压缩为并行 1 次往返）
             async let videoMediaTask = Self.makeMedia(from: video)
             async let audioMediaTask = Self.makeMedia(from: audio)
             let (videoMedia, audioMedia) = try await (videoMediaTask, audioMediaTask)
+            guard loadGeneration == gen, !Task.isCancelled else { return "已取消" }
             let asset = try await dashLoader.makeAsset(video: videoMedia, audio: audioMedia)
+            guard loadGeneration == gen, !Task.isCancelled else { return "已取消" }
+            currentQualityId = video.id
             let item = AVPlayerItem(asset: asset)
             // 起播阶段用 1.5s 低门槛秒出首帧，进入播放态后由观察者自动扩至 20s 顺滑缓冲
             item.preferredForwardBufferDuration = 1.5
             item.audioTimePitchAlgorithm = .timeDomain
-            let newPlayer = AVPlayer(playerItem: item)
-            newPlayer.automaticallyWaitsToMinimizeStalling = true
-            newPlayer.biliDefaultRate = speed
-            player = newPlayer
-            applyInitialPlaybackState(newPlayer, resumeAt: resumeAt, autoPlay: autoPlay)
-            startPlaybackMonitoring()
+            installItem(item, resumeAt: resumeAt, autoPlay: autoPlay, replaceExisting: replaceExistingPlayer)
             startReportLoop()
             AppLog.player.info("播放源：DASH qn=\(video.id) \(video.width ?? 0)x\(video.height ?? 0) codecs=\(video.codecs ?? "-") bvid=\(bvid) cid=\(cid)")
             return nil
@@ -576,28 +647,29 @@ final class PlayerController: ObservableObject {
     /// 否则如实切换到 `.failed` 展示错误与重试按钮，绝不让画面永久黑屏转圈。
     private func handlePlayerItemFailed(_ reason: String) async {
         AppLog.player.error("AVPlayerItem 加载失败：\(reason) bvid=\(bvid) cid=\(cid)")
+        let gen = loadGeneration
+        let resumeAt: Double? = {
+            guard let seconds = player?.currentTime().seconds, seconds.isFinite, seconds > 0.5 else { return nil }
+            return seconds
+        }()
+        let wasPlaying = (player?.timeControlStatus != .paused)
         if !hasAttemptedMP4Fallback, !bvid.isEmpty, cid > 0 {
             hasAttemptedMP4Fallback = true
             if let mp4 = try? await service.playURLMP4(bvid: bvid, cid: cid, qn: min(currentQualityId ?? 80, 80)),
+               loadGeneration == gen, !Task.isCancelled,
                let first = mp4.durl?.first,
                let url = URL(string: first.url.replacingOccurrences(of: "http://", with: "https://")) {
                 let asset = AVURLAsset(url: url, options: httpAssetOptions())
                 if let granted = mp4.quality { currentQualityId = granted }
                 let item = AVPlayerItem(asset: asset)
                 item.preferredForwardBufferDuration = 2.0
-                let newPlayer = AVPlayer(playerItem: item)
-                newPlayer.automaticallyWaitsToMinimizeStalling = true
-                newPlayer.biliDefaultRate = speed
-                stopPlaybackMonitoring()
-                player?.pause()
-                player = newPlayer
-                newPlayer.play()
-                startPlaybackMonitoring()
+                installItem(item, resumeAt: resumeAt, autoPlay: wasPlaying, replaceExisting: player != nil)
                 state = .ready
                 AppLog.player.info("AVPlayerItem 失败后自动降级 MP4 直链成功 bvid=\(bvid) cid=\(cid)")
                 return
             }
         }
+        guard loadGeneration == gen, !Task.isCancelled else { return }
         state = .failed
         errorMessage = "播放失败：\(reason)"
     }
@@ -709,7 +781,8 @@ final class PlayerController: ObservableObject {
     /// 一个节拍：判定 → 执行 → 提示。
     private func evaluateSponsor(at position: Double) {
         guard let player else { return }
-        guard SponsorPreferences.isEnabled,
+        guard !isUserScrubbing,
+              SponsorPreferences.isEnabled,
               SponsorPreferences.mode == .automatic,
               position.isFinite, position >= 0 else { return }
 
@@ -718,11 +791,13 @@ final class PlayerController: ObservableObject {
             break
 
         case .skip(let segment):
-            player.seek(to: CMTime(seconds: segment.end, preferredTimescale: 600),
-                        toleranceBefore: .zero,
-                        toleranceAfter: .zero)
+            // 跳过区间与静音区间重叠时解除静音，避免永久静音
+            if sponsorDidMute {
+                player.isMuted = false
+                sponsorDidMute = false
+            }
+            seek(to: segment.end, exact: true)
             SystemMediaCenter.shared.syncNowPlaying(force: true)
-            // 用 info 级别：release 里 .debug 不落盘，跳过事件需要能在 Console 里查到
             AppLog.player.info("空降助手：跳过 \(segment.category.rawValue)(\(Int(segment.start))s→\(Int(segment.end))s) bvid=\(self.bvid)")
             showSponsorNotice(SponsorNotice(kind: .skipped(segment)))
 
@@ -785,12 +860,13 @@ final class PlayerController: ObservableObject {
     func reloadSponsorSegments() {
         guard let player, !bvid.isEmpty else { return }
 
+        // 若从自动静音切到仅标记或关闭静音，立刻恢复音量，避免永久静音
+        if sponsorDidMute && (!SponsorPreferences.isEnabled || SponsorPreferences.mode != .automatic || !SponsorPreferences.mutesSegments) {
+            player.isMuted = false
+            sponsorDidMute = false
+        }
+
         guard SponsorPreferences.isEnabled else {
-            // 关掉：清标记，并解除自己按下的静音
-            if sponsorDidMute {
-                player.isMuted = false
-                sponsorDidMute = false
-            }
             sponsorEngine.update(segments: [])
             sponsorMarkers = []
             return
@@ -899,20 +975,31 @@ final class PlayerController: ObservableObject {
         addCookie("SESSDATA", stored.sessdata)
         addCookie("bili_jct", stored.biliJct)
         addCookie("DedeUserID", stored.dedeUserID)
-        return [AVURLAssetHTTPCookiesKey: cookies]
+        return [
+            AVURLAssetHTTPCookiesKey: cookies,
+            "AVURLAssetHTTPHeaderFieldsKey": [
+                "Referer": APIConstants.referer,
+                "User-Agent": APIConstants.userAgent,
+            ],
+        ]
     }
 
-    /// 在整个数据里搜索 "sidx" 特征字节并尝试解析，避开盒子跳转被截断的问题。
+    /// 在整个数据里搜索 "sidx" 特征字节并尝试解析，修正 boxStart = typeOffset - 4。
     private static func parseSIDXBySearching(_ data: Data, absoluteRangeStart: Int) -> [MediaSegment]? {
         let pattern = Data("sidx".utf8)
         var searchFrom = 0
         while let found = data.range(of: pattern, options: [], in: searchFrom..<data.count) {
-            let offset = found.lowerBound
-            // 四字节对齐才可能是盒子类型
-            if offset % 4 == 0,
-               let segments = SIDXParser.parse(data.subdata(in: offset..<data.count),
-                                               absoluteRangeStart: absoluteRangeStart + offset) {
-                return segments
+            if found.lowerBound >= 4 {
+                let boxStart = found.lowerBound - 4
+                let size = (Int(data[boxStart]) << 24)
+                    | (Int(data[boxStart + 1]) << 16)
+                    | (Int(data[boxStart + 2]) << 8)
+                    | Int(data[boxStart + 3])
+                if (size >= 8 || size == 1),
+                   let segments = SIDXParser.parse(data.subdata(in: boxStart..<data.count),
+                                                   absoluteRangeStart: absoluteRangeStart + boxStart) {
+                    return segments
+                }
             }
             searchFrom = found.lowerBound + 1
         }

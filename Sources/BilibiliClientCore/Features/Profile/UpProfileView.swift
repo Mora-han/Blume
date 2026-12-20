@@ -432,12 +432,13 @@ struct UpProfileView: View {
     }
 
     private func load() async {
-        // 单飞：刷新手势与 .task 撞车时只跑一轮
+        // 单飞：刷新手势与 .task 撞车时只跑一轮；信息与视频并发拉取减少等待 RTT
         guard !isLoadInFlight else { return }
         isLoadInFlight = true
         hasLoaded = true
-        await loadInfo()
-        await loadVideos()
+        async let info: Void = loadInfo()
+        async let vids: Void = loadVideos()
+        _ = await (info, vids)
         isLoadInFlight = false
     }
 
@@ -465,7 +466,7 @@ struct UpProfileView: View {
             videos = data.archives
             BiliImages.prefetch(data.archives.compactMap(\.pic), variant: .card)
             page = 1
-            hasMore = !videos.isEmpty
+            hasMore = data.archives.count >= 30
         } catch {
             videoError = error.localizedDescription
         }
@@ -481,7 +482,7 @@ struct UpProfileView: View {
             let fresh = videos.appendUnique(data.archives)
             BiliImages.prefetch(fresh.compactMap(\.pic), variant: .card)
             page += 1
-            hasMore = !fresh.isEmpty
+            hasMore = !fresh.isEmpty && data.archives.count >= 30
         } catch {
             loadMoreFailed = true
         }

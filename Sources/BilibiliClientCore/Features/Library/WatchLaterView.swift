@@ -172,7 +172,9 @@ struct WatchLaterView: View {
 
     private func row(_ item: ToViewItem) -> some View {
         let duration = Double(item.duration ?? 0)
-        let progress = duration > 0 ? Double(item.progress ?? 0) / duration : 0
+        let rawProgress = item.progress ?? 0
+        // B 站用 progress == -1 表示「已看完」，与历史记录保持一致
+        let progress: Double = rawProgress < 0 ? 1 : (duration > 0 ? min(max(Double(rawProgress) / duration, 0), 1) : 0)
 
         return MediaListRow(
             coverURL: item.pic ?? "",
@@ -189,7 +191,12 @@ struct WatchLaterView: View {
         Task {
             do {
                 try await LibraryService().removeFromWatchLater(aid: item.aid)
-                items.removeAll { $0.id == item.id }
+                withAnimation(.snappy(duration: 0.22)) {
+                    items.removeAll { $0.id == item.id }
+                }
+                #if os(iOS)
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                #endif
             } catch {
                 errorMessage = error.localizedDescription
             }

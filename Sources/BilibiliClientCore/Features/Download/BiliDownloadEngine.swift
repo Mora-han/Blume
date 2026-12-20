@@ -116,10 +116,15 @@ struct BiliDownloadEngine: Sendable {
         // .m4s 它认不出来，合流时会直接报「不支持此媒体的格式」。
         let videoURL = workDirectory.appendingPathComponent("video.mp4")
         if videoInfo.supportsRanges {
-            try await transport.download(urls: plan.video.urls,
-                                         to: videoURL,
-                                         totalSize: videoSize) { received in
-                reporter.update(overallBytes: received)
+            do {
+                try await transport.download(urls: plan.video.urls,
+                                             to: videoURL,
+                                             totalSize: videoSize) { received in
+                    reporter.update(overallBytes: received)
+                }
+            } catch DownloadError.rangeUnsupported {
+                try await transport.downloadSequentially(urls: plan.video.urls, to: videoURL)
+                reporter.update(overallBytes: videoSize)
             }
         } else {
             try await transport.downloadSequentially(urls: plan.video.urls, to: videoURL)
@@ -132,10 +137,15 @@ struct BiliDownloadEngine: Sendable {
             reporter.setPhase(.downloading, detail: "下载音频轨")
             let destination = workDirectory.appendingPathComponent("audio.mp4")
             if let audioInfo, let size = audioInfo.totalSize, size > 0, audioInfo.supportsRanges {
-                try await transport.download(urls: audio.urls,
-                                             to: destination,
-                                             totalSize: size) { received in
-                    reporter.update(overallBytes: videoSize + received)
+                do {
+                    try await transport.download(urls: audio.urls,
+                                                 to: destination,
+                                                 totalSize: size) { received in
+                        reporter.update(overallBytes: videoSize + received)
+                    }
+                } catch DownloadError.rangeUnsupported {
+                    try await transport.downloadSequentially(urls: audio.urls, to: destination)
+                    reporter.update(overallBytes: videoSize + size)
                 }
             } else {
                 try await transport.downloadSequentially(urls: audio.urls, to: destination)

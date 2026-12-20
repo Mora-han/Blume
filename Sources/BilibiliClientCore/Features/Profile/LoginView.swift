@@ -111,8 +111,13 @@ struct LoginView: View {
                         .resizable()
                         .interpolation(.none)
                         .frame(width: 200, height: 200)
-                } else {
+                } else if statusText.contains("正在获取") {
                     ProgressView()
+                } else {
+                    Image(systemName: "arrow.clockwise.circle")
+                        .font(.system(size: 40))
+                        .foregroundStyle(.secondary)
+                        .onTapGesture { refresh() }
                 }
             }
 
@@ -135,7 +140,7 @@ struct LoginView: View {
                 } label: {
                     Label("刷新", systemImage: "arrow.clockwise")
                 }
-                .disabled(qrImage == nil)
+                .disabled(statusText.contains("正在获取"))
 
                 Button {
                     openInBrowser()
@@ -184,10 +189,14 @@ struct LoginView: View {
     }
 
     private func poll(key: String) async {
+        var transientErrors = 0
         while !Task.isCancelled {
             do {
                 await Task.biliSleep(seconds: 2)
-                switch try await Self.poll(key: key) {
+                guard !Task.isCancelled else { return }
+                let status = try await Self.poll(key: key)
+                transientErrors = 0
+                switch status {
                 case .waiting:
                     statusText = "请使用哔哩哔哩 App 扫码"
                 case .scanned:
@@ -202,8 +211,12 @@ struct LoginView: View {
             } catch is CancellationError {
                 return
             } catch {
-                statusText = error.localizedDescription
-                return
+                transientErrors += 1
+                if transientErrors >= 5 {
+                    statusText = "网络异常：\(error.localizedDescription)，请点击刷新重试"
+                    return
+                }
+                statusText = "网络波动，正在自动重试…"
             }
         }
     }
@@ -281,9 +294,16 @@ private struct BiliWebLoginView: UIViewRepresentable {
             inspectCookies(on: webView)
         }
 
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            AppLog.app.debug("网页登录加载失败", metadata: ["error": "\(error.localizedDescription)"])
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            AppLog.app.debug("网页登录连接失败", metadata: ["error": "\(error.localizedDescription)"])
+        }
+
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
-            inspectCookies(on: webView)
             return .allow
         }
 
@@ -319,6 +339,10 @@ private struct BiliWebLoginView: UIViewRepresentable {
 #endif
 
 enum QRGenerator {
+    #if !os(macOS)
+    private static let ciContext = CIContext()
+    #endif
+
     static func image(from string: String, size: CGFloat) -> PlatformImage? {
         guard let data = string.data(using: .utf8),
               let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
@@ -332,8 +356,7 @@ enum QRGenerator {
         image.addRepresentation(rep)
         return image
         #else
-        let context = CIContext()
-        guard let cg = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        guard let cg = ciContext.createCGImage(scaled, from: scaled.extent) else { return nil }
         return UIImage(cgImage: cg)
         #endif
     }

@@ -37,7 +37,6 @@ struct VideoPlayerSurface: View {
                                   danmakuEnabled: danmakuEnabled,
                                   danmakuSettings: danmakuSettings,
                                   controls: controls)
-                    .id(player)
                 #else
                 IOSPlayerSurface(player: player,
                                  engine: engine,
@@ -58,6 +57,7 @@ struct VideoPlayerSurface: View {
     private var controls: PlayerBarConfig {
         var config = PlayerBarConfig()
         config.isLive = false
+        config.speed = playerController.speed
         config.danmakuEnabled = danmakuEnabled
         config.qualities = playerController.qualities
         config.currentQualityId = playerController.currentQualityId
@@ -80,6 +80,7 @@ struct VideoPlayerSurface: View {
     private var controls: IOSPlayerSurfaceConfig {
         var config = IOSPlayerSurfaceConfig()
         config.isLive = false
+        config.speed = playerController.speed
         config.danmakuEnabled = danmakuEnabled
         config.qualities = playerController.qualities
         config.currentQualityId = playerController.currentQualityId
@@ -196,8 +197,9 @@ struct PlayerAreaReporter: NSViewRepresentable {
                 forName: NSWindow.didResizeNotification, object: window, queue: .main
             ) { [weak self] _ in self?.report() })
             if let scroll = enclosingScrollView {
+                scroll.contentView.postsBoundsChangedNotifications = true
                 scrollObserver = NotificationCenter.default.addObserver(
-                    forName: NSView.boundsDidChangeNotification, object: scroll, queue: .main
+                    forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main
                 ) { [weak self] _ in self?.report() }
             }
             report()

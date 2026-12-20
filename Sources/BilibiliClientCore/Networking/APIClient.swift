@@ -53,12 +53,16 @@ final class APIClient {
     /// 没有这把锁就会各发一遍 buvid / bili_ticket 请求。
     private let fingerprintLock = NSLock()
 
-    private var effectiveCookieHeader: String {
+    private func mergedCookieHeader(override: BiliCookies?) -> String {
         let fp = fingerprintLock.withLock { fingerprintHeader }
-        let ck = credentialLock.withLock { _cookieHeader }
+        let ck = override?.headerValue ?? credentialLock.withLock { _cookieHeader }
         if fp.isEmpty { return ck }
         if ck.isEmpty { return fp }
         return fp + "; " + ck
+    }
+
+    private var effectiveCookieHeader: String {
+        mergedCookieHeader(override: nil)
     }
 
     /// 准备好设备指纹并加入后续请求的 Cookie（幂等，重复调用只算一次；
@@ -100,13 +104,26 @@ final class APIClient {
     /// 单飞：同一 URL（主机+路径+参数）的 GET 正在飞行时，后来的调用直接共享
     /// 这一个请求——页面重试连点、.task 与刷新手势撞车这类「重复并发」从源头消失，
     /// 不再产生成倍的请求风暴。
-    private struct InflightEntry {
-        let id: UUID
+    private final class InflightEntry {
+        let id = UUID()
         let task: Task<(Data, HTTPURLResponse), Error>
+        var waiters: Int = 0
+
+        init(task: Task<(Data, HTTPURLResponse), Error>) {
+            self.task = task
+        }
     }
 
     private let inflightLock = NSLock()
     private var inflight: [String: InflightEntry] = [:]
+
+    private static let snakeCaseDecoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        return d
+    }()
+
+    private static let plainDecoder = JSONDecoder()
 
     /// 412 风控是按「主机 + 路径」来的（实测同主机的直播推荐 412、
     /// 房间信息却 200）：命中后该路径进入退避窗口，窗口内**快速失败**不再往枪口上撞
@@ -159,26 +176,52 @@ final class APIClient {
     private func fetchShared(key: String, request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         try Self.rateGuard(request)
         let entry: InflightEntry = inflightLock.withLock {
-            if let existing = inflight[key] { return existing }
+            if let existing = inflight[key] {
+                existing.waiters += 1
+                return existing
+            }
             let session = self.session
             let created = Task<(Data, HTTPURLResponse), Error> {
                 let (data, response) = try await session.data(for: request)
                 guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
                 return (data, http)
             }
-            let entry = InflightEntry(id: UUID(), task: created)
+            let entry = InflightEntry(task: created)
+            entry.waiters = 1
             inflight[key] = entry
             return entry
         }
-        defer {
+
+        var didDecrement = false
+        func releaseWaiter(cancelIfLast: Bool) {
             inflightLock.withLock {
-                if inflight[key]?.id == entry.id {
-                    inflight[key] = nil
+                guard !didDecrement else { return }
+                didDecrement = true
+                entry.waiters -= 1
+                if entry.waiters <= 0 {
+                    if inflight[key]?.id == entry.id {
+                        inflight[key] = nil
+                    }
+                    if cancelIfLast {
+                        entry.task.cancel()
+                    }
                 }
             }
         }
 
-        let result = try await entry.task.value
+        let result: (Data, HTTPURLResponse)
+        do {
+            result = try await withTaskCancellationHandler {
+                try await entry.task.value
+            } onCancel: {
+                releaseWaiter(cancelIfLast: true)
+            }
+            releaseWaiter(cancelIfLast: false)
+        } catch {
+            releaseWaiter(cancelIfLast: false)
+            throw error
+        }
+
         if result.1.statusCode == 412 {
             Self.rateHit(request)
             throw APIError.http(412)
@@ -217,8 +260,15 @@ final class APIClient {
 
         var components = URLComponents(url: base.appendingPathComponent(path),
                                        resolvingAgainstBaseURL: false)!
-        components.queryItems = finalQuery.sorted { $0.key < $1.key }
-            .map { URLQueryItem(name: $0.key, value: $0.value) }
+        if !finalQuery.isEmpty {
+            // 必须使用与 WBISigner 完全一致的 RFC 3986 / encodeURIComponent 编码，
+            // 否则 `+`、`/`、`:`、`,` 等字符不会被 URLComponents.queryItems 转义，
+            // 既破坏关键词搜索（如 "C++"）也会导致 WBI 签名不匹配。
+            components.percentEncodedQuery = finalQuery
+                .sorted { $0.key < $1.key }
+                .map { "\(WBISigner.encodeURIComponent($0.key))=\(WBISigner.encodeURIComponent($0.value))" }
+                .joined(separator: "&")
+        }
 
         var request = URLRequest(url: components.url!)
         request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
@@ -226,24 +276,22 @@ final class APIClient {
         for (key, value) in headers {
             request.setValue(value, forHTTPHeaderField: key)
         }
-        if !effectiveCookieHeader.isEmpty {
-            request.setValue(effectiveCookieHeader, forHTTPHeaderField: "Cookie")
+        let cookieSnapshot = effectiveCookieHeader
+        if !cookieSnapshot.isEmpty {
+            request.setValue(cookieSnapshot, forHTTPHeaderField: "Cookie")
         }
 
         let started = Date()
         do {
             let headerFingerprint = headers.isEmpty ? "" : headers.sorted { $0.key < $1.key }
                 .map { "\($0.key)=\($0.value)" }.joined(separator: "|")
-            let key = "\(components.url!.absoluteString)#\(headerFingerprint)"
+            let key = "\(components.url!.absoluteString)#\(headerFingerprint)#ck:\(cookieSnapshot.hashValue)"
             let (data, http) = try await fetchShared(key: key, request: request)
             guard (200..<300).contains(http.statusCode) else { throw APIError.http(http.statusCode) }
 
-            let decoder = JSONDecoder()
-            decoder.keyDecodingStrategy = .convertFromSnakeCase
-
             let envelope: BiliEnvelope<T>
             do {
-                envelope = try decoder.decode(BiliEnvelope<T>.self, from: data)
+                envelope = try Self.snakeCaseDecoder.decode(BiliEnvelope<T>.self, from: data)
             } catch {
                 throw APIError.decoding("\(error)")
             }
@@ -267,18 +315,20 @@ final class APIClient {
         var components = URLComponents(url: base.appendingPathComponent(path),
                                        resolvingAgainstBaseURL: false)!
         if !query.isEmpty {
-            components.queryItems = query.sorted { $0.key < $1.key }
-                .map { URLQueryItem(name: $0.key, value: $0.value) }
+            components.percentEncodedQuery = query
+                .sorted { $0.key < $1.key }
+                .map { "\(WBISigner.encodeURIComponent($0.key))=\(WBISigner.encodeURIComponent($0.value))" }
+                .joined(separator: "&")
         }
         var request = URLRequest(url: components.url!)
-        // 显式给 cookie 时用它（续期接口必须带**当前**凭证，而不是可能已更新的全局值）
-        let header = cookies?.headerValue ?? effectiveCookieHeader
+        // 显式给 cookie 时保留设备指纹，只替换用户凭证（续期接口必须带当前凭证与设备指纹）
+        let header = mergedCookieHeader(override: cookies)
         if !header.isEmpty {
             request.setValue(header, forHTTPHeaderField: "Cookie")
         }
         let started = Date()
         do {
-            let key = "\(components.url!.absoluteString)#ck:\(cookies == nil ? "global" : "override")"
+            let key = "\(components.url!.absoluteString)#ck:\(header.hashValue)"
             let (data, http) = try await fetchShared(key: key, request: request)
             guard (200..<300).contains(http.statusCode) else { throw APIError.http(http.statusCode) }
             // 直接返回真实响应：扫码登录 / cookie 续期要从 Set-Cookie 里取凭证，
@@ -307,7 +357,7 @@ final class APIClient {
             .map { "\(Self.encodeFormValue($0.key))=\(Self.encodeFormValue($0.value))" }
             .joined(separator: "&")
         request.httpBody = Data(body.utf8)
-        let header = cookies?.headerValue ?? effectiveCookieHeader
+        let header = mergedCookieHeader(override: cookies)
         if !header.isEmpty {
             request.setValue(header, forHTTPHeaderField: "Cookie")
         }
@@ -347,8 +397,9 @@ final class APIClient {
             .map { "\(Self.encodeFormValue($0.key))=\(Self.encodeFormValue($0.value))" }
             .joined(separator: "&")
         request.httpBody = Data(body.utf8)
-        if !effectiveCookieHeader.isEmpty {
-            request.setValue(effectiveCookieHeader, forHTTPHeaderField: "Cookie")
+        let cookieSnapshot = effectiveCookieHeader
+        if !cookieSnapshot.isEmpty {
+            request.setValue(cookieSnapshot, forHTTPHeaderField: "Cookie")
         }
 
         let started = Date()
@@ -378,8 +429,9 @@ final class APIClient {
             .map { "\(Self.encodeFormValue($0.key))=\(Self.encodeFormValue($0.value))" }
             .joined(separator: "&")
         request.httpBody = Data(body.utf8)
-        if !effectiveCookieHeader.isEmpty {
-            request.setValue(effectiveCookieHeader, forHTTPHeaderField: "Cookie")
+        let cookieSnapshot = effectiveCookieHeader
+        if !cookieSnapshot.isEmpty {
+            request.setValue(cookieSnapshot, forHTTPHeaderField: "Cookie")
         }
 
         let started = Date()
@@ -387,9 +439,12 @@ final class APIClient {
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
             guard (200..<300).contains(http.statusCode) else { throw APIError.http(http.statusCode) }
-            let decoder = JSONDecoder()
-            decoder.keyDecodingStrategy = .convertFromSnakeCase
-            let envelope = try decoder.decode(BiliEnvelope<T>.self, from: data)
+            let envelope: BiliEnvelope<T>
+            do {
+                envelope = try Self.snakeCaseDecoder.decode(BiliEnvelope<T>.self, from: data)
+            } catch {
+                throw APIError.decoding("\(error)")
+            }
             if envelope.code != 0 {
                 throw APIError.biz(code: envelope.code, message: envelope.message)
             }
@@ -410,7 +465,10 @@ final class APIClient {
         var components = URLComponents(url: base.appendingPathComponent(path),
                                        resolvingAgainstBaseURL: false)!
         if !query.isEmpty {
-            components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+            components.percentEncodedQuery = query
+                .sorted { $0.key < $1.key }
+                .map { "\(WBISigner.encodeURIComponent($0.key))=\(WBISigner.encodeURIComponent($0.value))" }
+                .joined(separator: "&")
         }
         var request = URLRequest(url: components.url!)
         request.httpMethod = "POST"
@@ -418,11 +476,10 @@ final class APIClient {
         request.setValue(APIConstants.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(APIConstants.referer, forHTTPHeaderField: "Referer")
         request.setValue("https://www.bilibili.com", forHTTPHeaderField: "Origin")
-        if let body = try? JSONSerialization.data(withJSONObject: json, options: []) {
-            request.httpBody = body
-        }
-        if !effectiveCookieHeader.isEmpty {
-            request.setValue(effectiveCookieHeader, forHTTPHeaderField: "Cookie")
+        request.httpBody = try JSONSerialization.data(withJSONObject: json, options: [])
+        let cookieSnapshot = effectiveCookieHeader
+        if !cookieSnapshot.isEmpty {
+            request.setValue(cookieSnapshot, forHTTPHeaderField: "Cookie")
         }
 
         let started = Date()
@@ -446,8 +503,12 @@ final class APIClient {
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else { throw APIError.http(http.statusCode) }
 
-        let decoder = JSONDecoder()
-        let envelope = try decoder.decode(EmptyEnvelope.self, from: data)
+        let envelope: EmptyEnvelope
+        do {
+            envelope = try plainDecoder.decode(EmptyEnvelope.self, from: data)
+        } catch {
+            throw APIError.decoding("\(error)")
+        }
         guard envelope.code == 0 else {
             throw APIError.biz(code: envelope.code, message: envelope.message)
         }
@@ -503,8 +564,9 @@ final class APIClient {
         var request = URLRequest(url: url)
         request.setValue(APIConstants.referer, forHTTPHeaderField: "Referer")
         request.setValue(APIConstants.userAgent, forHTTPHeaderField: "User-Agent")
-        if !effectiveCookieHeader.isEmpty {
-            request.setValue(effectiveCookieHeader, forHTTPHeaderField: "Cookie")
+        let cookieSnapshot = effectiveCookieHeader
+        if !cookieSnapshot.isEmpty {
+            request.setValue(cookieSnapshot, forHTTPHeaderField: "Cookie")
         }
         if let range {
             request.setValue("bytes=\(range)", forHTTPHeaderField: "Range")
@@ -515,25 +577,6 @@ final class APIClient {
             throw APIError.http((response as? HTTPURLResponse)?.statusCode ?? -1)
         }
         return (data, http)
-    }
-
-    /// 流式拉取 CDN 媒体分片：返回可逐块读取的字节流，供代理边下边转。
-    func streamBytes(from url: URL, range: String? = nil) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
-        var request = URLRequest(url: url)
-        request.setValue(APIConstants.referer, forHTTPHeaderField: "Referer")
-        request.setValue(APIConstants.userAgent, forHTTPHeaderField: "User-Agent")
-        if !effectiveCookieHeader.isEmpty {
-            request.setValue(effectiveCookieHeader, forHTTPHeaderField: "Cookie")
-        }
-        if let range {
-            request.setValue("bytes=\(range)", forHTTPHeaderField: "Range")
-        }
-        let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode) else {
-            throw APIError.http((response as? HTTPURLResponse)?.statusCode ?? -1)
-        }
-        return (bytes, http)
     }
 
 }

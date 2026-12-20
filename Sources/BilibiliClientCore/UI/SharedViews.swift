@@ -842,7 +842,6 @@ private struct VideoContextMenuModifier: ViewModifier {
     let upName: String?
 
     @EnvironmentObject private var session: SessionStore
-    @EnvironmentObject private var router: AppRouter
 
     private var videoURL: URL? {
         URL(string: "https://www.bilibili.com/video/\(bvid)")
@@ -862,7 +861,7 @@ private struct VideoContextMenuModifier: ViewModifier {
 
             if let upMid, upMid > 0 {
                 Button {
-                    router.openUp(upMid)
+                    AppRouter.shared.openUp(upMid)
                 } label: {
                     Label(upName.map { "查看 UP 主 · \($0)" } ?? "查看 UP 主主页",
                           systemImage: "person.crop.circle")

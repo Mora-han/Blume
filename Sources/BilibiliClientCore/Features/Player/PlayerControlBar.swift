@@ -20,6 +20,8 @@ struct PlayerBarConfig {
     /// 清晰度列表；空表示不显示画质入口（直播）
     var qualities: [PlayerController.Quality] = []
     var currentQualityId: Int?
+    /// 当前倍速（同步自 PlayerController，避免切清晰度/重建控制栏时被覆盖回 1.0×）
+    var speed: Float = 1
     /// 空降助手在进度条上要画的片段标记（空 = 不画）
     var sponsorMarkers: [SponsorMarker] = []
     /// 空降提示卡片；nil = 不显示
@@ -87,31 +89,35 @@ final class PlayerBarModel: ObservableObject {
 
     // MARK: - 生命周期
 
-    /// 绑定播放器并启动节拍；换 player 时重新绑（倍速偏好会套用到新播放器）。
+    /// 绑定播放器并启动节拍；仅在切换为新 player 时刷新并唤醒控制栏。
     func bind(player: AVPlayer?) {
-        if self.player !== player {
+        let changed = self.player !== player
+        if changed {
             self.player = player
             if let player {
                 player.biliDefaultRate = speed
             }
         }
         startTicking()
-        refresh()
-        pokeActivity()
+        if changed {
+            refresh()
+            pokeActivity()
+        }
     }
 
     /// 宿主每次 SwiftUI 更新时推入的配置
     func apply(_ config: PlayerBarConfig) {
         self.config = config
-        isLive = config.isLive
+        if isLive != config.isLive { isLive = config.isLive }
         if let enabled = config.danmakuEnabled {
-            hasDanmakuToggle = true
-            danmakuEnabled = enabled
-        } else {
+            if !hasDanmakuToggle { hasDanmakuToggle = true }
+            if danmakuEnabled != enabled { danmakuEnabled = enabled }
+        } else if hasDanmakuToggle {
             hasDanmakuToggle = false
         }
-        qualities = config.qualities
-        currentQualityId = config.currentQualityId
+        if qualities != config.qualities { qualities = config.qualities }
+        if currentQualityId != config.currentQualityId { currentQualityId = config.currentQualityId }
+        if abs(speed - config.speed) > 0.01 { speed = config.speed }
         if sponsorMarkers != config.sponsorMarkers {
             sponsorMarkers = config.sponsorMarkers
         }
@@ -145,18 +151,29 @@ final class PlayerBarModel: ObservableObject {
 
     private func refresh() {
         guard let player else { return }
+        let playing = player.timeControlStatus == .playing
+        if isPlaying != playing {
+            isPlaying = playing
+        }
+        if !playing, !isScrubbing, !isBarVisible {
+            // 暂停时控制栏常驻，避免找不到播放键
+            isBarVisible = true
+        }
+        // 控制栏隐藏时不刷新时间轴状态，消除后台 4Hz 无效重绘
+        guard isBarVisible || isScrubbing else { return }
         let seconds = player.currentTime().seconds
         if seconds.isFinite, !isScrubbing {
-            position = max(seconds, 0)
+            let clamped = max(seconds, 0)
+            if abs(position - clamped) >= 0.05 {
+                position = clamped
+            }
         }
         if let item = player.currentItem {
             let total = item.duration.seconds
-            duration = (total.isFinite && total > 0) ? total : 0
-        }
-        isPlaying = player.timeControlStatus == .playing
-        if !isPlaying, !isScrubbing {
-            // 暂停时控制栏常驻，避免找不到播放键
-            isBarVisible = true
+            let normalized = (total.isFinite && total > 0) ? total : 0
+            if abs(duration - normalized) >= 0.05 {
+                duration = normalized
+            }
         }
     }
 
@@ -302,6 +319,7 @@ struct PlayerControlBar: View {
                 } label: {
                     Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 12, weight: .semibold))
+                        .contentTransition(.symbolEffect(.replace))
                         .frame(width: 26, height: 22)
                 }
                 .controlPill()
@@ -313,7 +331,9 @@ struct PlayerControlBar: View {
 
                 Spacer(minLength: 10)
 
-                speedButton
+                if model.hasTimeline {
+                    speedButton
+                }
 
                 if model.hasDanmakuToggle {
                     Button {
@@ -367,12 +387,13 @@ struct PlayerControlBar: View {
             }
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.primary)
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
         .background {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(.white.opacity(0.06))
+                .fill(.black.opacity(0.38))
                 .biliGlass(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .onHover { model.setHoveringBar($0) }
@@ -402,8 +423,10 @@ struct PlayerControlBar: View {
                 // 没有空降片段时这一层完全不出现，控制栏高度与改造前一致
                 if !model.sponsorMarkers.isEmpty {
                     SponsorMarkerStrip(markers: model.sponsorMarkers, duration: model.duration)
+                        .transition(.opacity)
                 }
             }
+            .animation(.easeOut(duration: 0.18), value: model.sponsorMarkers.isEmpty)
 
             Text(Formatters.duration(Int(model.duration)))
                 .font(.system(size: 11, weight: .medium))

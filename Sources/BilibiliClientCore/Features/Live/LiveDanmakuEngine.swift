@@ -55,6 +55,10 @@ final class LiveDanmakuEngine: ObservableObject {
     }
 
     deinit {
+        reconnectTask?.cancel()
+        receiveTask?.cancel()
+        heartbeatTask?.cancel()
+        task?.cancel()
         session.invalidateAndCancel()
     }
 
@@ -69,6 +73,7 @@ final class LiveDanmakuEngine: ObservableObject {
         defer { connecting = false }
         errorText = nil
         do {
+            await APIClient.shared.ensureFingerprint()
             let conf = try await LiveService().danmuConf(roomId: roomId)
             guard gen == generation else { return }
             guard let token = conf.token,
@@ -133,7 +138,16 @@ final class LiveDanmakuEngine: ObservableObject {
 
         let auth = Self.packet(op: 7, protover: 1,
                                body: Data(authBody(roomId: roomId, token: token).utf8))
-        try await task.send(.data(auth))
+        do {
+            try await task.send(.data(auth))
+        } catch {
+            // 发送认证包失败时必须清理 self.task，否则重连按钮会永远卡在 `if task != nil` 守卫上
+            task.cancel()
+            if self.task === task {
+                self.task = nil
+            }
+            throw error
+        }
         startReceiveLoop(task)
         startHeartbeat(task)
     }
@@ -236,6 +250,8 @@ final class LiveDanmakuEngine: ObservableObject {
                 AppLog.live.error("弹幕认证失败", metadata: ["roomId": "\(roomId)", "code": "\(code?["code"] ?? "nil")"])
                 connected = false
                 errorText = "弹幕连接认证失败"
+                task?.cancel()
+                task = nil
             }
         case 3: // 心跳回复：body 为热度数值或 JSON
             parsePopularity(body)
@@ -356,14 +372,17 @@ final class LiveDanmakuEngine: ObservableObject {
         // 弹幕 token 与账号绑定：登录后须用真实 uid 认证，否则服务端会直接断开
         // （uid=0 仅对匿名 token 有效）。
         let uid = Int(APIClient.shared.cookies.dedeUserID ?? "") ?? 0
-        let dict: [String: Any] = [
+        var dict: [String: Any] = [
             "uid": uid,
             "roomid": roomId,
-            "protover": 2,
+            "protover": 3,
             "platform": "web",
             "type": 2,
             "key": token,
         ]
+        if let buvid3 = UserDefaults.standard.string(forKey: "device.buvid3"), !buvid3.isEmpty {
+            dict["buvid"] = buvid3
+        }
         let data = try? JSONSerialization.data(withJSONObject: dict, options: [])
         return String(data: data ?? Data(), encoding: .utf8) ?? ""
     }

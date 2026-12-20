@@ -111,13 +111,13 @@ struct DownloadOptions: Sendable {
             }
         }
 
-        /// 该编码在 `codecs` 字段里的前缀。
-        var codecPrefix: String? {
+        /// 该编码在 `codecs` 字段里的匹配前缀（HEVC 同时包含 hev1 与 hvc1）。
+        var codecPrefixes: [String] {
             switch self {
-            case .avc: "avc1"
-            case .hevc: "hev1"
-            case .av1: "av01"
-            case .any: nil
+            case .avc: ["avc1"]
+            case .hevc: ["hev1", "hvc1"]
+            case .av1: ["av01"]
+            case .any: []
             }
         }
     }
@@ -144,12 +144,14 @@ struct DownloadOptions: Sendable {
 
     static let defaultFileNameTemplate = "{title}"
 
-    /// 平台默认下载目录。
+    /// 平台默认下载目录（使用专属子目录，避免离线缓存清理误删用户个人下载文件）。
     static var defaultOutputDirectory: URL {
         let fileManager = FileManager.default
         #if os(macOS)
         if let downloads = fileManager.urls(for: .downloadsDirectory, in: .userDomainMask).first {
-            return downloads
+            let appFolder = downloads.appendingPathComponent("BilibiliClient", isDirectory: true)
+            try? fileManager.createDirectory(at: appFolder, withIntermediateDirectories: true)
+            return appFolder
         }
         #else
         if let documents = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first {

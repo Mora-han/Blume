@@ -26,7 +26,7 @@ struct BilibiliTextParser {
     /// 3: #话题#
     /// 4: 时间戳（例如 02:30、1:05:20、02：30）
     private static let pattern =
-        #"(https?://[^\s]+|www\.[^\s]+|BV[0-9A-Za-z]{10})|(@[^\s@#，。！？；：、）】]+)|(#(?:[^#\s][^#\n]{0,38})#)|(\b(?:\d{1,2}[:：])?\d{1,2}[:：]\d{2}\b)"#
+        #"(https?://[^\s，。！？；：、）】》」”’"']+|www\.[^\s，。！？；：、）】》」”’"']+|(?<![0-9A-Za-z])BV[0-9A-Za-z]{10}(?![0-9A-Za-z]))|(@[^\s@#，。！？；：、）】]+)|(#(?:[^#\s][^#\n]{0,38})#)|((?<![0-9A-Za-z:])(?:\d{1,2}[:：])?\d{1,2}[:：]\d{2}(?![0-9A-Za-z:]))"#
 
     private static let regex = try? NSRegularExpression(pattern: pattern)
 
@@ -130,15 +130,19 @@ struct RichText: View {
             .fixedSize(horizontal: false, vertical: true)
             .modifier(RichTextSelection(selectable: selectable))
             .environment(\.openURL, OpenURLAction { url in
-                if url.scheme == "bili-time",
-                   let host = url.host,
-                   let seconds = Double(host),
-                   let seekTimestamp {
-                    seekTimestamp(seconds)
+                if url.scheme == "bili-time" {
+                    if let host = url.host, let seconds = Double(host), let seekTimestamp {
+                        seekTimestamp(seconds)
+                    }
+                    // 即使当前页面没有播放器（如动态/评论页），也拦截自定义 scheme 避免弹出系统「无可用应用」报错
                     return .handled
                 }
                 if url.scheme == "bili-video", let bvid = url.host, !bvid.isEmpty {
                     AppRouter.shared.openVideo(bvid)
+                    return .handled
+                }
+                if let host = url.host?.lowercased(), host.hasSuffix("bilibili.com"),
+                   AppRouter.shared.handleIncomingURL(url) {
                     return .handled
                 }
                 return .systemAction

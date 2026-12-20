@@ -117,6 +117,10 @@ struct IOSSettingsView: View {
             // 列表形态没有列数概念，iPad / Mac 的卡片网格本来就按窗口宽度自动排 2~4 列。
             if isCompactWidth, displayMode == VideoDisplayMode.card.rawValue {
                 Toggle("卡片一行两个", isOn: $twoColumnCards)
+                    .onChange(of: twoColumnCards) { _, _ in
+                        // 手动切换设置开关时重置双指缩放自定义列数，确保开关即时生效
+                        UserDefaults.standard.set(0, forKey: "homeFeedCustomColumns")
+                    }
             }
         } header: {
             Text("视频显示")

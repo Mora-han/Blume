@@ -303,13 +303,18 @@ struct FavoritesView: View {
         }
     }
 
-    /// 从当前收藏夹移除一条：仅当服务端成功后同步移除本地条目。
+    /// 从当前收藏夹移除一条：仅当服务端成功后同步移除本地条目并带动画。
     private func remove(_ media: FavMedia) {
         Task {
             guard let folderID = selectedFolderId else { return }
             do {
                 try await LibraryService().removeFavorite(aid: media.id, folderId: folderID)
-                medias.removeAll { $0.id == media.id }
+                withAnimation(.snappy(duration: 0.22)) {
+                    medias.removeAll { $0.id == media.id }
+                }
+                #if os(iOS)
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                #endif
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -322,13 +327,22 @@ struct FavoritesView: View {
         loadMoreFailed = false
         do {
             let data = try await LibraryService().favoriteResources(mediaId: folderId, page: page + 1)
+            // 防止切换收藏夹后旧翻页响应污染新收藏夹列表
+            guard selectedFolderId == folderId, !Task.isCancelled else {
+                isLoadingMore = false
+                return
+            }
             let fresh = medias.appendUnique(data.medias)
             BiliImages.prefetch(fresh.map { $0.cover }, variant: .card)
             page += 1
             hasMore = (data.hasMore ?? false) && !fresh.isEmpty
         } catch {
-            loadMoreFailed = true
+            if selectedFolderId == folderId {
+                loadMoreFailed = true
+            }
         }
-        isLoadingMore = false
+        if selectedFolderId == folderId {
+            isLoadingMore = false
+        }
     }
 }

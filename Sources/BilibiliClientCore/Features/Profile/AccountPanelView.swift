@@ -73,14 +73,22 @@ struct AccountPanelView: View {
         .padding(.vertical, 8)
     }
 
+    @State private var showLogoutConfirm = false
+
     private var logoutButton: some View {
         Button(role: .destructive) {
-            session.logout()
+            showLogoutConfirm = true
         } label: {
             Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
                 .font(.callout)
         }
         .buttonStyle(.bordered)
         .frame(maxWidth: .infinity)
+        .confirmationDialog("确认退出当前账号？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
+            Button("退出登录", role: .destructive) {
+                session.logout()
+            }
+            Button("取消", role: .cancel) {}
+        }
     }
 }

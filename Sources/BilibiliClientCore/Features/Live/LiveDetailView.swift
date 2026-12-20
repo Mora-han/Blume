@@ -899,10 +899,16 @@ struct LiveDetailView: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(link, forType: .string)
         #endif
-        copiedLinkToast = true
+        withAnimation(.snappy(duration: 0.2)) {
+            copiedLinkToast = true
+        }
         Task {
             try? await Task.sleep(for: .seconds(1.5))
-            copiedLinkToast = false
+            await MainActor.run {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    copiedLinkToast = false
+                }
+            }
         }
     }
 
@@ -959,7 +965,7 @@ struct LiveDetailView: View {
                     await model.retry(roomId: currentRoomId)
                 })
             case .ready:
-                if let avPlayer = model.player {
+                if model.player != nil {
                     LivePlayerSurface(
                         model: model,
                         danmakuEngine: overlayDanmaku,
@@ -973,7 +979,6 @@ struct LiveDetailView: View {
                             }
                         }
                     )
-                    .id(avPlayer)
                 } else {
                     Color.clear
                 }
@@ -1268,10 +1273,11 @@ private struct LiveChatPanel: View {
     }
 
     var body: some View {
+        let messages = visibleMessages
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 6) {
-                    ForEach(visibleMessages) { message in
+                    ForEach(messages) { message in
                         LiveChatRow(message: message)
                             .id(message.id)
                     }
@@ -1280,12 +1286,14 @@ private struct LiveChatPanel: View {
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .biliOnChange(of: visibleMessages.last?.id) { _, _ in
-                guard let last = visibleMessages.last else { return }
+            .biliOnChange(of: messages.last?.id) { _, _ in
+                guard let last = messages.last else { return }
                 let idleSinceScroll = lastUserScroll
                     .map { Date().timeIntervalSince($0) >= scrollBackDelay } ?? true
                 guard autoFollow || idleSinceScroll else { return }
-                autoFollow = true
+                withAnimation(.snappy(duration: 0.2)) {
+                    autoFollow = true
+                }
                 withAnimation(.easeOut(duration: 0.18)) {
                     proxy.scrollTo(last.id, anchor: .bottom)
                 }
@@ -1299,9 +1307,13 @@ private struct LiveChatPanel: View {
                 )
             } action: { old, new in
                 if new.remainingToBottom < 36 {
-                    autoFollow = true
+                    if !autoFollow {
+                        withAnimation(.snappy(duration: 0.2)) { autoFollow = true }
+                    }
                 } else if new.offsetY < old.offsetY - 1 {
-                    autoFollow = false
+                    if autoFollow {
+                        withAnimation(.snappy(duration: 0.2)) { autoFollow = false }
+                    }
                     lastUserScroll = Date()
                 }
             }
@@ -1310,19 +1322,25 @@ private struct LiveChatPanel: View {
                 await Task.biliSleep(seconds: scrollBackDelay)
                 guard !Task.isCancelled, !autoFollow,
                       Date().timeIntervalSince(scrollTime) >= scrollBackDelay,
-                      let last = visibleMessages.last else { return }
-                autoFollow = true
+                      let last = messages.last else { return }
+                withAnimation(.snappy(duration: 0.2)) {
+                    autoFollow = true
+                }
                 withAnimation(.easeOut(duration: 0.25)) {
                     proxy.scrollTo(last.id, anchor: .bottom)
                 }
             }
-            .overlay { liveChatPlaceholder }
+            .overlay {
+                if messages.isEmpty {
+                    liveChatPlaceholder
+                }
+            }
             .overlay(alignment: .bottomTrailing) {
-                if !autoFollow, let last = visibleMessages.last {
+                if !autoFollow, let last = messages.last {
                     Button {
-                        autoFollow = true
-                        lastUserScroll = nil
                         withAnimation(.snappy(duration: 0.22)) {
+                            autoFollow = true
+                            lastUserScroll = nil
                             proxy.scrollTo(last.id, anchor: .bottom)
                         }
                     } label: {
@@ -1331,11 +1349,7 @@ private struct LiveChatPanel: View {
                             .foregroundStyle(.primary)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
-                            .background(.ultraThinMaterial, in: Capsule(style: .continuous))
-                            .overlay {
-                                Capsule(style: .continuous)
-                                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
-                            }
+                            .biliGlass(Capsule(style: .continuous), interactive: true)
                     }
                     .buttonStyle(.plain)
                     .padding(12)
@@ -1345,21 +1359,18 @@ private struct LiveChatPanel: View {
         }
     }
 
-    @ViewBuilder
     private var liveChatPlaceholder: some View {
-        if visibleMessages.isEmpty {
-            VStack(spacing: 6) {
-                Image(systemName: "bubble.left.and.bubble.right")
-                    .font(.title3)
-                    .foregroundStyle(.tertiary)
-                Text(engine.errorText ?? "等待弹幕…")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .multilineTextAlignment(.center)
-            }
-            .padding(.horizontal, 12)
-            .allowsHitTesting(false)
+        VStack(spacing: 6) {
+            Image(systemName: "bubble.left.and.bubble.right")
+                .font(.title3)
+                .foregroundStyle(.tertiary)
+            Text(engine.errorText ?? "等待弹幕…")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .multilineTextAlignment(.center)
         }
+        .padding(.horizontal, 12)
+        .allowsHitTesting(false)
     }
 }
 

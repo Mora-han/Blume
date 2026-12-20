@@ -74,17 +74,16 @@ enum Formatters {
         guard let host = url.host?.lowercased(), host.hasSuffix("hdslb.com") else { return url }
         // 动图不转静态 WebP（后缀会把 gif 变成一张静帧）
         guard !url.path.lowercased().hasSuffix(".gif") else { return url }
-        var text = url.absoluteString
-        // 已经带过 @ 后缀（如接口返回的 @320w）就不要重复拼
-        if let mark = text.lastIndex(of: "@"), !text[text.index(after: mark)...].isEmpty {
+        // 仅检查路径末尾文件名是否已带 @ 后缀，避免查询参数里的 @ 导致跳过缩放
+        if let mark = url.lastPathComponent.lastIndex(of: "@"),
+           !url.lastPathComponent[url.lastPathComponent.index(after: mark)...].isEmpty {
             return url
         }
-        if let queryStart = text.firstIndex(of: "?") {
-            text.insert(contentsOf: suffix, at: queryStart)
-        } else {
-            text += suffix
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url
         }
-        return URL(string: text) ?? url
+        components.path += suffix
+        return components.url ?? url
     }
 
     /// 定点小数格式化（规避部分环境下 String(format:) 失效的问题）。

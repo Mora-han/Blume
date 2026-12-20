@@ -17,6 +17,7 @@ struct OfflineCacheView: View {
     @State private var items: [OfflineVideoItem] = []
     @State private var playingItem: OfflineVideoItem?
     @State private var showClearConfirm = false
+    @State private var deleteError: String?
 
     private static let sizeFormatter: ByteCountFormatter = {
         let f = ByteCountFormatter()
@@ -77,8 +78,8 @@ struct OfflineCacheView: View {
             .padding(20)
             #endif
         }
-        .feedRefreshable { refreshList() }
-        .onAppear { refreshList() }
+        .feedRefreshable { await refreshList() }
+        .task { await refreshList() }
         .confirmationDialog("清空全部离线缓存视频？",
                             isPresented: $showClearConfirm,
                             titleVisibility: .visible) {
@@ -86,6 +87,14 @@ struct OfflineCacheView: View {
                 clearAll()
             }
             Button("取消", role: .cancel) {}
+        }
+        .alert("操作失败", isPresented: Binding(
+            get: { deleteError != nil },
+            set: { if !$0 { deleteError = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(deleteError ?? "")
         }
         #if os(iOS)
         .fullScreenCover(item: $playingItem) { item in
@@ -152,42 +161,87 @@ struct OfflineCacheView: View {
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    private func refreshList() {
+    private func refreshList() async {
         let dir = DownloadOptions.defaultOutputDirectory
-        let fm = FileManager.default
-        guard let urls = try? fm.contentsOfDirectory(
-            at: dir,
-            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            items = []
-            return
+        let list = await Task.detached(priority: .userInitiated) { () -> [OfflineVideoItem] in
+            let fm = FileManager.default
+            guard let urls = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            ) else {
+                return []
+            }
+            let mediaExts: Set<String> = ["mp4", "mov", "m4v"]
+            return urls.compactMap { url in
+                guard mediaExts.contains(url.pathExtension.lowercased()) else { return nil }
+                let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                let size = Int64(values?.fileSize ?? 0)
+                let date = values?.contentModificationDate ?? .distantPast
+                let title = url.deletingPathExtension().lastPathComponent
+                return OfflineVideoItem(url: url, title: title, fileSize: size, modifiedAt: date)
+            }.sorted { $0.modifiedAt > $1.modifiedAt }
+        }.value
+        withAnimation(.snappy(duration: 0.2)) {
+            items = list
         }
-        let mediaExts: Set<String> = ["mp4", "mov", "m4v"]
-        let list: [OfflineVideoItem] = urls.compactMap { url in
-            guard mediaExts.contains(url.pathExtension.lowercased()) else { return nil }
-            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-            let size = Int64(values?.fileSize ?? 0)
-            let date = values?.contentModificationDate ?? .distantPast
-            let title = url.deletingPathExtension().lastPathComponent
-            return OfflineVideoItem(url: url, title: title, fileSize: size, modifiedAt: date)
-        }.sorted { $0.modifiedAt > $1.modifiedAt }
-        items = list
     }
 
     private func delete(_ item: OfflineVideoItem) {
-        try? FileManager.default.removeItem(at: item.url)
-        withAnimation(.snappy(duration: 0.2)) {
-            items.removeAll { $0.id == item.id }
+        let url = item.url
+        Task {
+            let errorMessage = await Task.detached(priority: .userInitiated) { () -> String? in
+                do {
+                    #if os(macOS)
+                    try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                    #else
+                    try FileManager.default.removeItem(at: url)
+                    #endif
+                    return nil
+                } catch {
+                    return error.localizedDescription
+                }
+            }.value
+            if let errorMessage {
+                deleteError = errorMessage
+                return
+            }
+            if playingItem?.id == item.id {
+                playingItem = nil
+            }
+            withAnimation(.snappy(duration: 0.2)) {
+                items.removeAll { $0.id == item.id }
+            }
         }
     }
 
     private func clearAll() {
-        for item in items {
-            try? FileManager.default.removeItem(at: item.url)
-        }
-        withAnimation(.snappy(duration: 0.2)) {
-            items = []
+        let targets = items
+        Task {
+            let failedURLs = await Task.detached(priority: .userInitiated) { () -> Set<URL> in
+                var failed = Set<URL>()
+                for item in targets {
+                    do {
+                        #if os(macOS)
+                        try FileManager.default.trashItem(at: item.url, resultingItemURL: nil)
+                        #else
+                        try FileManager.default.removeItem(at: item.url)
+                        #endif
+                    } catch {
+                        failed.insert(item.url)
+                    }
+                }
+                return failed
+            }.value
+            if let playing = playingItem, !failedURLs.contains(playing.url) {
+                playingItem = nil
+            }
+            withAnimation(.snappy(duration: 0.2)) {
+                items.removeAll { !failedURLs.contains($0.url) }
+            }
+            if !failedURLs.isEmpty {
+                deleteError = "有 \(failedURLs.count) 个文件删除失败，请稍后重试"
+            }
         }
     }
 }
@@ -202,27 +256,36 @@ private struct OfflineNativePlayer: View {
         ZStack(alignment: .topTrailing) {
             if let player {
                 VideoPlayer(player: player)
-                    .onAppear { player.play() }
+                    .onAppear {
+                        PlayerController.shared.pauseIfPlaying()
+                        player.play()
+                    }
                     .onDisappear { player.pause() }
             } else {
                 Color.black
             }
 
-            #if os(macOS)
             Button {
                 dismiss()
             } label: {
                 Image(systemName: "xmark")
                     .font(.headline)
                     .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .frame(width: 36, height: 36)
+                    .biliGlass(Circle(), interactive: true)
             }
             .buttonStyle(.plain)
-            .padding(14)
+            .keyboardShortcut(.cancelAction)
+            .accessibilityLabel("关闭播放器")
+            .padding(.horizontal, 16)
+            #if os(iOS)
+            .padding(.top, 52)
+            #else
+            .padding(.top, 14)
             #endif
         }
         .onAppear {
+            PlayerController.shared.pauseIfPlaying()
             if player == nil {
                 player = AVPlayer(url: url)
             }

@@ -1084,15 +1084,17 @@ struct DynamicImageTile: View {
     }
 }
 
-/// 动态点赞按钮：乐观更新，失败自动回滚。
+/// 动态点赞按钮：检查登录态、乐观更新与精确回滚、同步服务端刷新值并带微动画和触感。
 struct DynamicLikeButton: View {
     let dynamicID: String
     let initialLiked: Bool
     let initialCount: Int
 
+    @EnvironmentObject private var session: SessionStore
     @State private var liked: Bool
     @State private var count: Int
     @State private var isBusy = false
+    @State private var showLogin = false
 
     init(dynamicID: String, initialLiked: Bool, initialCount: Int) {
         self.dynamicID = dynamicID
@@ -1108,7 +1110,9 @@ struct DynamicLikeButton: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: liked ? "heart.fill" : "heart")
+                    .contentTransition(.symbolEffect(.replace))
                 Text(Formatters.count(count))
+                    .contentTransition(.numericText())
             }
             .font(.caption)
             .monospacedDigit()
@@ -1119,22 +1123,41 @@ struct DynamicLikeButton: View {
         .disabled(isBusy)
         .help(liked ? "取消点赞" : "点赞")
         .accessibilityLabel(liked ? "取消点赞" : "点赞")
+        #if os(iOS)
+        .sensoryFeedback(.impact(weight: .light), trigger: liked)
+        #endif
+        .onChange(of: initialLiked) { _, newValue in
+            if !isBusy { liked = newValue }
+        }
+        .onChange(of: initialCount) { _, newValue in
+            if !isBusy { count = newValue }
+        }
+        .sheet(isPresented: $showLogin) { LoginView() }
     }
 
     private func toggle() {
+        guard session.loggedIn else {
+            showLogin = true
+            return
+        }
         guard !isBusy else { return }
         isBusy = true
-        let target = !liked
-        let delta = target ? 1 : -1
-        liked = target
-        count = max(0, count + delta)
+        let oldLiked = liked
+        let oldCount = count
+        let target = !oldLiked
+        withAnimation(.snappy(duration: 0.2)) {
+            liked = target
+            count = max(0, oldCount + (target ? 1 : -1))
+        }
         Task {
             defer { isBusy = false }
             do {
                 try await DynamicService().like(dynamicID: dynamicID, liked: target)
             } catch {
-                liked = !target
-                count = max(0, count - delta)
+                withAnimation(.snappy(duration: 0.2)) {
+                    liked = oldLiked
+                    count = oldCount
+                }
             }
         }
     }

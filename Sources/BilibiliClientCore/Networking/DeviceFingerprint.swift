@@ -60,14 +60,18 @@ enum DeviceFingerprint {
         return header
     }
 
-    /// 把缓存清掉，下次重新组装（登录态变化等场景可用）。
-    static func reset() {
-        lock.withLock {
-            cachedHeader = nil
-            cachedTicket = nil
-            cachedIsComplete = false
-        }
-    }
+    /// 独立的无状态会话，避免污染系统 `HTTPCookieStorage.shared`。
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 30
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        return URLSession(configuration: config)
+    }()
+
+    /// 进程级固定的 b_lsid（避免 ticket 刷新时在同一会话内中途更换）。
+    private static let sessionLsid = makeLsid()
 
     // MARK: - 组装
 
@@ -105,8 +109,8 @@ enum DeviceFingerprint {
         }
         parts.append("_uuid=\(uuid)")
 
-        // 4) b_lsid：每次进程启动换一个（真实 web 客户端行为）
-        parts.append("b_lsid=\(makeLsid())")
+        // 4) b_lsid：每个进程启动固定一个（真实 web 客户端行为）
+        parts.append("b_lsid=\(sessionLsid)")
 
         // 5) buvid_fp：稳定指纹值
         var fp = defaults.string(forKey: Key.fp) ?? ""
@@ -117,7 +121,7 @@ enum DeviceFingerprint {
         parts.append("buvid_fp=\(fp)")
 
         // 6) bili_ticket：3 天有效，快到期就续
-        let ticket = await validTicket(buvid3: b3)
+        let ticket = await validTicket()
         if let ticket {
             parts.append("bili_ticket=\(ticket.value)")
             parts.append("bili_ticket_expires=\(ticket.expiresAt)")
@@ -128,7 +132,7 @@ enum DeviceFingerprint {
     }
 
     /// 取一张还有效的 bili_ticket（内存 → 磁盘 → 重新申请）。
-    private static func validTicket(buvid3: String) async -> Ticket? {
+    private static func validTicket() async -> Ticket? {
         let now = Int(Date().timeIntervalSince1970)
         if let cached = lock.withLock({ cachedTicket }), cached.expiresAt - 3600 > now {
             return cached
@@ -157,6 +161,7 @@ enum DeviceFingerprint {
             let b4: String?
         }
         struct Envelope: Decodable {
+            let code: Int?
             let data: Spi?
         }
         guard let url = URL(string: "https://api.bilibili.com/x/frontend/finger/spi") else { return nil }
@@ -164,11 +169,13 @@ enum DeviceFingerprint {
         request.setValue(APIConstants.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(APIConstants.referer, forHTTPHeaderField: "Referer")
         do {
-            let (data, _) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
             let decoder = JSONDecoder()
             decoder.keyDecodingStrategy = .convertFromSnakeCase
             let envelope = try decoder.decode(Envelope.self, from: data)
-            guard let b3 = envelope.data?.b3, let b4 = envelope.data?.b4,
+            guard (envelope.code ?? 0) == 0,
+                  let b3 = envelope.data?.b3, let b4 = envelope.data?.b4,
                   !b3.isEmpty, !b4.isEmpty else { return nil }
             return (b3, b4)
         } catch {
@@ -208,11 +215,13 @@ enum DeviceFingerprint {
         request.setValue(APIConstants.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(APIConstants.referer, forHTTPHeaderField: "Referer")
         do {
-            let (data, _) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
             let decoder = JSONDecoder()
             decoder.keyDecodingStrategy = .convertFromSnakeCase
             let envelope = try decoder.decode(Envelope.self, from: data)
-            guard let ticket = envelope.data?.ticket, !ticket.isEmpty else { return nil }
+            guard (envelope.code ?? 0) == 0,
+                  let ticket = envelope.data?.ticket, !ticket.isEmpty else { return nil }
             let ttl = envelope.data?.ttl ?? 259_200
             let createdAt = envelope.data?.createdAt ?? ts
             return Ticket(value: ticket, expiresAt: createdAt + ttl)

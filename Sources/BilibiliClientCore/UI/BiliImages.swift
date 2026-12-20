@@ -53,7 +53,7 @@ public enum BiliImages {
             }
             inFlight[url] = task
             let result = await task.value
-            inFlight[url] = nil
+            clearInFlight(url: url, matching: task)
             return result
         }
 

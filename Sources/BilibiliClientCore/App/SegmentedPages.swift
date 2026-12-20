@@ -28,21 +28,26 @@ struct SegmentedPages: View {
         self.titles = titles
         self._selection = selection
         self.pages = pages
-        _visited = State(initialValue: [0, selection.wrappedValue])
+        let clamped = pages.isEmpty ? 0 : min(max(selection.wrappedValue, 0), pages.count - 1)
+        _visited = State(initialValue: pages.isEmpty ? [] : [clamped])
     }
 
     var body: some View {
         ZStack {
             ForEach(visited.sorted(), id: \.self) { index in
-                pages[index]
-                    .opacity(selection == index ? 1 : 0)
-                    .allowsHitTesting(selection == index)
-                    .accessibilityHidden(selection != index)
-                    .zIndex(selection == index ? 1 : 0)
+                if pages.indices.contains(index) {
+                    pages[index]
+                        .opacity(selection == index ? 1 : 0)
+                        .allowsHitTesting(selection == index)
+                        .accessibilityHidden(selection != index)
+                        .zIndex(selection == index ? 1 : 0)
+                }
             }
         }
+        .animation(.easeOut(duration: 0.16), value: selection)
         .sensoryFeedback(.selection, trigger: selection)
         .biliOnChange(of: selection) { _, newValue in
+            guard pages.indices.contains(newValue) else { return }
             visited.insert(newValue)
         }
         .toolbar {

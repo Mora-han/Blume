@@ -259,33 +259,34 @@ final class IOSPlayerBarModel: ObservableObject {
 
     // MARK: - 生命周期
 
-    /// 绑定播放器并启动节拍；换 player 时重新绑（倍速偏好套用到新播放器）。
+    /// 绑定播放器并启动节拍；仅在切换为新 player 时刷新并唤醒控制栏，
+    /// 避免 SwiftUI 父视图任意刷新（评论加载、直播弹幕、在线人数等）反复把已隐藏的控制栏顶出来。
     func bind(player: AVPlayer?) {
-        if self.player !== player {
+        let changed = self.player !== player
+        if changed {
             self.player = player
             player?.biliDefaultRate = speed
         }
         startTicking()
-        refresh()
-        pokeActivity()
+        if changed {
+            refresh()
+            pokeActivity()
+        }
     }
 
     /// 宿主每次 SwiftUI 更新时推入的配置。
-    ///
-    /// 只比对该看的：`position`/`duration` 这类每拍都变的量不在这里读，
-    /// 免得整条栏每帧重算。
     func apply(_ config: IOSPlayerSurfaceConfig) {
         self.config = config
-        isLive = config.isLive
-        onlineText = config.onlineText
+        if isLive != config.isLive { isLive = config.isLive }
+        if onlineText != config.onlineText { onlineText = config.onlineText }
         if let enabled = config.danmakuEnabled {
-            hasDanmakuToggle = true
-            danmakuEnabled = enabled
-        } else {
+            if !hasDanmakuToggle { hasDanmakuToggle = true }
+            if danmakuEnabled != enabled { danmakuEnabled = enabled }
+        } else if hasDanmakuToggle {
             hasDanmakuToggle = false
         }
-        qualities = config.qualities
-        currentQualityId = config.currentQualityId
+        if qualities != config.qualities { qualities = config.qualities }
+        if currentQualityId != config.currentQualityId { currentQualityId = config.currentQualityId }
         if abs(speed - config.speed) > 0.01 { speed = config.speed }
         if sponsorMarkers != config.sponsorMarkers { sponsorMarkers = config.sponsorMarkers }
         if sponsorNotice != config.sponsorNotice {

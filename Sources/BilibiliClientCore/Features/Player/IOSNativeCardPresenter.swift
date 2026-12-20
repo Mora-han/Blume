@@ -52,8 +52,8 @@ final class IOSNativeCardPresenter: NSObject, UIPopoverPresentationControllerDel
         maxSize: CGSize,
         onDismissed: (() -> Void)?
     ) {
-        // 先收掉上一张：换卡片时不叠两层
-        dismissNow()
+        // 先同步收掉上一张（不走异步动画），否则 UIKit 拒绝在 dismiss 期间再次 present
+        dismissNow(animated: false)
 
         guard let window = sourceView.window,
               let presenter = Self.topmostPresenter(in: window) else {
@@ -148,8 +148,8 @@ final class IOSNativeCardPresenter: NSObject, UIPopoverPresentationControllerDel
         // 内容很少时卡片被无谓拉高——真正的高度由内容自己决定（见上面
         // `sizeThatFits`），这里只是给它一个不至于被裁的上限。
         let room = max(screen.height - insets.top - insets.bottom - 24, 160)
-        let height = min(max(cap.height, room), room)
-        return CGSize(width: min(max(cap.width, width * 0.5), width), height: height)
+        let height = min(cap.height, room)
+        return CGSize(width: min(cap.width, width), height: height)
     }
 
     /// 把内容算出来的自然尺寸夹进可用空间。
@@ -165,13 +165,15 @@ final class IOSNativeCardPresenter: NSObject, UIPopoverPresentationControllerDel
             height: min(max(size.height, floor.height), maxSize.height))
     }
 
-    /// 收掉当前卡片（没有就是空操作）
-    func dismissNow() {
+    /// 收掉当前卡片（没有就是空操作）。
+    /// 切换卡片或进入全屏时应传 `animated: false` 以避免 UIKit 异步 dismiss 竞态导致后续 present 被丢弃。
+    func dismissNow(animated: Bool = false) {
         guard let card = presented else { return }
         presented = nil
+        onDismissed = nil
         // 已经被系统收走时不再 dismiss，否则会撞上「presenting 不存在」
         guard card.presentingViewController != nil else { return }
-        card.dismiss(animated: true)
+        card.dismiss(animated: animated)
     }
 
     // MARK: UIPopoverPresentationControllerDelegate

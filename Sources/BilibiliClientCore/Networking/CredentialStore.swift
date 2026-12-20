@@ -48,8 +48,13 @@ enum CredentialStore {
         // 1) 沙盒文件（主存储）
         switch readFile() {
         case .found(let cookies):
-            // 文件可用时顺带修一次钥匙串副本（不阻塞、失败无所谓）
-            writeKeychain(cookies)
+            // 仅在钥匙串缺失或内容不一致时异步修复，避免每次冷启动主线程阻塞于 securityd IPC
+            DispatchQueue.global(qos: .utility).async {
+                if case .found(let existing) = readKeychain(), existing.headerValue == cookies.headerValue {
+                    return
+                }
+                writeKeychain(cookies)
+            }
             return .found(cookies)
         case .missing:
             break

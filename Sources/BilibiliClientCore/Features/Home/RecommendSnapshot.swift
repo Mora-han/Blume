@@ -41,6 +41,14 @@ enum RecommendSnapshot {
         }
     }
 
+    /// 登出时清理缓存的首屏快照，避免下一个账号看到旧推荐流。
+    static func clear() {
+        guard let url = fileURL else { return }
+        queue.async {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
     private struct Stored: Codable {
         let items: [RecommendItem]
         let brush: Int

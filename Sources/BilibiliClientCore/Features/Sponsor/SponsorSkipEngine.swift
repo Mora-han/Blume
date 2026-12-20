@@ -44,11 +44,14 @@ struct SponsorSkipEngine {
 
     // MARK: - 输入
 
-    /// 换一批片段（切视频 / 切分P / 设置变更）。会一并清空「已跳过」记录。
-    mutating func update(segments: [SponsorSegment]) {
+    /// 换一批片段（切视频 / 切分P / 设置变更）。
+    /// - Parameter preserveIgnored: 同视频刷新设置/清晰度时保留用户已「回退」的黑名单。
+    mutating func update(segments: [SponsorSegment], preserveIgnored: Bool = false) {
         self.segments = segments.sorted { $0.start < $1.start }
         handled.removeAll()
-        ignored.removeAll()
+        if !preserveIgnored {
+            ignored.removeAll()
+        }
         lastPosition = nil
         lastTickAt = nil
         mutedSegmentID = nil

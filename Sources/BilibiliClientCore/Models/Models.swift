@@ -365,12 +365,22 @@ struct DynamicItem: Decodable, Identifiable {
 
             struct LiveRcmd: Decodable {
                 let content: String?
+                let parsedPlayInfo: LivePlayInfo?
 
-                var parsedPlayInfo: LivePlayInfo? {
-                    guard let content, let data = content.data(using: .utf8) else { return nil }
-                    let decoder = JSONDecoder()
-                    decoder.keyDecodingStrategy = .convertFromSnakeCase
-                    return try? decoder.decode(LiveRcmdPayload.self, from: data).livePlayInfo
+                private enum CodingKeys: String, CodingKey {
+                    case content
+                }
+
+                init(from decoder: Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    content = try container.decodeIfPresent(String.self, forKey: .content)
+                    if let content, let data = content.data(using: .utf8) {
+                        let inner = JSONDecoder()
+                        inner.keyDecodingStrategy = .convertFromSnakeCase
+                        parsedPlayInfo = try? inner.decode(LiveRcmdPayload.self, from: data).livePlayInfo
+                    } else {
+                        parsedPlayInfo = nil
+                    }
                 }
 
                 private struct LiveRcmdPayload: Decodable {

@@ -19,19 +19,40 @@ public final class AppRouter: ObservableObject {
 
     /// 跳转到指定视频详情：激活主窗口（若被隐藏则一并唤回）并推入对应页面。
     public func openVideo(_ bvid: String) {
-        path.append(AppRoute(video: bvid))
+        guard !bvid.isEmpty else { return }
+        let route = AppRoute(video: bvid)
+        if path.last != route {
+            path.append(route)
+        }
+        #if os(iOS)
+        AccountCardPresentation.shared.isPresented = false
+        #endif
         openMain()
     }
 
     /// 跳转到指定 UP 主主页。
     public func openUp(_ mid: Int) {
-        path.append(AppRoute(up: mid))
+        guard mid > 0 else { return }
+        let route = AppRoute(up: mid)
+        if path.last != route {
+            path.append(route)
+        }
+        #if os(iOS)
+        AccountCardPresentation.shared.isPresented = false
+        #endif
         openMain()
     }
 
     /// 跳转到指定直播间。
     public func openLive(_ roomId: Int) {
-        path.append(AppRoute(live: roomId))
+        guard roomId > 0 else { return }
+        let route = AppRoute(live: roomId)
+        if path.last != route {
+            path.append(route)
+        }
+        #if os(iOS)
+        AccountCardPresentation.shared.isPresented = false
+        #endif
         openMain()
     }
 

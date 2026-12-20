@@ -30,10 +30,16 @@ struct DownloadActionItem: View {
         .help("下载这个视频")
         .popover(isPresented: $controller.showPicker, arrowEdge: .bottom) {
             card
+                .animation(.snappy(duration: 0.2), value: controller.phase)
                 // iPhone 上 popover 会自适应成 sheet：清晰度/进度卡片被拉成整屏很别扭，
                 // 显式要求紧凑宽度下仍按 popover 呈现。
                 .biliPresentationCompactPopover()
                 .onDisappear { controller.dismiss() }
+        }
+        .onChange(of: request.cid) { _, _ in
+            if !controller.phase.isBusy {
+                controller.reset()
+            }
         }
     }
 
@@ -310,7 +316,11 @@ struct DownloadActionItem: View {
             .padding(.top, 10)
 
             MenuActionRow(icon: "arrow.clockwise", title: "重试") {
-                controller.loadQualitiesIfNeeded(for: request, force: true)
+                if let lastQuality = controller.lastQuality {
+                    controller.start(lastQuality, for: request)
+                } else {
+                    controller.loadQualitiesIfNeeded(for: request, force: true)
+                }
             }
         }
         .padding(.bottom, 6)

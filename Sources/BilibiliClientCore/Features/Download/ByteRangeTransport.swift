@@ -61,15 +61,25 @@ final class ByteRangeTransport: @unchecked Sendable {
     func probe(_ urls: [URL]) async throws -> ResourceInfo {
         var lastError: Error?
         for url in urls {
+            try Task.checkCancellation()
             do {
                 return try await headProbe(url)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let urlError as URLError where urlError.code == .cancelled {
+                throw CancellationError()
             } catch {
                 lastError = error
             }
         }
         for url in urls {
+            try Task.checkCancellation()
             do {
                 return try await rangedProbe(url)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let urlError as URLError where urlError.code == .cancelled {
+                throw CancellationError()
             } catch {
                 lastError = error
             }
@@ -185,6 +195,7 @@ final class ByteRangeTransport: @unchecked Sendable {
     func downloadSequentially(urls: [URL], to destination: URL) async throws {
         var lastError: Error?
         for url in urls {
+            try Task.checkCancellation()
             do {
                 var request = URLRequest(url: url)
                 applyCommonHeaders(to: &request)
@@ -194,6 +205,10 @@ final class ByteRangeTransport: @unchecked Sendable {
                 try? FileManager.default.removeItem(at: destination)
                 try FileManager.default.moveItem(at: temporaryURL, to: destination)
                 return
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let urlError as URLError where urlError.code == .cancelled {
+                throw CancellationError()
             } catch {
                 lastError = error
             }
@@ -219,13 +234,11 @@ final class ByteRangeTransport: @unchecked Sendable {
             // 备用地址轮换：第 n 次重试就换第 n 个地址
             let url = urls[attempt % urls.count]
             do {
-                let (data, response) = try await requestBytes(from: url, range: "\(cursor)-\(chunk.end)")
-
-                // 多分块并发时遇到 200 说明 CDN 忽略了 Range，必须立即报错退回顺序落盘下载，
-                // 避免在内存中塞进整部视频造成 OOM 并写穿后续分块。
-                guard response.statusCode == 206 || (response.statusCode == 200 && cursor == 0 && allowFullResponse) else {
-                    throw DownloadError.rangeUnsupported
-                }
+                let (data, response) = try await requestBytes(
+                    from: url,
+                    range: "\(cursor)-\(chunk.end)",
+                    allowFullResponse: cursor == 0 && allowFullResponse
+                )
                 guard !data.isEmpty else {
                     // 空响应：已经在区间之外说明本来就没有更多数据了
                     if cursor > chunk.end { return }
@@ -241,6 +254,8 @@ final class ByteRangeTransport: @unchecked Sendable {
                 attempt = 0
             } catch is CancellationError {
                 throw CancellationError()
+            } catch let urlError as URLError where urlError.code == .cancelled {
+                throw CancellationError()
             } catch {
                 if Self.isFatal(error) { throw error }
                 attempt += 1
@@ -251,15 +266,29 @@ final class ByteRangeTransport: @unchecked Sendable {
         }
     }
 
-    private func requestBytes(from url: URL, range: String?) async throws -> (Data, HTTPURLResponse) {
+    private func requestBytes(from url: URL,
+                              range: String?,
+                              allowFullResponse: Bool) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: url)
         applyCommonHeaders(to: &request)
         if let range {
             request.setValue("bytes=\(range)", forHTTPHeaderField: "Range")
         }
-        let (data, response) = try await session.data(for: request)
+        // 使用 session.bytes(for:) 先检查状态码再读体：若 CDN 忽略 Range 返回 200，
+        // 立刻抛出 rangeUnsupported 回退顺序落盘下载，避免并发将整部视频塞进内存导致 OOM。
+        let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw DownloadError.http(-1) }
         guard (200..<300).contains(http.statusCode) else { throw DownloadError.http(http.statusCode) }
+        guard http.statusCode == 206 || (http.statusCode == 200 && allowFullResponse) else {
+            throw DownloadError.rangeUnsupported
+        }
+        var data = Data()
+        if let length = http.value(forHTTPHeaderField: "Content-Length").flatMap(Int.init), length > 0, length <= 64 << 20 {
+            data.reserveCapacity(length)
+        }
+        for try await byte in bytes {
+            data.append(byte)
+        }
         return (data, http)
     }
 

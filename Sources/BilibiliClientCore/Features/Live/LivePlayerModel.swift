@@ -28,6 +28,8 @@ final class LivePlayerModel: ObservableObject {
     private var roomId = 0
     private var preferredQn = 10000
     private var loadedKey: String?
+    /// 加载代次：离开直播间或切房时递增，阻止过期异步请求回来产生幽灵后台音频。
+    private var loadGeneration = 0
     private var candidateURLs: [URL] = []
     private var currentURLIndex = 0
     private var timeControlObservation: NSKeyValueObservation?
@@ -80,6 +82,7 @@ final class LivePlayerModel: ObservableObject {
     }
 
     func stop() {
+        loadGeneration &+= 1
         teardownPlayer()
         loadedKey = nil
         candidateURLs = []
@@ -87,11 +90,14 @@ final class LivePlayerModel: ObservableObject {
         state = .idle
         errorMessage = nil
         onlineText = nil
+        SystemMediaCenter.shared.liveDidStop(self)
     }
 
     // MARK: - 播放控制
 
     private func resetAndLoad(qn: Int, keepCurrentSurface: Bool) async {
+        loadGeneration &+= 1
+        let gen = loadGeneration
         // 进入直播间前先停掉点播播放器，避免视频与直播同时出声
         PlayerController.shared.stop()
         if !keepCurrentSurface {
@@ -101,6 +107,7 @@ final class LivePlayerModel: ObservableObject {
         errorMessage = nil
         do {
             let info = try await service.playInfo(roomId: roomId, qn: qn)
+            guard loadGeneration == gen, !Task.isCancelled else { return }
             guard info.liveStatus != 0 else {
                 teardownPlayer()
                 state = .offline
@@ -118,7 +125,10 @@ final class LivePlayerModel: ObservableObject {
             candidateURLs = resolved.urls
             currentURLIndex = 0
             startStream(at: 0, reusePlayer: keepCurrentSurface)
+        } catch is CancellationError {
+            return
         } catch {
+            guard loadGeneration == gen, !Task.isCancelled else { return }
             if !keepCurrentSurface {
                 state = .failed
                 errorMessage = error.localizedDescription
@@ -229,6 +239,7 @@ final class LivePlayerModel: ObservableObject {
             let playing = player.timeControlStatus == .playing
             Task { @MainActor in
                 self?.isPlaying = playing
+                SystemMediaCenter.shared.syncNowPlaying(force: true)
             }
         }
         statusObservation?.invalidate()

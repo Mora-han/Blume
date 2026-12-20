@@ -102,6 +102,7 @@ final class IOSPlayerViewController: UIViewController {
     private var pipPossibleObservation: NSKeyValueObservation?
     private var pipActiveObservation: NSKeyValueObservation?
     private var isDetachedForBackgroundAudio = false
+    private var wasPlayingBeforeInterruption = false
 
     private(set) var isFullscreen = false
     private weak var fullscreenVC: FullscreenPlayerViewController?
@@ -233,7 +234,10 @@ final class IOSPlayerViewController: UIViewController {
         readyForDisplayObservation?.invalidate()
         posterLoadTask?.cancel()
         if isFullscreen {
+            let vc = fullscreenVC
+            fullscreenVC = nil
             Task { @MainActor in
+                vc?.dismiss(animated: false)
                 PlayerPresentationState.shared.setFullscreen(false)
             }
         }
@@ -291,6 +295,9 @@ final class IOSPlayerViewController: UIViewController {
             }
             return
         }
+        // 切换新视频时立刻清掉旧封面，避免异步加载期间残留上一部视频的缩略图
+        posterImageView.image = nil
+        posterImageView.alpha = 0
         posterLoadTask = Task { @MainActor [weak self] in
             let loaded = await BiliImages.loadImage(url: target, maxPixelSize: 960)
             guard let self, !Task.isCancelled, self.currentPosterURL == target, let loaded else { return }
@@ -410,8 +417,8 @@ final class IOSPlayerViewController: UIViewController {
 
     private func enterFullscreen() {
         guard !isFullscreen, fullscreenVC == nil else { return }
-        // 进全屏前先收起可能打开的倍速/画质/弹幕 popover，防止与全屏模态冲突
-        IOSNativeCardPresenter.shared.dismissNow()
+        // 进全屏前先同步收起可能打开的倍速/画质/弹幕 popover，防止与全屏模态冲突
+        IOSNativeCardPresenter.shared.dismissNow(animated: false)
         model.closeCard()
 
         guard let presenter = topMostPresenter(),
@@ -568,7 +575,7 @@ final class IOSPlayerViewController: UIViewController {
             model.seek(to: target)
             model.showTransientHUD(.toast(text: "快进 15 秒", symbol: "goforward.15"))
         } else {
-            model.togglePlay()
+            model.togglePlay(pokingActivity: false)
         }
     }
 
@@ -680,10 +687,18 @@ final class IOSPlayerViewController: UIViewController {
                       let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    if type == .ended,
-                       let rawOpt = info[AVAudioSessionInterruptionOptionKey] as? UInt,
-                       AVAudioSession.InterruptionOptions(rawValue: rawOpt).contains(.shouldResume) {
-                        self.player?.play()
+                    switch type {
+                    case .began:
+                        self.wasPlayingBeforeInterruption = (self.player?.timeControlStatus == .playing)
+                    case .ended:
+                        let shouldResume = (info[AVAudioSessionInterruptionOptionKey] as? UInt)
+                            .map { AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume) } ?? false
+                        if self.wasPlayingBeforeInterruption, shouldResume {
+                            self.player?.play()
+                        }
+                        self.wasPlayingBeforeInterruption = false
+                    @unknown default:
+                        break
                     }
                 }
             }
@@ -725,7 +740,8 @@ final class IOSPlayerViewController: UIViewController {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     let pipActive = self.pipController?.isPictureInPictureActive ?? false
-                    guard !pipActive, self.player?.timeControlStatus == .playing else { return }
+                    let autoPip = self.pipController?.canStartPictureInPictureAutomaticallyFromInline ?? false
+                    guard !pipActive, !autoPip, self.player?.timeControlStatus == .playing else { return }
                     let allowBackground = UserDefaults.standard.object(forKey: "backgroundAudioPlayback") as? Bool ?? true
                     if allowBackground {
                         // 解绑视频渲染层，让 iOS 保持后台音频续播（听视频 / 听直播）
