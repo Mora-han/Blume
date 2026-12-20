@@ -9,6 +9,12 @@ struct VideoService {
                 wbi: true
             )
         } catch {
+            // 取消与明确的 404 不应再退回老接口白打一次请求
+            if error is CancellationError { throw error }
+            if let urlError = error as? URLError, urlError.code == .cancelled { throw error }
+            if case APIError.biz(let code, _) = error, code == -404 || code == 62002 || code == 62004 {
+                throw error
+            }
             // wbi 版详情命中风控时返回 -352，解码表现为 `data` 里没有 `View`
             // （错误是 keyNotFound("View")）。这是**服务端降级**，不是本地解析错误，
             // 应自动退回不需要 wbi 签名的老接口，而不是把「数据解析失败」甩给用户。
@@ -95,6 +101,185 @@ struct VideoTagData: Decodable, Hashable, Identifiable {
     let tagName: String
 
     var id: Int { tagId }
+}
+
+/// 视频起播预加载器（单飞请求合并 + 45s 短时 TTL 缓存）。
+///
+/// 点击（iOS/iPadOS 转场动画期间）或悬停（macOS 180ms 防抖）视频卡片时提前并发拉取：
+/// 1. `detail(bvid:)` → 2. `playURLDASH(bvid:cid:qn:80)` → 3. 选中音视频轨的 `init+sidx` 合并字节头。
+/// 页面真正到达 `VideoDetailView.load()` 与 `PlayerController.loadDASH()` 时直接命中缓存或复用在途请求，
+/// 消除串行瀑布等待，显著逼近点击秒开。
+actor VideoStartupPreloader {
+    static let shared = VideoStartupPreloader()
+
+    private struct CacheEntry<Value> {
+        let value: Value
+        let cookieHash: Int
+        let expiresAt: ContinuousClock.Instant
+    }
+
+    private let service = VideoService()
+    private let detailTTL: Duration = .seconds(45)
+    private let playURLTTL: Duration = .seconds(45)
+    private let headerTTL: Duration = .seconds(45)
+    private let maxEntries = 16
+
+    private var detailCache: [String: CacheEntry<VideoDetailData>] = [:]
+    private var detailInFlight: [String: Task<VideoDetailData, Error>] = [:]
+
+    private var playURLCache: [String: CacheEntry<PlayURLData>] = [:]
+    private var playURLInFlight: [String: Task<PlayURLData, Error>] = [:]
+
+    private var headerCache: [String: CacheEntry<Data>] = [:]
+    private var headerInFlight: [String: Task<Data, Error>] = [:]
+
+    /// 供卡片点击 / 悬停无阻塞调用：预热详情 → playurl → init+sidx。
+    nonisolated func prewarm(bvid: String) {
+        guard !bvid.isEmpty else { return }
+        Task(priority: .userInitiated) {
+            await self.runPrewarm(bvid: bvid)
+        }
+    }
+
+    private func runPrewarm(bvid: String) async {
+        guard let detailData = try? await detail(bvid: bvid) else { return }
+        let cid = detailData.view.cid
+        guard cid > 0 else { return }
+        guard let playData = try? await playURLDASH(bvid: bvid, cid: cid, qn: 80) else { return }
+        guard let dash = playData.dash else { return }
+        let preferredQN = playData.quality ?? 80
+        guard let video = PlayerController.pickVideo(dash.video ?? [], preferredQuality: preferredQN),
+              let audio = dash.audio?.first else {
+            return
+        }
+        async let warmV: Void = prewarmCombinedHeader(for: video)
+        async let warmA: Void = prewarmCombinedHeader(for: audio)
+        _ = await (warmV, warmA)
+    }
+
+    private func prewarmCombinedHeader(for stream: PlayURLData.DashStream) async {
+        guard let segmentBase = stream.segmentBase,
+              let url = URL(string: stream.baseUrl.replacingOccurrences(of: "http://", with: "https://")) else {
+            return
+        }
+        let initParts = segmentBase.initialization.split(separator: "-")
+        let indexParts = segmentBase.indexRange.split(separator: "-")
+        guard initParts.count == 2, indexParts.count == 2,
+              let initStart = Int(initParts[0]),
+              let indexStart = Int(indexParts[0]),
+              let indexEnd = Int(indexParts[1]),
+              indexStart >= initStart, (indexEnd - initStart) >= 0, (indexEnd - initStart) <= 512 * 1024 else {
+            return
+        }
+        let backups: [URL] = (stream.backupUrl ?? []).compactMap {
+            URL(string: $0.replacingOccurrences(of: "http://", with: "https://"))
+        }
+        var candidates = [url]
+        for backup in backups where !candidates.contains(backup) {
+            candidates.append(backup)
+        }
+        let ordered = DASHStreamEngine.shared.prioritize(candidates)
+        _ = try? await fetchCombinedHeader(urls: ordered, range: "\(initStart)-\(indexEnd)")
+    }
+
+    func detail(bvid: String) async throws -> VideoDetailData {
+        let now = ContinuousClock.now
+        let cookieHash = APIClient.shared.cookieHeader.hashValue
+        if let hit = detailCache[bvid], hit.cookieHash == cookieHash, hit.expiresAt > now {
+            return hit.value
+        }
+        let key = "\(bvid)#\(cookieHash)"
+        if let existing = detailInFlight[key] {
+            return try await existing.value
+        }
+        let task = Task(priority: .userInitiated) {
+            try await self.service.detail(bvid: bvid)
+        }
+        detailInFlight[key] = task
+        do {
+            let value = try await task.value
+            if detailInFlight[key] == task { detailInFlight[key] = nil }
+            prune(&detailCache, now: .now)
+            detailCache[bvid] = CacheEntry(value: value,
+                                           cookieHash: cookieHash,
+                                           expiresAt: .now + detailTTL)
+            return value
+        } catch {
+            if detailInFlight[key] == task { detailInFlight[key] = nil }
+            throw error
+        }
+    }
+
+    func playURLDASH(bvid: String, cid: Int, qn: Int = 80, bypassCache: Bool = false) async throws -> PlayURLData {
+        let now = ContinuousClock.now
+        let cookieHash = APIClient.shared.cookieHeader.hashValue
+        let cacheKey = "\(bvid):\(cid):\(qn)"
+        if !bypassCache,
+           let hit = playURLCache[cacheKey],
+           hit.cookieHash == cookieHash,
+           hit.expiresAt > now {
+            return hit.value
+        }
+        let flightKey = "\(cacheKey)#\(cookieHash)"
+        if !bypassCache, let existing = playURLInFlight[flightKey] {
+            return try await existing.value
+        }
+        let task = Task(priority: .userInitiated) {
+            try await self.service.playURLDASH(bvid: bvid, cid: cid, qn: qn)
+        }
+        if !bypassCache {
+            playURLInFlight[flightKey] = task
+        }
+        do {
+            let value = try await task.value
+            if playURLInFlight[flightKey] == task { playURLInFlight[flightKey] = nil }
+            prune(&playURLCache, now: .now)
+            playURLCache[cacheKey] = CacheEntry(value: value,
+                                                cookieHash: cookieHash,
+                                                expiresAt: .now + playURLTTL)
+            return value
+        } catch {
+            if playURLInFlight[flightKey] == task { playURLInFlight[flightKey] = nil }
+            throw error
+        }
+    }
+
+    /// 合并字节头（`init + sidx`）预热与单飞复用。
+    func fetchCombinedHeader(urls: [URL], range: String) async throws -> Data {
+        guard let first = urls.first else { throw APIError.invalidResponse }
+        let cacheKey = "\(first.path)|\(range)"
+        let now = ContinuousClock.now
+        if let hit = headerCache[cacheKey], hit.expiresAt > now {
+            return hit.value
+        }
+        if let existing = headerInFlight[cacheKey] {
+            return try await existing.value
+        }
+        let task = Task(priority: .userInitiated) {
+            try await DASHStreamEngine.shared.fetchRange(urls: urls, range: range).0
+        }
+        headerInFlight[cacheKey] = task
+        do {
+            let data = try await task.value
+            if headerInFlight[cacheKey] == task { headerInFlight[cacheKey] = nil }
+            prune(&headerCache, now: .now)
+            headerCache[cacheKey] = CacheEntry(value: data,
+                                               cookieHash: 0,
+                                               expiresAt: .now + headerTTL)
+            return data
+        } catch {
+            if headerInFlight[cacheKey] == task { headerInFlight[cacheKey] = nil }
+            throw error
+        }
+    }
+
+    private func prune<T>(_ dict: inout [String: CacheEntry<T>], now: ContinuousClock.Instant) {
+        dict = dict.filter { $0.value.expiresAt > now }
+        while dict.count >= maxEntries,
+              let oldestKey = dict.min(by: { $0.value.expiresAt < $1.value.expiresAt })?.key {
+            dict.removeValue(forKey: oldestKey)
+        }
+    }
 }
 
 /// 老接口 `x/web-interface/view` 的 `data`（仅 `-legacyApi` 调试兜底用）：

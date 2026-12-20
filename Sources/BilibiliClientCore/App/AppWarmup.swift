@@ -9,5 +9,6 @@ public enum AppWarmup {
     /// 在 App 入口调用一次。不阻塞、不抛错：失败时首个真实请求会自己重试。
     public static func start() {
         APIClient.shared.warmUp()
+        DASHStreamEngine.shared.warmUp()
     }
 }

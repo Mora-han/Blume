@@ -333,7 +333,7 @@ struct VideoDetailView: View {
         isDetailLoadInFlight = true
         errorMessage = nil
         do {
-            let data = try await VideoService().detail(bvid: bvid)
+            let data = try await VideoStartupPreloader.shared.detail(bvid: bvid)
             detail = data
             if let related = data.related {
                 BiliImages.prefetch(related.map(\.pic), variant: .card)

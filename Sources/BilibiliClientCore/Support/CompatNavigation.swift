@@ -125,6 +125,50 @@ struct BiliLink<Label: View>: View {
         NavigationLink(value: AppRoute(key)) {
             label
         }
+        .modifier(VideoPrewarmModifier(key: key))
+    }
+}
+
+/// 统一在所有视频入口链接上挂起播预热：
+/// - **iOS / iPadOS**：手指点下瞬间与系统缩放推入转场并行预拉详情、playurl 与 `init+sidx`；
+/// - **macOS**：鼠标悬停 180ms 后静默预热，点击时几乎 0ms 命中有数据直接起播。
+private struct VideoPrewarmModifier: ViewModifier {
+    let key: RouteKey
+    #if os(macOS)
+    @State private var hoverTask: Task<Void, Never>?
+    #endif
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if case .video(let bvid) = key, !bvid.isEmpty {
+            #if os(macOS)
+            content
+                .onHover { hovering in
+                    hoverTask?.cancel()
+                    hoverTask = nil
+                    guard hovering else { return }
+                    hoverTask = Task {
+                        try? await Task.sleep(for: .milliseconds(180))
+                        guard !Task.isCancelled else { return }
+                        VideoStartupPreloader.shared.prewarm(bvid: bvid)
+                    }
+                }
+                .simultaneousGesture(
+                    TapGesture().onEnded {
+                        VideoStartupPreloader.shared.prewarm(bvid: bvid)
+                    }
+                )
+            #else
+            content
+                .simultaneousGesture(
+                    TapGesture().onEnded {
+                        VideoStartupPreloader.shared.prewarm(bvid: bvid)
+                    }
+                )
+            #endif
+        } else {
+            content
+        }
     }
 }
 

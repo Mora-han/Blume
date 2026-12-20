@@ -77,6 +77,9 @@ final class PlayerController: ObservableObject {
     private var stallObserver: NSObjectProtocol?
     private var durationObservation: NSKeyValueObservation?
     private var hasAttemptedMP4Fallback = false
+    /// 起播耗时统计：用于量化验证 `load → playURL → media → asset → playing` 的优化收益
+    private var startupClockStart: ContinuousClock.Instant?
+    private var startupTargetKey: String?
     /// Seek 合并控制：拖动/连点期间只保留最新目标，避免多个 AVPlayer.seek 串行排队卡死
     private var isSeekInFlight = false
     private var pendingSeekTarget: (seconds: Double, exact: Bool)?
@@ -282,12 +285,24 @@ final class PlayerController: ObservableObject {
         self.bvid = bvid
         self.cid = cid
         isSwitchingQuality = false
-        await resetAndLoad(qn: 80, generation: gen)
+        startupClockStart = .now
+        startupTargetKey = key
+        await resetAndLoad(qn: 80, generation: gen, bypassPreloadCache: false)
     }
 
     func retry(aid: Int, bvid: String, cid: Int) async {
         loadedKey = nil
-        await load(aid: aid, bvid: bvid, cid: cid)
+        let key = "\(bvid):\(cid)"
+        loadGeneration &+= 1
+        let gen = loadGeneration
+        loadedKey = key
+        self.aid = aid
+        self.bvid = bvid
+        self.cid = cid
+        isSwitchingQuality = false
+        startupClockStart = .now
+        startupTargetKey = key
+        await resetAndLoad(qn: 80, generation: gen, bypassPreloadCache: true)
     }
 
     func selectQuality(_ quality: Quality) async {
@@ -342,18 +357,24 @@ final class PlayerController: ObservableObject {
         flushHistory()
         teardownPlayer()
         loadedKey = nil
+        startupClockStart = nil
+        startupTargetKey = nil
         state = .idle
         SystemMediaCenter.shared.playerDidStop(self)
     }
 
     // MARK: - Private
 
-    private func resetAndLoad(qn: Int, generation gen: Int) async {
+    private func resetAndLoad(qn: Int, generation gen: Int, bypassPreloadCache: Bool = false) async {
         state = .loading
         errorMessage = nil
         teardownPlayer()
         do {
-            try await loadDASH(qn: qn, updateQualities: true, replaceExistingPlayer: false, generation: gen)
+            try await loadDASH(qn: qn,
+                               updateQualities: true,
+                               replaceExistingPlayer: false,
+                               bypassPreloadCache: bypassPreloadCache,
+                               generation: gen)
         } catch is CancellationError {
             return
         } catch {
@@ -369,10 +390,21 @@ final class PlayerController: ObservableObject {
                           resumeAt: Double? = nil,
                           autoPlay: Bool = true,
                           replaceExistingPlayer: Bool = false,
+                          bypassPreloadCache: Bool = false,
                           generation gen: Int) async throws {
         let targetBvid = bvid
         let targetCid = cid
-        let data = try await service.playURLDASH(bvid: targetBvid, cid: targetCid, qn: qn)
+        let data: PlayURLData
+        if updateQualities {
+            data = try await VideoStartupPreloader.shared.playURLDASH(
+                bvid: targetBvid,
+                cid: targetCid,
+                qn: qn,
+                bypassCache: bypassPreloadCache
+            )
+        } else {
+            data = try await service.playURLDASH(bvid: targetBvid, cid: targetCid, qn: qn)
+        }
         guard loadGeneration == gen, !Task.isCancelled else { throw CancellationError() }
         if updateQualities {
             qualities = Self.qualityOptions(from: data)
@@ -483,7 +515,13 @@ final class PlayerController: ObservableObject {
                 }
             }
         } else if autoPlay {
-            target.play()
+            // 起播瞬间跳过 AVPlayer 的保守攒缓冲等待，首帧解码完成立刻上屏；
+            // 后续进入 .playing 后由 statusObservation 自动将缓冲扩至 20s 保障丝滑度
+            if speed > 0 {
+                target.playImmediately(atRate: speed)
+            } else {
+                target.play()
+            }
         }
     }
 
@@ -509,12 +547,16 @@ final class PlayerController: ObservableObject {
             guard loadGeneration == gen, !Task.isCancelled else { return "已取消" }
             currentQualityId = video.id
             let item = AVPlayerItem(asset: asset)
-            // 起播阶段用 1.5s 低门槛秒出首帧，进入播放态后由观察者自动扩至 20s 顺滑缓冲
-            item.preferredForwardBufferDuration = 1.5
+            // 起播阶段用 0.5s 极低门槛抢先出首帧，进入播放态后由观察者自动扩至 20s 顺滑缓冲
+            item.preferredForwardBufferDuration = 0.5
             item.audioTimePitchAlgorithm = .timeDomain
             installItem(item, resumeAt: resumeAt, autoPlay: autoPlay, replaceExisting: replaceExistingPlayer)
             startReportLoop()
-            AppLog.player.info("播放源：DASH qn=\(video.id) \(video.width ?? 0)x\(video.height ?? 0) codecs=\(video.codecs ?? "-") bvid=\(bvid) cid=\(cid)")
+            let elapsedMS = startupClockStart.map {
+                let d = $0.duration(to: .now)
+                return Int((Double(d.components.seconds) * 1000.0) + (Double(d.components.attoseconds) / 1e15))
+            }
+            AppLog.player.info("播放源：DASH qn=\(video.id) \(video.width ?? 0)x\(video.height ?? 0) codecs=\(video.codecs ?? "-") bvid=\(bvid) cid=\(cid) assetReady=\(elapsedMS ?? -1)ms")
             return nil
         } catch {
             return error.localizedDescription
@@ -594,11 +636,19 @@ final class PlayerController: ObservableObject {
             let isPlaying = target.timeControlStatus == .playing
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                // 首帧出画进入播放态后，立即将前瞻缓冲从 1.5s 扩到 20s，大幅提升播放丝滑度与 2× 快进稳定性
+                // 首帧出画进入播放态后，立即将前瞻缓冲从 0.5s 扩到 20s，大幅提升播放丝滑度与 2× 快进稳定性
                 if isPlaying, !self.holdActive,
                    let item = self.player?.currentItem,
                    item.preferredForwardBufferDuration < 15.0 {
                     item.preferredForwardBufferDuration = 20.0
+                }
+                if isPlaying, let start = self.startupClockStart {
+                    let d = start.duration(to: .now)
+                    let ms = Int((Double(d.components.seconds) * 1000.0) + (Double(d.components.attoseconds) / 1e15))
+                    let key = self.startupTargetKey ?? "-"
+                    self.startupClockStart = nil
+                    self.startupTargetKey = nil
+                    AppLog.player.info("起播完成：\(key) ttff=\(ms)ms")
                 }
                 SystemMediaCenter.shared.syncNowPlaying(force: true)
             }
@@ -915,8 +965,8 @@ final class PlayerController: ObservableObject {
 
     /// 先匹配目标清晰度，再在同一清晰度内按本机硬件解码支持挑选最优编码（HEVC / AVC / 硬件 AV1），
     /// 彻底避免因为先过滤 `avc1` 而把只有 HEVC/AV1 的 4K/HDR 静默降级到 1080P。
-    private static func pickVideo(_ streams: [PlayURLData.DashStream],
-                                  preferredQuality: Int?) -> PlayURLData.DashStream? {
+    nonisolated static func pickVideo(_ streams: [PlayURLData.DashStream],
+                                      preferredQuality: Int?) -> PlayURLData.DashStream? {
         let withSegment = streams.filter { $0.segmentBase != nil }
         guard !withSegment.isEmpty else { return nil }
 
@@ -1018,6 +1068,7 @@ final class PlayerController: ObservableObject {
         for backup in backupURLs where !candidateURLs.contains(backup) {
             candidateURLs.append(backup)
         }
+        candidateURLs = DASHStreamEngine.shared.prioritize(candidateURLs)
 
         let initParts = segmentBase.initialization.split(separator: "-")
         let indexParts = segmentBase.indexRange.split(separator: "-")
@@ -1030,12 +1081,12 @@ final class PlayerController: ObservableObject {
         }
 
         // 合并拉取：initRange 与 indexRange 在 m4s 文件头部几乎总是紧邻（通常合计仅 3–15 KB），
-        // 一次 Range 请求同时拿到 initData + sidx，直接省去一次 CDN 往返并让 init-v/init-a 0ms 命中缓存。
+        // 优先命中点击/悬停预热缓存或复用在途请求；一次 Range 同时拿到 initData + sidx，让 init-v/init-a 0ms 注入。
         let initData: Data
         var segments: [MediaSegment]?
         let combinedSpan = indexEnd - initStart
         if indexStart >= initStart && combinedSpan >= 0 && combinedSpan <= 512 * 1024 {
-            let (combined, _) = try await DASHStreamEngine.shared.fetchRange(
+            let combined = try await VideoStartupPreloader.shared.fetchCombinedHeader(
                 urls: candidateURLs,
                 range: "\(initStart)-\(indexEnd)"
             )

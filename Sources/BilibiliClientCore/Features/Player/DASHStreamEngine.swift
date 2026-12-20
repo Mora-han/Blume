@@ -10,7 +10,7 @@ import UIKit
 /// 相比直连 CDN 或传统单连接代理的五大底层突破：
 /// 1. **64MB 内存 LRU 缓存 + `initData` 零延迟预注入**：回拖进度条、±15s 反复回看 0ms 瞬时出帧；
 /// 2. **滑动窗口并发预取（常态 3 片 / 2× 快进 5 片）**：打破 B 站单 CDN 连接限速，以 3–5 倍码率喂给 `AVPlayer`，长按 2× 永不饿死卡死；
-/// 3. **主/备 CDN 对冲竞速（Hedged Request）**：主节点 450ms 未出首字节即自动拉起备用 CDN 竞速，取最快者并取消慢节点；
+/// 3. **主/备 CDN 对冲竞速（Hedged Request）**：主节点 220ms 未出首字节即自动拉起备用 CDN 竞速，取最快者并取消慢节点，同时记忆最优节点 host 供后续视频优先直连；
 /// 4. **Seek 抢跑预热（`notifySeek(to:)`）**：用户刚拖动进度条的瞬间立刻取消旧预取并抢先拉取目标分片，与 `AVPlayer.seek` 并行推进；
 /// 5. **本地回环 HTTP/1.1 Keep-Alive**：复用本地连接，单分片往返 < 0.1ms，并支持 `HEAD` 与精确 `Range` 206 响应。
 final class DASHStreamEngine: @unchecked Sendable {
@@ -93,6 +93,7 @@ final class DASHStreamEngine: @unchecked Sendable {
     private var currentSession: Session?
     private var nextSessionID = 0
     private var lookaheadCount = 3
+    private var preferredHost: String?
     private var prefetchTasks: [String: Task<Void, Never>] = [:]
     private let serverQueue = DispatchQueue(label: "com.mora.BilibiliClient.stream.server", qos: .userInitiated)
     private let cache = SegmentCacheStore()
@@ -127,6 +128,38 @@ final class DASHStreamEngine: @unchecked Sendable {
 
     // MARK: - 公开控制接口
 
+    /// 启动时预热本地回环 HTTP 服务，消除首个视频起播时的端口绑定等待。
+    func warmUp() {
+        Task(priority: .utility) { [weak self] in
+            guard let self else { return }
+            _ = try? await self.ensureListenerRunning()
+        }
+    }
+
+    /// 按历史竞速最快 CDN 节点重排候选 URL（保留其余节点相对顺序）。
+    func prioritize(_ urls: [URL]) -> [URL] {
+        guard urls.count > 1,
+              let host = stateLock.withLock({ preferredHost }),
+              !host.isEmpty else {
+            return urls
+        }
+        var fast: [URL] = []
+        var rest: [URL] = []
+        for url in urls {
+            if url.host?.lowercased() == host {
+                fast.append(url)
+            } else {
+                rest.append(url)
+            }
+        }
+        return fast.isEmpty ? urls : (fast + rest)
+    }
+
+    private func recordPreferredHost(_ url: URL?) {
+        guard let host = url?.host?.lowercased(), !host.isEmpty else { return }
+        stateLock.withLock { preferredHost = host }
+    }
+
     /// 启动本地回环流媒体会话并返回供 `AVURLAsset` 直接播放的 `http://127.0.0.1:<port>/s/<id>/master.m3u8`。
     func makeAsset(video: Media, audio: Media) async throws -> AVURLAsset {
         let boundPort = try await ensureListenerRunning()
@@ -150,8 +183,8 @@ final class DASHStreamEngine: @unchecked Sendable {
             await cache.store(initA, for: "\(sid)/init-a")
         }
 
-        // 立刻并发预热前 3 片音视频（首帧秒出 + 后续丝滑衔接）
-        scheduleLookahead(session: session, videoIndex: 0, audioIndex: 0)
+        // 立刻并发预热首片（seg-v/0 & seg-a/0 以 .userInitiated 抢跑）与后续 2 片，避免等播放列表解析完才起拉首片
+        scheduleLookahead(session: session, videoIndex: 0, audioIndex: 0, includeCurrent: true)
 
         let url = URL(string: "http://127.0.0.1:\(boundPort)/s/\(sid)/master.m3u8")!
         return AVURLAsset(url: url)
@@ -220,21 +253,24 @@ final class DASHStreamEngine: @unchecked Sendable {
 
     /// 带主/备 CDN 对冲竞速的字节范围拉取（同时供 `PlayerController.makeMedia` 拉取 init+sidx 使用）。
     func fetchRange(urls: [URL], range: String?) async throws -> (Data, HTTPURLResponse) {
-        guard let primary = urls.first else { throw APIError.invalidResponse }
-        if urls.count == 1 {
-            return try await fetchSingle(url: primary, range: range)
+        let ordered = prioritize(urls)
+        guard let primary = ordered.first else { throw APIError.invalidResponse }
+        if ordered.count == 1 {
+            let result = try await fetchSingle(url: primary, range: range)
+            recordPreferredHost(result.1.url ?? primary)
+            return result
         }
 
-        // 对冲竞速（Hedged Request）：先发主节点；450ms 未返回则并发起备用节点，谁先回用谁并立刻取消另一路
+        // 对冲竞速（Hedged Request）：先发最优主节点；220ms 未返回则并发起备用节点，谁先回用谁并立刻取消另一路
         return try await withThrowingTaskGroup(of: (Data, HTTPURLResponse).self) { group in
             group.addTask {
                 try await self.fetchSingle(url: primary, range: range)
             }
             group.addTask {
-                try await Task.sleep(for: .milliseconds(450))
+                try await Task.sleep(for: .milliseconds(220))
                 try Task.checkCancellation()
                 var lastErr: Error = APIError.invalidResponse
-                for backup in urls.dropFirst() {
+                for backup in ordered.dropFirst() {
                     try Task.checkCancellation()
                     do {
                         return try await self.fetchSingle(url: backup, range: range)
@@ -252,17 +288,18 @@ final class DASHStreamEngine: @unchecked Sendable {
                 switch result {
                 case .success(let value):
                     group.cancelAll()
+                    recordPreferredHost(value.1.url)
                     return value
                 case .failure(let error):
                     if error is CancellationError { continue }
                     if let urlError = error as? URLError, urlError.code == .cancelled { continue }
                     firstError = firstError ?? error
-                    // 主节点快速失败时立刻并发拉起备用节点，避免空等 450ms
+                    // 主节点快速失败时立刻并发拉起备用节点，避免空等 220ms
                     if !backupsStarted {
                         backupsStarted = true
                         group.addTask {
                             var lastErr: Error = error
-                            for backup in urls.dropFirst() {
+                            for backup in ordered.dropFirst() {
                                 try Task.checkCancellation()
                                 do {
                                     return try await self.fetchSingle(url: backup, range: range)
@@ -309,38 +346,45 @@ final class DASHStreamEngine: @unchecked Sendable {
                                    includeCurrent: Bool = false) {
         let count = stateLock.withLock { lookaheadCount }
         let startOffset = includeCurrent ? 0 : 1
-        var targets: [String] = []
+        var targets: [(resource: String, priority: TaskPriority)] = []
         for offset in startOffset..<(startOffset + count) {
+            let priority: TaskPriority = (offset == 0) ? .userInitiated : .utility
             let vi = videoIndex + offset
             if session.video.segments.indices.contains(vi) {
-                targets.append("seg-v/\(vi)")
+                targets.append(("seg-v/\(vi)", priority))
             }
             let ai = audioIndex + offset
             if session.audio.segments.indices.contains(ai) {
-                targets.append("seg-a/\(ai)")
+                targets.append(("seg-a/\(ai)", priority))
             }
         }
-        for resource in targets {
+        for (resource, priority) in targets {
             let key = "\(session.id)/\(resource)"
             let shouldLaunch: Bool = stateLock.withLock {
                 guard currentSession?.id == session.id, prefetchTasks[key] == nil else { return false }
                 return true
             }
             guard shouldLaunch else { continue }
-            let task = Task(priority: includeCurrent ? .userInitiated : .utility) { [weak self] in
+            let task = Task(priority: priority) { [weak self] in
                 guard let self else { return }
                 defer {
                     self.stateLock.withLock { _ = self.prefetchTasks.removeValue(forKey: key) }
                 }
-                _ = try? await self.fetchSegment(resource: resource, session: session, triggerLookahead: false)
+                _ = try? await self.fetchSegment(resource: resource,
+                                                 session: session,
+                                                 triggerLookahead: false,
+                                                 priority: priority)
             }
             stateLock.withLock { prefetchTasks[key] = task }
         }
     }
 
-    private func fetchSegment(resource: String, session: Session, triggerLookahead: Bool = true) async throws -> Data {
+    private func fetchSegment(resource: String,
+                              session: Session,
+                              triggerLookahead: Bool = true,
+                              priority: TaskPriority = .userInitiated) async throws -> Data {
         let key = "\(session.id)/\(resource)"
-        let data = try await cache.fetchOrJoin(key: key) { [self] in
+        let data = try await cache.fetchOrJoin(key: key, priority: priority) { [self] in
             switch resource {
             case "init-v":
                 return try await self.fetchRange(urls: session.video.candidateURLs, range: session.video.initRange).0
@@ -424,12 +468,12 @@ final class DASHStreamEngine: @unchecked Sendable {
             port = 0
         }
 
-        for _ in 0..<40 {
+        for _ in 0..<200 {
             if let raw = newListener.port?.rawValue, raw > 0 {
                 stateLock.withLock { port = raw }
                 return raw
             }
-            try await Task.sleep(for: .milliseconds(25))
+            try await Task.sleep(for: .milliseconds(5))
         }
         newListener.cancel()
         throw APIError.invalidResponse
@@ -676,7 +720,9 @@ final class DASHStreamEngine: @unchecked Sendable {
         private var totalBytes = 0
         private let limitBytes = 64 * 1024 * 1024
 
-        func fetchOrJoin(key: String, loader: @escaping @Sendable () async throws -> Data) async throws -> Data {
+        func fetchOrJoin(key: String,
+                         priority: TaskPriority = .userInitiated,
+                         loader: @escaping @Sendable () async throws -> Data) async throws -> Data {
             if var hit = cache[key] {
                 clock += 1
                 hit.lastUsed = clock
@@ -687,7 +733,7 @@ final class DASHStreamEngine: @unchecked Sendable {
                 return try await existing.value
             }
             let gen = generation
-            let task = Task(priority: .userInitiated) {
+            let task = Task(priority: priority) {
                 try await loader()
             }
             inFlight[key] = task
