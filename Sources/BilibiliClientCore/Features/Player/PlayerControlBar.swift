@@ -547,34 +547,6 @@ struct PlayerControlBar: View {
     var body: some View {
         VStack(spacing: 7) {
             if model.hasTimeline {
-                if let seconds = previewSeconds, (!model.danmakuHeatmap.isEmpty || previewChapterTitle != nil || model.hoverFraction != nil) {
-                    VStack(spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(Formatters.duration(Int(seconds)))
-                                .font(.caption2.weight(.semibold))
-                                .monospacedDigit()
-                            if let chapter = previewChapterTitle {
-                                Text("· \(chapter)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.white.opacity(0.85))
-                                    .lineLimit(1)
-                            }
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3)
-                        .background(.black.opacity(0.5), in: Capsule(style: .continuous))
-
-                        if !model.danmakuHeatmap.isEmpty {
-                            DanmakuHeatmapWave(values: model.danmakuHeatmap,
-                                               progress: CGFloat(activePreviewFraction ?? 0))
-                                .frame(height: 20)
-                                .padding(.horizontal, 52)
-                        }
-                    }
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-                }
-
                 progressRow
             }
 
@@ -670,6 +642,41 @@ struct PlayerControlBar: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(.black.opacity(0.42))
                 .biliGlass(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        // 高能波形与时间/章节提示浮在控制栏正上方（与 iOS 完全一致），
+        // 无大面积背景、不撑高控制栏胶囊。
+        .overlay(alignment: .top) {
+            if model.hasTimeline,
+               let seconds = previewSeconds,
+               (!model.danmakuHeatmap.isEmpty || previewChapterTitle != nil || model.hoverFraction != nil) {
+                VStack(spacing: 4) {
+                    HStack(spacing: 5) {
+                        Text(Formatters.duration(Int(seconds)))
+                            .font(.caption2.weight(.semibold))
+                            .monospacedDigit()
+                        if let chapter = previewChapterTitle {
+                            Text("· \(chapter)")
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.88))
+                                .lineLimit(1)
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(.black.opacity(0.68), in: Capsule(style: .continuous))
+
+                    if !model.danmakuHeatmap.isEmpty {
+                        DanmakuHeatmapWave(values: model.danmakuHeatmap,
+                                           progress: CGFloat(activePreviewFraction ?? 0))
+                            .frame(height: 22)
+                            .padding(.horizontal, 74)
+                    }
+                }
+                .offset(y: model.danmakuHeatmap.isEmpty ? -30 : -52)
+                .allowsHitTesting(false)
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
+            }
         }
         .onHover { model.setHoveringBar($0) }
         .popover(isPresented: $showDanmakuSettings, arrowEdge: .bottom) {

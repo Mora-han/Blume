@@ -567,10 +567,10 @@ struct VideoDetailView: View {
             .fixedSize(horizontal: false, vertical: true)
         #else
         return playerSection
-            .contentWidth()
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .padding(.horizontal, 24)
-            .padding(.top, 24)
+            .frame(maxWidth: .infinity)
+            .padding(.leading, 20)
+            .padding(.trailing, isWideLayout ? 4 : 20)
+            .padding(.top, 16)
         #endif
     }
 

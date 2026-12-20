@@ -132,7 +132,6 @@ extension VideoDetailView {
     @ViewBuilder
     var playerSection: some View {
         playerStageContent
-            .background { Color.black }
             // 按真实宽高比动态贴合容器（16:9 / 21:9 / 4:3 / 1:1 均零黑边自适应）
             .modifier(PlayerAspectBox(aspect: effectiveAspectRatio))
             .clipped()

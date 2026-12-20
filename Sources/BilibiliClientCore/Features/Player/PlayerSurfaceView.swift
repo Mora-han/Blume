@@ -287,7 +287,7 @@ final class DanmakuPlayerView: AVPlayerView {
                 controlsModel.stepSpeed(delta: 1)
                 return true
             case 53:  // Esc：全屏时退出全屏
-                guard isNativeFullscreen else { return false }
+                guard liveIsFullscreen else { return false }
                 performToggleFullscreen()
                 return true
             case 123:  // ←
@@ -356,22 +356,46 @@ final class DanmakuPlayerView: AVPlayerView {
         }
     }
 
-    /// 交给 AVKit 自己的全屏入口——自绘控制栏上的全屏按钮走的就是它。
-    /// `enterFullScreen:` / `exitFullScreen:` 没有出现在公开头文件里，先探测再调用，
-    /// 不可用时返回 false，由调用方退回窗口全屏。
-    func toggleNativeFullscreen() -> Bool {
-        let name = isNativeFullscreen ? "exitFullScreen:" : "enterFullScreen:"
-        let selector = NSSelectorFromString(name)
-        guard responds(to: selector) else { return false }
-        _ = perform(selector, with: nil)
-        return true
+    /// 实时查询 AVPlayerView 与宿主窗口的真实全屏状态，避免 delegate 漏回调导致退出无反应。
+    private var liveIsFullscreen: Bool {
+        let sel = NSSelectorFromString("isFullScreen")
+        if responds(to: sel), let method = class_getMethodImplementation(type(of: self), sel) {
+            typealias Getter = @convention(c) (AnyObject, Selector) -> Bool
+            let getter = unsafeBitCast(method, to: Getter.self)
+            if getter(self, sel) { return true }
+        }
+        return isNativeFullscreen || (window?.styleMask.contains(.fullScreen) == true)
     }
 
-    /// 控制栏的全屏按钮：优先 AVKit 原生全屏（动画、弹幕跟随一致），系统不提供再退回窗口全屏
+    /// 交给 AVKit 自己的全屏入口——退出时若 `exitFullScreen:` 未生效，自动回退窗口级 `toggleFullScreen:`。
+    func toggleNativeFullscreen() -> Bool {
+        let currentlyFull = liveIsFullscreen
+        let name = currentlyFull ? "exitFullScreen:" : "enterFullScreen:"
+        let selector = NSSelectorFromString(name)
+        if responds(to: selector) {
+            _ = perform(selector, with: self)
+            if currentlyFull {
+                // AVKit 部分系统版本上 exitFullScreen: 可能忽略调用，短延时兜底走窗口级退出
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                    guard let self, self.liveIsFullscreen else { return }
+                    self.window?.toggleFullScreen(nil)
+                }
+            }
+            return true
+        }
+        return false
+    }
+
+    /// 控制栏的全屏按钮：优先 AVKit 原生全屏，不可用时回退窗口全屏。
     func performToggleFullscreen() {
+        let targetFull = !liveIsFullscreen
         guard toggleNativeFullscreen() else {
             window?.toggleFullScreen(nil)
             return
+        }
+        if !targetFull {
+            controlsModel.setFullscreen(false)
+            PlaybackMenuState.shared.setFullscreen(false)
         }
     }
 

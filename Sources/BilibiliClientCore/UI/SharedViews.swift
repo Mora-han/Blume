@@ -793,22 +793,30 @@ struct FlowLayout: Layout {
 /// 会把画面压成一条扁带。所以上限必须取**真实屏幕高度**。
 struct PlayerAspectBox: ViewModifier {
     var aspect: CGFloat = 16.0 / 9.0
-    var maxScreenHeightRatio: CGFloat = 0.62
+    var maxScreenHeightRatio: CGFloat = 0.72
 
     func body(content: Content) -> some View {
         #if os(iOS)
-        // 用 `Color.clear.aspectRatio(.fit)` 根据实际容器宽度（无论是 iPhone 通栏
-        // 还是 iPad 横屏双栏左列）自动算出精确比例高度，再把无内在尺寸的播放器盖在里面，
+        // 用 `Color.clear.aspectRatio(.fit)` 根据实际容器宽度自动算出精确比例高度，
         // 零 UIScreen.main 废弃调用，同时彻底告别两侧黑边。
         Color.clear
             .aspectRatio(aspect, contentMode: .fit)
-            .frame(maxHeight: maxWindowHeight)
             .overlay { content }
+            .frame(maxHeight: maxWindowHeight)
         #else
+        // 与 iPad 一致：先按真实视频比例拟合进 maxHeight 边界，再把播放器 overlay 与圆角
+        // 直接贴合在真实视频尺寸上，外层居中，拖动分栏绝不出现黑边或比例拉扯。
         Color.clear
             .aspectRatio(aspect, contentMode: .fit)
-            .frame(maxHeight: maxMacWindowHeight)
             .overlay { content }
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(.white.opacity(0.08), lineWidth: 0.75)
+                    .allowsHitTesting(false)
+            }
+            .frame(maxHeight: maxMacWindowHeight)
+            .frame(maxWidth: .infinity)
         #endif
     }
 
