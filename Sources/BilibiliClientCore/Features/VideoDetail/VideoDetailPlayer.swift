@@ -212,7 +212,7 @@ extension VideoDetailView {
         EmptyView()
         #else
         if player.player != nil {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 if let text = player.onlineText, !text.isEmpty {
                     HStack(spacing: 4) {
                         Image(systemName: "person.2.fill")
@@ -222,7 +222,6 @@ extension VideoDetailView {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .fixedSize()
                     .help("同时在看的观众数")
                 }
 

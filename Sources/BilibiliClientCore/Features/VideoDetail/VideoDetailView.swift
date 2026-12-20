@@ -585,12 +585,18 @@ struct VideoDetailView: View {
         #endif
     }
 
-    /// 右栏允许拖动的合法宽度区间：既保证右栏分段/评论/相关推荐完整可读，又保证左栏视频与三连栏不被挤爆。
+    /// 右栏允许拖动的合法宽度区间：既保证右栏分段/评论/相关推荐完整可读，又保证左栏视频与工具栏不被挤爆。
     func commentColumnBounds(for totalWidth: CGFloat) -> ClosedRange<CGFloat> {
         let minRight: CGFloat = 280
+        #if os(macOS)
+        let handleWidth: CGFloat = 12
+        let minLeft: CGFloat = 460
+        #else
+        let handleWidth: CGFloat = 18
         let minLeft: CGFloat = 420
-        let maxByLeft = max(minRight, totalWidth - minLeft)
-        let maxByRatio = max(minRight, totalWidth * 0.58)
+        #endif
+        let maxByLeft = max(minRight, totalWidth - minLeft - handleWidth)
+        let maxByRatio = max(minRight, totalWidth * 0.56)
         return minRight...min(maxByLeft, maxByRatio)
     }
 
@@ -884,11 +890,18 @@ struct VideoDetailView: View {
         #endif
     }
 
-    /// 常规横屏 / 方屏 / 超宽屏版式：单栏与两栏是**同一棵视图树**，档位只决定右栏宽度。
+    /// 常规横屏 / 方屏 / 超宽屏版式：单栏与两栏是**同一棵视图树**，显式分配 `leftWidth + handleWidth + commentWidth == size.width`，
+    /// 彻底杜绝左栏子元素撑宽后把右侧评论区挤出屏幕边缘。
     func standardAdaptiveContent(_ view: VideoDetailData.VideoView?,
                                          size: CGSize,
                                          wide: Bool) -> some View {
+        #if os(macOS)
+        let handleWidth: CGFloat = wide ? 12 : 0
+        #else
+        let handleWidth: CGFloat = wide ? 18 : 0
+        #endif
         let commentWidth = wide ? resolvedCommentColumnWidth(for: size.width) : 0
+        let leftWidth = wide ? max(size.width - commentWidth - handleWidth, 0) : max(size.width, 0)
         let infoPadding: CGFloat = wide ? 20 : (horizontalSizeClass == .compact ? 16 : 24)
         return HStack(alignment: .top, spacing: 0) {
             // 左栏：画面固定在顶部，下面的视频信息紧贴视频底边同步随窗口/分栏缩放移动
@@ -1023,7 +1036,8 @@ struct VideoDetailView: View {
                 }
                 #endif
             }
-            .frame(maxWidth: .infinity)
+            .frame(width: leftWidth)
+            .clipped()
 
             if wide {
                 splitResizeHandle(totalWidth: size.width, currentRightWidth: commentWidth)

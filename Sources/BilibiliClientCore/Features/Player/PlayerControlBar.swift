@@ -508,17 +508,21 @@ struct PlayerOverlayChromeView: View {
                 isBarShown: model.isBarVisible
             )
 
-            // 底部控制栏（隐藏时不挂载玻璃材质合成，大幅降低 4K/HDR GPU 开销）
-            if model.isBarVisible {
-                PlayerControlBar(model: model)
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 14)
-                    .frame(maxWidth: 740)
-                    .transition(.opacity.combined(with: .offset(y: 6)))
+            // 底部控制栏：显式 VStack + Spacer 锚死在底边（修复非全屏无全高兄弟时被 .frame 居中飞到半空）
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                if model.isBarVisible {
+                    PlayerControlBar(model: model)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 14)
+                        .frame(maxWidth: 740)
+                        .transition(.opacity.combined(with: .offset(y: 6)))
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         }
         .animation(.easeOut(duration: 0.18), value: model.isBarVisible)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
 }
 
