@@ -135,6 +135,9 @@ final class DownloadManager: ObservableObject {
     private var workers: [String: Task<Void, Never>] = [:]
     private var workerGenerations: [String: Int] = [:]
     private var speedSamples: [String: (at: Date, bytes: Int64, ema: Double)] = [:]
+    private var lastProgressAt: [String: Date] = [:]
+    private var activeHosts: [String: String] = [:]
+    private var heartbeatTask: Task<Void, Never>?
     private var lastManifestSaveAt = Date.distantPast
     private var toastTask: Task<Void, Never>?
 
@@ -525,11 +528,46 @@ final class DownloadManager: ObservableObject {
                 self.activeSpeeds[id] = nil
                 self.activeETAs[id] = nil
                 self.speedSamples[id] = nil
+                self.lastProgressAt[id] = nil
+                self.activeHosts[id] = nil
+                if self.workers.isEmpty {
+                    self.heartbeatTask?.cancel()
+                    self.heartbeatTask = nil
+                }
                 self.saveManifest(force: true)
                 self.pumpQueue()
             }
         }
         workers[id] = task
+        ensureHeartbeatRunning()
+    }
+
+    /// 0.5s 心跳：若某条任务超过 1.5s 未收到任何新字节，立刻将速度清零并提示真实等待状态，
+    /// 绝不把上一瞬间的峰值速度（如 95 MB/s）永久冻死在界面上。
+    private func ensureHeartbeatRunning() {
+        guard heartbeatTask == nil else { return }
+        heartbeatTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
+                guard !self.workers.isEmpty else {
+                    self.heartbeatTask = nil
+                    return
+                }
+                let now = Date()
+                for idx in self.tasks.indices where self.tasks[idx].status == .downloading {
+                    let id = self.tasks[idx].id
+                    guard let last = self.lastProgressAt[id] else { continue }
+                    let idle = now.timeIntervalSince(last)
+                    if idle >= 1.5 {
+                        self.activeSpeeds[id] = nil
+                        self.activeETAs[id] = nil
+                        let host = self.activeHosts[id] ?? "-"
+                        self.tasks[idx].statusDetail = "等待 \(host) 响应（\(Int(idle))s），卡顿 8s 将自动切换节点…"
+                    }
+                }
+            }
+        }
     }
 
     private func cancelWorker(id: String) {
@@ -653,7 +691,18 @@ final class DownloadManager: ObservableObject {
                 to: videoTrackURL,
                 expectedTotal: snapshot.videoTotalBytes,
                 credentials: credentials,
-                allowsCellular: allowsCellular
+                allowsCellular: allowsCellular,
+                onHostChanged: { [weak self] host in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.workerGenerations[id] == gen else { return }
+                        self.activeHosts[id] = host
+                        self.updateTask(id: id) {
+                            if $0.status == .downloading {
+                                $0.statusDetail = "线路 \(cdnPolicy.shortName) · \(host)"
+                            }
+                        }
+                    }
+                }
             ) { [weak self] bytes, total in
                 let merged = progressState.updateVideo(bytes: bytes, total: total)
                 Task { @MainActor [weak self] in
@@ -812,10 +861,17 @@ final class DownloadManager: ObservableObject {
             tasks[idx].bytesTotal = max(total, bytes)
         }
         let clamped = max(0, min(bytes, max(tasks[idx].bytesTotal, bytes)))
-        tasks[idx].bytesReceived = clamped
-        tasks[idx].updatedAt = Date()
-
         let now = Date()
+        let grew = clamped > tasks[idx].bytesReceived
+        tasks[idx].bytesReceived = clamped
+        tasks[idx].updatedAt = now
+        if grew || lastProgressAt[id] == nil {
+            lastProgressAt[id] = now
+            if let host = activeHosts[id] {
+                tasks[idx].statusDetail = "线路 \(preferences.cdnPolicy.shortName) · \(host)"
+            }
+        }
+
         if let sample = speedSamples[id] {
             let dt = now.timeIntervalSince(sample.at)
             if dt >= 0.25 {

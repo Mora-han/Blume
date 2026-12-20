@@ -32,10 +32,12 @@ enum DirectStreamDownloader {
             config.urlCache = nil
             config.httpShouldSetCookies = false
             config.httpCookieAcceptPolicy = .never
+            // URLSessionDataDelegate 的 delegateQueue 必须为串行队列（maxConcurrentOperationCount = 1），
+            // 否则 didReceive data 会乱序并发执行导致文件字节错位，并可能与 didCompleteWithError 竞态。
             let queue = OperationQueue()
             queue.name = "com.mora.BilibiliClient.download.direct.\(allowsCellular ? "cell" : "wifi")"
             queue.qualityOfService = .userInitiated
-            queue.maxConcurrentOperationCount = 4
+            queue.maxConcurrentOperationCount = 1
             return URLSession(configuration: config, delegate: self, delegateQueue: queue)
         }()
 
@@ -84,11 +86,14 @@ enum DirectStreamDownloader {
         private var currentOffset: Int64
         private var totalSize: Int64
         private var lastEmitAt: TimeInterval = 0
+        private var lastByteAt: TimeInterval = Date().timeIntervalSinceReferenceDate
         private var failedError: Error?
+        private var stalledOut = false
         private var finished = false
         private var continuation: CheckedContinuation<Int64, Error>?
         private var dataTask: URLSessionDataTask?
         private var alreadyComplete = false
+        private var watchdogTask: Task<Void, Never>?
 
         init(destination: URL,
              initialOffset: Int64,
@@ -117,10 +122,18 @@ enum DirectStreamDownloader {
 
         func run(request: URLRequest, allowsCellular: Bool) async throws -> Int64 {
             let hub = SessionHub.hub(allowsCellular: allowsCellular)
+            startWatchdog()
+            defer {
+                lock.withLock {
+                    watchdogTask?.cancel()
+                    watchdogTask = nil
+                }
+            }
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Int64, Error>) in
                     lock.withLock {
                         self.continuation = cont
+                        self.lastByteAt = Date().timeIntervalSinceReferenceDate
                         self.dataTask = hub.start(request: request, handler: self)
                     }
                 }
@@ -129,8 +142,33 @@ enum DirectStreamDownloader {
             }
         }
 
+        /// 8 秒无任何新字节到达时主动判定为 CDN 断流/卡死，保留已写盘字节并切备用节点续传。
+        private func startWatchdog() {
+            let task = Task.detached(priority: .utility) { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard let self, !Task.isCancelled else { return }
+                    let shouldAbort: Bool = self.lock.withLock {
+                        guard !self.finished else { return false }
+                        return Date().timeIntervalSinceReferenceDate - self.lastByteAt >= 8.0
+                    }
+                    if shouldAbort {
+                        let dataTask = self.lock.withLock { () -> URLSessionDataTask? in
+                            self.stalledOut = true
+                            self.failedError = DownloadError.http(408)
+                            return self.dataTask
+                        }
+                        dataTask?.cancel()
+                        return
+                    }
+                }
+            }
+            lock.withLock { watchdogTask = task }
+        }
+
         func cancel() {
-            let task = lock.withLock { dataTask }
+            let (task, wd) = lock.withLock { (dataTask, watchdogTask) }
+            wd?.cancel()
             task?.cancel()
         }
 
@@ -180,6 +218,7 @@ enum DirectStreamDownloader {
                 if self.descriptor >= 0 { Darwin.close(self.descriptor) }
                 self.descriptor = fd
                 self.totalSize = max(resolvedTotal, 0)
+                self.lastByteAt = Date().timeIntervalSinceReferenceDate
                 if shouldTruncate { self.currentOffset = 0 }
             }
             onProgress(shouldTruncate ? 0 : initialOffset, max(resolvedTotal, 0))
@@ -220,10 +259,11 @@ enum DirectStreamDownloader {
                 if failed { break }
             }
             currentOffset = offset
+            lastByteAt = Date().timeIntervalSinceReferenceDate
             if let writeError {
                 failedError = writeError
             } else {
-                let now = Date().timeIntervalSinceReferenceDate
+                let now = lastByteAt
                 if now - lastEmitAt >= 0.12 {
                     lastEmitAt = now
                     emitPayload = (offset, totalSize)
@@ -241,20 +281,28 @@ enum DirectStreamDownloader {
         }
 
         func handleCompletion(_ error: Error?) {
-            let snapshot = lock.withLock { () -> (CheckedContinuation<Int64, Error>?, Error?, Bool, Int64, Int64) in
-                guard !finished else { return (nil, nil, false, 0, 0) }
+            let snapshot = lock.withLock { () -> (CheckedContinuation<Int64, Error>?, Error?, Bool, Bool, Int64, Int64, Task<Void, Never>?) in
+                guard !finished else { return (nil, nil, false, false, 0, 0, nil) }
                 finished = true
                 let cont = continuation
                 continuation = nil
                 dataTask = nil
-                return (cont, failedError, alreadyComplete, currentOffset, totalSize)
+                let wd = watchdogTask
+                watchdogTask = nil
+                return (cont, failedError, alreadyComplete, stalledOut, currentOffset, totalSize, wd)
             }
+            snapshot.6?.cancel()
             closeFile()
 
             guard let cont = snapshot.0 else { return }
             if snapshot.2 {
-                onProgress(snapshot.3, max(snapshot.4, snapshot.3))
-                cont.resume(returning: max(snapshot.4, snapshot.3))
+                onProgress(snapshot.4, max(snapshot.5, snapshot.4))
+                cont.resume(returning: max(snapshot.5, snapshot.4))
+                return
+            }
+            if snapshot.3 {
+                // 看门狗判定 CDN 卡死：抛出超时错误让外层保留已落盘字节并自动切备选节点续传
+                cont.resume(throwing: DownloadError.http(408))
                 return
             }
             if let recorded = snapshot.1 {
@@ -269,24 +317,25 @@ enum DirectStreamDownloader {
                 }
                 return
             }
-            onProgress(snapshot.3, max(snapshot.4, snapshot.3))
-            cont.resume(returning: max(snapshot.4, snapshot.3))
+            onProgress(snapshot.4, max(snapshot.5, snapshot.4))
+            cont.resume(returning: max(snapshot.5, snapshot.4))
         }
     }
 
     /// 流式下载单条轨道到 `destination`；自动根据本地已有文件大小发起 `Range` 断点续传，
-    /// 失败时自动轮换下一个备选 CDN 节点继续拉取。
+    /// 失败或 8s 无数据卡死时自动轮换下一个备选 CDN 节点继续拉取。
     static func download(urls: [URL],
                          to destination: URL,
                          expectedTotal: Int64,
                          credentials: DownloadCredentials,
                          allowsCellular: Bool,
-                         maxRetries: Int = 5,
+                         maxRetries: Int = 6,
+                         onHostChanged: (@Sendable (String) -> Void)? = nil,
                          onProgress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> Int64 {
         guard !urls.isEmpty else { throw DownloadError.unknownResourceSize }
 
         var lastError: Error = DownloadError.unknownResourceSize
-        let totalAttempts = max(urls.count, maxRetries)
+        let totalAttempts = max(urls.count * 2, maxRetries)
 
         for attempt in 0..<totalAttempts {
             try Task.checkCancellation()
@@ -297,6 +346,10 @@ enum DirectStreamDownloader {
             }
 
             let url = urls[attempt % urls.count]
+            let host = (url.host ?? "-").replacingOccurrences(of: ".bilivideo.com", with: "")
+            onHostChanged?(host)
+            AppLog.player.info("流式下载：\(destination.lastPathComponent) attempt=\(attempt + 1)/\(totalAttempts) offset=\(currentSize) host=\(host)")
+
             var request = URLRequest(url: url)
             request.timeoutInterval = 15
             request.setValue(credentials.referer, forHTTPHeaderField: "Referer")
@@ -324,8 +377,8 @@ enum DirectStreamDownloader {
                 throw DownloadError.writeFailed(reason)
             } catch {
                 lastError = error
-                // 换下一个节点前短暂退避，若还有未尝试过的备选节点则几乎立刻切换
-                let delay: Double = attempt < urls.count ? 0.25 : min(pow(1.6, Double(attempt - urls.count)), 4.0)
+                AppLog.player.error("流式下载重试：\(destination.lastPathComponent) host=\(host) err=\(error.localizedDescription)")
+                let delay: Double = attempt < urls.count ? 0.2 : min(pow(1.5, Double(attempt - urls.count)), 3.0)
                 try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
         }
