@@ -40,7 +40,7 @@ private struct ZoneCard: View {
                 .font(.system(size: 30))
             Text(zone.name)
                 .font(.callout.weight(.medium))
-            Text("排行榜")
+            Text(BiliZones.isRanked(rid: zone.id) ? "近期热门榜" : "分区精选")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }

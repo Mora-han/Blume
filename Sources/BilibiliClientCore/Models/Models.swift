@@ -1146,6 +1146,43 @@ enum BiliZones {
         BiliZone(id: 181, name: "影视", icon: "film"),
         BiliZone(id: 177, name: "纪录片", icon: "camera"),
     ]
+
+    /// 旧版 `rid` → B 站新版分区推荐接口 `from_region` ID 映射。
+    /// 旧 `/x/web-interface/ranking/v2?rid=旧ID` 已于 2025 年 4 月停更（纪录片停在 2020 年）。
+    static func regionV2ID(for rid: Int) -> Int? {
+        switch rid {
+        case 1: return 1005    // 动画
+        case 3: return 1003    // 音乐
+        case 129: return 1004  // 舞蹈
+        case 4: return 1008    // 游戏
+        case 36: return 1010   // 知识
+        case 188: return 1012  // 科技
+        case 234: return 1018  // 运动
+        case 223: return 1013  // 汽车
+        case 160: return 1029  // 生活
+        case 211: return 1020  // 美食
+        case 217: return 1024  // 动物
+        case 119: return 1007  // 鬼畜
+        case 5: return 1002    // 娱乐
+        case 181: return 1001  // 影视
+        default: return nil
+        }
+    }
+
+    /// 番剧 / 国创 / 纪录片无独立 `from_region` 推荐流，改用 `newlist_rank` 聚合子分区近 14 天播放榜。
+    static func hotRankSubCategoryIDs(for rid: Int) -> [Int]? {
+        switch rid {
+        case 13: return [33, 32]         // 番剧：连载动画 + 完结动画
+        case 167: return [153, 168]      // 国创：国产动画 + 国产原创相关
+        case 177: return [180, 178, 37]  // 纪录片：社会·美食·旅行 + 科学·探索·自然 + 人文·历史
+        default: return nil
+        }
+    }
+
+    /// 该分区是否为「近期热门榜」形态（仅番剧/国创/纪录片与全站显示排行序号）。
+    static func isRanked(rid: Int) -> Bool {
+        rid == 0 || hotRankSubCategoryIDs(for: rid) != nil
+    }
 }
 
 // MARK: - 热门视频 / 排行榜
