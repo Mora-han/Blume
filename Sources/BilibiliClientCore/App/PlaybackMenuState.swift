@@ -27,6 +27,8 @@ public final class PlaybackMenuState: ObservableObject {
     @Published public private(set) var isAlwaysOnTop = false
     @Published public private(set) var isFullscreen = false
     @Published public private(set) var hasPlayer = false
+    @Published public private(set) var isMuted = false
+    @Published public private(set) var supportsPiP = false
 
     private var toggleDanmakuAction: (() -> Void)?
     private var toggleDetachAction: (() -> Void)?
@@ -68,6 +70,8 @@ public final class PlaybackMenuState: ObservableObject {
     func setDetached(_ detached: Bool) { isDetached = detached }
     func setAlwaysOnTop(_ pinned: Bool) { isAlwaysOnTop = pinned }
     func setFullscreen(_ fullscreen: Bool) { isFullscreen = fullscreen }
+    func setMuted(_ muted: Bool) { isMuted = muted }
+    func setSupportsPiP(_ supported: Bool) { supportsPiP = supported }
 
     #if os(macOS)
     func attachPlayerView(_ view: DanmakuPlayerView) {
@@ -135,6 +139,12 @@ public final class PlaybackMenuState: ObservableObject {
             view.window?.toggleFullScreen(nil)
             return
         }
+        #endif
+    }
+
+    public func performTogglePictureInPicture() {
+        #if os(macOS)
+        playerView?.performTogglePictureInPicture()
         #endif
     }
 }

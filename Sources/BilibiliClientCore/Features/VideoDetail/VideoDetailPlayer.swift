@@ -130,10 +130,10 @@ extension VideoDetailView {
     /// 播放器作为 overlay 铺在这个盒子里。加载态、失败态、播放态三种情况共用
     /// 同一个盒子，转换时几何零变化。
     @ViewBuilder
-    var playerSection: some View {
+    func playerSection(maxHeight: CGFloat? = nil) -> some View {
         playerStageContent
             // 按真实宽高比动态贴合容器（16:9 / 21:9 / 4:3 / 1:1 均零黑边自适应）
-            .modifier(PlayerAspectBox(aspect: effectiveAspectRatio))
+            .modifier(PlayerAspectBox(aspect: effectiveAspectRatio, explicitMaxHeight: maxHeight))
             .clipped()
     }
 
@@ -204,19 +204,16 @@ extension VideoDetailView {
         player.state == .ready && player.player != nil && !playbackWindow.isOpen
     }
 
-    /// 视频下方那一行（仅 macOS）：观看人数、弹幕开关、分离窗口与清晰度切换。
-    ///
-    /// iOS 上这一行整行不再出现：弹幕开关、弹幕设置、画质、倍速都已经收进画面里的
-    /// 控制栏（见 `IOSPlayerControlOverlay`），观看人数画在画面左上角，再留一行就是
-    /// 同一批功能摆两处。macOS 保持原样。
+    /// 视频下方统一外置控制栏（仅 macOS 非全屏场景显示，零重复）：
+    /// 集中收纳画面外移出的在线人数、弹幕开关/设置、分离/置顶、章节、字幕、倍速、画质、静音、画中画与全屏。
     @ViewBuilder
     var playbackToolbar: some View {
         #if os(iOS)
         EmptyView()
         #else
         if player.player != nil {
-            HStack(spacing: 16) {
-                if let text = player.onlineText {
+            HStack(spacing: 12) {
+                if let text = player.onlineText, !text.isEmpty {
                     HStack(spacing: 4) {
                         Image(systemName: "person.2.fill")
                         Text("\(text) 人在看")
@@ -224,6 +221,8 @@ extension VideoDetailView {
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
                     .help("同时在看的观众数")
                 }
 
@@ -238,52 +237,121 @@ extension VideoDetailView {
                     .foregroundStyle(danmakuEnabled ? Color.primary : Color.secondary)
                 }
                 .buttonStyle(.plain)
-                .help(danmakuEnabled ? "关闭弹幕" : "开启弹幕")
+                .help(danmakuEnabled ? "关闭弹幕（⌘D）" : "开启弹幕（⌘D）")
 
                 Button {
                     showDanmakuSettings = true
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "slider.horizontal.3")
-                        Text("弹幕设置")
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("调整不透明度、字号、显示区域、速度与显示类型")
+                .help("弹幕设置")
                 .popover(isPresented: $showDanmakuSettings, arrowEdge: .bottom) {
                     DanmakuSettingsCard()
-                        // iPhone 上 popover 默认会自适应成 sheet / 全屏 cover，
-                        // 一个设置小卡片被拉成整屏很突兀；显式要求紧凑宽度下仍按 popover 呈现。
                         .biliPresentationCompactPopover()
                 }
 
-                // iOS 上这里原本还挂着一个倍速 Menu（因为系统 AVPlayerViewController
-                // 控制栏没有倍速入口）。产品要求删掉：它和弹幕设置并排、又多占一行，
-                // 倍速改从画面控制栏走。macOS 自绘控制栏里的倍速保留。
-
-                #if os(macOS)
                 Button {
                     toggleDetach()
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: playbackWindow.isDetached ? "pin" : "pin.slash")
-                        Text(playbackWindow.isDetached ? "吸附回播放页" : "分离窗口")
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    Image(systemName: playbackWindow.isDetached ? "rectangle.inset.filled.and.person.filled" : "macwindow.badge.plus")
+                        .font(.caption)
+                        .foregroundStyle(playbackWindow.isDetached ? Color.accentColor : Color.secondary)
                 }
                 .buttonStyle(.plain)
-                .help(playbackWindow.isDetached ? "把画面收回播放页" : "把画面分离为独立窗口")
-                #endif
+                .help(playbackWindow.isDetached ? "吸附回播放页（⇧⌘D）" : "分离为独立窗口（⇧⌘D）")
 
-                Spacer(minLength: 0)
+                if playbackWindow.isDetached {
+                    Button {
+                        playbackWindow.toggleAlwaysOnTop()
+                    } label: {
+                        Image(systemName: playbackWindow.isAlwaysOnTop ? "pin.fill" : "pin")
+                            .font(.caption)
+                            .foregroundStyle(playbackWindow.isAlwaysOnTop ? Color.accentColor : Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(playbackWindow.isAlwaysOnTop ? "取消置顶（⇧⌘P）" : "窗口置顶（⇧⌘P）")
+                }
+
+                Spacer(minLength: 4)
+
+                if !chapters.isEmpty {
+                    Menu {
+                        ForEach(chapters) { chapter in
+                            Button {
+                                player.seek(to: chapter.from)
+                            } label: {
+                                Text("\(Formatters.duration(Int(chapter.from)))  \(chapter.title)")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "list.bullet")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("视频章节")
+                }
+
+                if !subtitles.isEmpty {
+                    Menu {
+                        Button {
+                            Task { await selectSubtitle(nil) }
+                        } label: {
+                            if currentSubtitleId == nil {
+                                Label("关闭字幕", systemImage: "checkmark")
+                            } else {
+                                Text("关闭字幕")
+                            }
+                        }
+                        Divider()
+                        ForEach(subtitles) { track in
+                            Button {
+                                Task { await selectSubtitle(track) }
+                            } label: {
+                                if currentSubtitleId == track.id {
+                                    Label(track.lanDoc, systemImage: "checkmark")
+                                } else {
+                                    Text(track.lanDoc)
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: currentSubtitleId != nil ? "captions.bubble.fill" : "captions.bubble")
+                            .font(.caption)
+                            .foregroundStyle(currentSubtitleId != nil ? Color.primary : Color.secondary)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("字幕")
+                }
+
+                Menu {
+                    ForEach(PlayerController.speedOptions, id: \.self) { option in
+                        Button {
+                            player.setSpeed(option)
+                        } label: {
+                            if abs(player.speed - option) < 0.01 {
+                                Label(PlayerController.speedText(option), systemImage: "checkmark")
+                            } else {
+                                Text(PlayerController.speedText(option))
+                            }
+                        }
+                    }
+                } label: {
+                    Text(PlayerController.speedText(player.speed))
+                        .font(.caption.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("播放速度（Z/X/C）")
 
                 if !player.qualities.isEmpty {
-                    // 原生 Menu：与画面内控制栏的画质入口（PlayerControlBar.qualityMenu）
-                    // 同一套实现，同页不再并存「原生菜单 + 自绘卡」两种样式。
-                    // 顺带白拿键盘导航 / VoiceOver，且 iPhone 上不会被拉成整屏 sheet。
                     Menu {
                         ForEach(player.qualities) { quality in
                             Button {
@@ -297,18 +365,46 @@ extension VideoDetailView {
                             }
                         }
                     } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "gear")
-                            Text(player.currentQualityName ?? "清晰度")
-                            Image(systemName: "chevron.up.chevron.down")
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        Text(player.currentQualityName ?? "画质")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
                     .help("清晰度")
                 }
+
+                Button {
+                    menuState.performToggleMute()
+                } label: {
+                    Image(systemName: menuState.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.caption)
+                        .foregroundStyle(menuState.isMuted ? Color.primary : Color.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(menuState.isMuted ? "取消静音（M）" : "静音（M）")
+
+                if menuState.supportsPiP {
+                    Button {
+                        menuState.performTogglePictureInPicture()
+                    } label: {
+                        Image(systemName: "pip")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("画中画")
+                }
+
+                Button {
+                    menuState.performToggleFullscreen()
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("全屏（⌘F）")
             }
         }
         #endif

@@ -423,27 +423,29 @@ final class DanmakuOverlayView: PlatformView {
         let size = stageViewport.size
         guard size.width > 1, size.height > 1, stageSize != .zero else { return }
 
+        let currentScale = displayScale(for: size)
         let widthDelta = abs(size.width - stageSize.width)
         let heightDelta = abs(size.height - stageSize.height)
         let sameAspect = abs(size.width / size.height - stageSize.width / stageSize.height)
             < stageSize.width / stageSize.height * Self.aspectTolerance
 
-        if sameAspect {
-            // 常见路径：几何一动不动，只重画位图
+        // 始终保持基于参考舞台尺寸 `stageSize` 的连续缩放曲线，
+        // 彻底避免 16:9 页内 → 16:10 Mac 全屏时因宽高比略变而把 scale 突然重置回 1.0（先放大再缩小跳变）。
+        engine.setDisplayScale(currentScale)
+        if sameAspect || (widthDelta <= Self.rebuildThreshold && heightDelta <= Self.rebuildThreshold) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layoutStages(scale: currentScale, viewport: stageViewport)
+            CATransaction.commit()
             engine.rerasterizeLiveCells()
             return
         }
-        guard widthDelta > Self.rebuildThreshold || heightDelta > Self.rebuildThreshold else { return }
-        // 宽高比变了：换成新的舞台基准（轨道按新尺寸重排），但**不清屏**——
-        // 在屏弹幕保持自己的位置自然飞完，新发射的弹幕直接用新排版。
-        // 清屏重建虽然能让老弹幕立刻对齐，但会换行、会闪，得不偿失。
-        stageSize = size
+        // 宽高比变化较大（如拖拽分离窗口比例或进出不同比例屏幕全屏）：
+        // 保留当前连续 `currentScale` 平滑更新入口宽度与位图密度，绝不清屏、绝不跳变字号。
         lastViewportSize = size
-        engine.setDisplayScale(engine.fontScale)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        engine.setStage(size: size)
-        layoutStages(scale: engine.fontScale, viewport: stageViewport)
+        layoutStages(scale: currentScale, viewport: stageViewport)
         CATransaction.commit()
         engine.rerasterizeLiveCells()
     }

@@ -221,6 +221,8 @@ final class DanmakuPlayerView: AVPlayerView {
         // 挂上窗口即登记为"当前播放器"，顶部菜单的全屏开关据此找到它
         if window != nil {
             PlaybackMenuState.shared.attachPlayerView(self)
+            PlaybackMenuState.shared.setSupportsPiP(controlsModel.supportsPictureInPicture)
+            PlaybackMenuState.shared.setMuted(controlsModel.isMuted)
         } else {
             PlaybackMenuState.shared.detachPlayerView(self)
         }

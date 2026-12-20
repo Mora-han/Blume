@@ -33,6 +33,7 @@ struct VideoDetailView: View {
     /// 全局唯一的播放器：页面被导航栈销毁重建时，播放位置不跟着丢（见 `PlayerController.shared`）。
     @ObservedObject var player = PlayerController.shared
     @ObservedObject var queue = PlaybackQueueStore.shared
+    @ObservedObject var menuState = PlaybackMenuState.shared
     @State var danmaku = DanmakuEngine()
     /// 按需创建的播放窗口：默认不存在，画面就播在页面里
     @StateObject var playbackWindow = PlayerWindowController()
@@ -492,7 +493,7 @@ struct VideoDetailView: View {
     func compactContent(_ view: VideoDetailData.VideoView?) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                playerSection
+                playerSection()
                 if let view {
                     videoInfoSection(view)
 
@@ -545,12 +546,12 @@ struct VideoDetailView: View {
     /// 这是换档能滑过去的前提——两栏不再是另一棵子树，画面始终挂在 `adaptiveContent`
     /// 左列的同一层，换档只改上级给它的宽度，于是它逐帧插值到新尺寸；
     /// 也不会像以前那样在换档瞬间重建 `AVPlayerView`（黑闪 + 弹幕层重挂）。
-    var playerBlock: some View {
+    func playerBlock(maxHeight: CGFloat? = nil) -> some View {
         #if os(iOS)
         // iPad 两栏采用 20pt 连续圆角 + 悬浮投影，与右侧浮动评论面板形成同心圆角层次；
         // iPhone 竖屏保持全宽贴边（最大化小屏可视面积）。
         let cornerRadius: CGFloat = isWideLayout ? 20 : 0
-        return playerSection
+        return playerSection(maxHeight: maxHeight)
             .frame(maxWidth: .infinity)
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay {
@@ -566,11 +567,12 @@ struct VideoDetailView: View {
             .padding(.top, isWideLayout ? 12 : 0)
             .fixedSize(horizontal: false, vertical: true)
         #else
-        return playerSection
+        return playerSection(maxHeight: maxHeight)
             .frame(maxWidth: .infinity)
             .padding(.leading, 20)
             .padding(.trailing, isWideLayout ? 4 : 20)
             .padding(.top, 16)
+            .fixedSize(horizontal: false, vertical: true)
         #endif
     }
 
@@ -889,9 +891,9 @@ struct VideoDetailView: View {
         let commentWidth = wide ? resolvedCommentColumnWidth(for: size.width) : 0
         let infoPadding: CGFloat = wide ? 20 : (horizontalSizeClass == .compact ? 16 : 24)
         return HStack(alignment: .top, spacing: 0) {
-            // 左栏：画面固定在顶部，下面的视频信息自己滚动
+            // 左栏：画面固定在顶部，下面的视频信息紧贴视频底边同步随窗口/分栏缩放移动
             VStack(spacing: 0) {
-                playerBlock
+                playerBlock(maxHeight: size.height > 1 ? size.height * 0.72 : nil)
 
                 #if os(iOS)
                 if !wide {
@@ -984,10 +986,10 @@ struct VideoDetailView: View {
                 }
                 #else
                 Color.clear
-                    .frame(height: 18)
+                    .frame(height: 12)
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 14) {
                         if let view {
                             videoInfoSection(view)
 

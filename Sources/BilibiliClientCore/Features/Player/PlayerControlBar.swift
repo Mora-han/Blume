@@ -392,6 +392,7 @@ final class PlayerBarModel: ObservableObject {
         }
         player?.volume = isMuted ? 0 : clamped
         player?.isMuted = isMuted
+        PlaybackMenuState.shared.setMuted(isMuted)
         UserDefaults.standard.set(Double(clamped), forKey: Self.volumeKey)
         if showFeedback {
             let pct = Int((isMuted ? 0 : clamped) * 100)
@@ -412,6 +413,7 @@ final class PlayerBarModel: ObservableObject {
         }
         player?.isMuted = isMuted
         player?.volume = isMuted ? 0 : volume
+        PlaybackMenuState.shared.setMuted(isMuted)
         showOSD(isMuted ? "静音" : "音量 \(Int(volume * 100))%", systemImage: volumeSymbolName)
         pokeActivity()
     }
@@ -461,8 +463,8 @@ struct PlayerOverlayChromeView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            // 顶部左侧在线人数（仅在控制栏显现时轻柔浮现，不干扰纯净观影）
-            if model.isBarVisible, let online = model.onlineText, !online.isEmpty {
+            // 顶部左侧在线人数仅在全屏模式下浮在画面内（非全屏移至视频外下方工具栏）
+            if model.isFullscreen, model.isBarVisible, let online = model.onlineText, !online.isEmpty {
                 VStack {
                     HStack {
                         PlayerOnlineBadge(text: online)
@@ -545,99 +547,34 @@ struct PlayerControlBar: View {
     }
 
     var body: some View {
-        VStack(spacing: 7) {
-            if model.hasTimeline {
-                progressRow
-            }
-
-            HStack(spacing: 6) {
-                Button {
-                    model.togglePlay()
-                } label: {
-                    Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 26, height: 22)
-                }
-                .controlPill()
-                .help(model.isPlaying ? "暂停（空格 / K）" : "播放（空格 / K）")
-
-                if model.hasTimeline {
-                    volumeControl
-                } else {
-                    liveBadge
-                }
-
-                Spacer(minLength: 8)
-
-                if !model.chapters.isEmpty {
-                    chapterMenu
-                }
-
-                if !model.subtitles.isEmpty {
-                    subtitleMenu
-                }
-
-                if model.hasTimeline {
-                    speedButton
-                }
-
-                if model.hasDanmakuToggle {
-                    Button {
-                        model.toggleDanmaku()
-                    } label: {
-                        Image(systemName: model.danmakuEnabled ? "text.bubble.fill" : "text.bubble")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 24, height: 22)
+        Group {
+            if model.isFullscreen {
+                // 全屏模式：完整多功能悬浮玻璃控制条（所有功能都在画面底部一键可达）
+                VStack(spacing: 7) {
+                    if model.hasTimeline {
+                        progressRow
                     }
-                    .controlPill()
-                    .help(model.danmakuEnabled ? "关闭弹幕（⌘D）" : "开启弹幕（⌘D）")
-
-                    Button {
-                        showDanmakuSettings.toggle()
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 24, height: 22)
+                    fullscreenActionRow
+                }
+            } else {
+                // 非全屏模式：极简播放条——只保留播放/暂停按钮与分段进度条，
+                // 其余功能（在线人数/清晰度/倍速/字幕/章节/静音/弹幕/画中画/全屏）统一放在画面下方外置栏
+                HStack(spacing: 10) {
+                    playPauseButton
+                    if model.hasTimeline {
+                        progressRow
+                    } else {
+                        liveBadge
+                        Spacer(minLength: 0)
                     }
-                    .controlPill()
-                    .help("弹幕设置")
                 }
-
-                if !model.qualities.isEmpty {
-                    qualityMenu
-                }
-
-                if model.supportsPictureInPicture {
-                    Button {
-                        model.togglePictureInPicture()
-                    } label: {
-                        Image(systemName: "pip")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 24, height: 22)
-                    }
-                    .controlPill()
-                    .help("画中画")
-                }
-
-                Button {
-                    model.toggleFullscreen()
-                } label: {
-                    Image(systemName: model.isFullscreen
-                          ? "arrow.down.right.and.arrow.up.left"
-                          : "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .frame(width: 24, height: 22)
-                }
-                .controlPill()
-                .help(model.isFullscreen ? "退出全屏（⌘F / Esc）" : "全屏（⌘F）")
             }
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.vertical, model.isFullscreen ? 9 : 7)
         .background {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(.black.opacity(0.42))
@@ -670,7 +607,8 @@ struct PlayerControlBar: View {
                         DanmakuHeatmapWave(values: model.danmakuHeatmap,
                                            progress: CGFloat(activePreviewFraction ?? 0))
                             .frame(height: 22)
-                            .padding(.horizontal, 74)
+                            .padding(.leading, model.isFullscreen ? 72 : 112)
+                            .padding(.trailing, 72)
                     }
                 }
                 .offset(y: model.danmakuHeatmap.isEmpty ? -30 : -52)
@@ -684,6 +622,93 @@ struct PlayerControlBar: View {
         }
         .biliOnChange(of: showDanmakuSettings) { _, open in
             model.setPanelOpen(open)
+        }
+    }
+
+    private var playPauseButton: some View {
+        Button {
+            model.togglePlay()
+        } label: {
+            Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 26, height: 22)
+        }
+        .controlPill()
+        .help(model.isPlaying ? "暂停（空格 / K）" : "播放（空格 / K）")
+    }
+
+    private var fullscreenActionRow: some View {
+        HStack(spacing: 6) {
+            playPauseButton
+
+            if model.hasTimeline {
+                volumeControl
+            } else {
+                liveBadge
+            }
+
+            Spacer(minLength: 8)
+
+            if !model.chapters.isEmpty {
+                chapterMenu
+            }
+
+            if !model.subtitles.isEmpty {
+                subtitleMenu
+            }
+
+            if model.hasTimeline {
+                speedButton
+            }
+
+            if model.hasDanmakuToggle {
+                Button {
+                    model.toggleDanmaku()
+                } label: {
+                    Image(systemName: model.danmakuEnabled ? "text.bubble.fill" : "text.bubble")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 24, height: 22)
+                }
+                .controlPill()
+                .help(model.danmakuEnabled ? "关闭弹幕（⌘D）" : "开启弹幕（⌘D）")
+
+                Button {
+                    showDanmakuSettings.toggle()
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 24, height: 22)
+                }
+                .controlPill()
+                .help("弹幕设置")
+            }
+
+            if !model.qualities.isEmpty {
+                qualityMenu
+            }
+
+            if model.supportsPictureInPicture {
+                Button {
+                    model.togglePictureInPicture()
+                } label: {
+                    Image(systemName: "pip")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 24, height: 22)
+                }
+                .controlPill()
+                .help("画中画")
+            }
+
+            Button {
+                model.toggleFullscreen()
+            } label: {
+                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 24, height: 22)
+            }
+            .controlPill()
+            .help("退出全屏（⌘F / Esc）")
         }
     }
 

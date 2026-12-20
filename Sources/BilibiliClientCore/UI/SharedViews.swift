@@ -794,6 +794,7 @@ struct FlowLayout: Layout {
 struct PlayerAspectBox: ViewModifier {
     var aspect: CGFloat = 16.0 / 9.0
     var maxScreenHeightRatio: CGFloat = 0.72
+    var explicitMaxHeight: CGFloat? = nil
 
     func body(content: Content) -> some View {
         #if os(iOS)
@@ -802,10 +803,10 @@ struct PlayerAspectBox: ViewModifier {
         Color.clear
             .aspectRatio(aspect, contentMode: .fit)
             .overlay { content }
-            .frame(maxHeight: maxWindowHeight)
+            .frame(maxHeight: explicitMaxHeight ?? maxWindowHeight)
         #else
-        // 与 iPad 一致：先按真实视频比例拟合进 maxHeight 边界，再把播放器 overlay 与圆角
-        // 直接贴合在真实视频尺寸上，外层居中，拖动分栏绝不出现黑边或比例拉扯。
+        // 与 iPad 一致：优先采用外层 GeometryReader 的实时高度上限，先按真实比例拟合，
+        // 再把播放器 overlay 与圆角直接贴合在真实视频尺寸上，外层居中且垂直紧凑抱紧。
         Color.clear
             .aspectRatio(aspect, contentMode: .fit)
             .overlay { content }
@@ -815,7 +816,7 @@ struct PlayerAspectBox: ViewModifier {
                     .strokeBorder(.white.opacity(0.08), lineWidth: 0.75)
                     .allowsHitTesting(false)
             }
-            .frame(maxHeight: maxMacWindowHeight)
+            .frame(maxHeight: explicitMaxHeight ?? maxMacWindowHeight)
             .frame(maxWidth: .infinity)
         #endif
     }
