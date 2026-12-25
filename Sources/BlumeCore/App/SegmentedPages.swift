@@ -92,7 +92,7 @@ struct TopSegmentBar: View {
 
 /// 「首页」：顶栏左上角分段切 推荐 / 热门 / 直播。
 struct HomeView: View {
-    @State private var selection = LaunchArgs.initialSegment() ?? BrowseStateStore.lastHomeSegment()
+    @State private var selection = LaunchArgs.initialSegment() ?? 0
 
     private static let segmentTitles = ["推荐", "热门", "直播"]
 
@@ -101,9 +101,6 @@ struct HomeView: View {
                        selection: $selection,
                        pages: [AnyView(RecommendView()), AnyView(PopularView()), AnyView(LiveFeedView())])
             .navigationBarTitleDisplayMode(.inline)
-            .biliOnChange(of: selection) { _, new in
-                BrowseStateStore.saveLastHomeSegment(new)
-            }
     }
 }
 #endif

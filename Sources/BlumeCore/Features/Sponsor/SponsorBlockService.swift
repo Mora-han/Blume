@@ -22,14 +22,20 @@ actor SponsorBlockService {
 
     static let shared = SponsorBlockService()
 
-    /// 服务地址，按顺序尝试。
+    /// Re:BilibiliSponsorBlock 官方主服与实测可用镜像节点（原 `bsbsb.top` 已于 2026-12-04 停服、`bsbsb.xyz` TLS 失效）。
+    /// 节点列表来源：https://github.com/BilibiliSponsorBlock/server_list
     private let servers = [
-        "https://www.bsbsb.top",
-        "https://www.bsbsb.xyz",
+        "https://bsb.prts.cc",
+        "https://bsb.mugendaimewtype.com",
+        "https://bsb.rhinelab.top",
+        "https://eo.bsb.9612306.xyz",
     ]
+    /// 记住上一次成功响应的节点，后续请求优先直连（适应国内 / 海外不同网络环境）。
+    private var preferredServer: String?
 
     /// 缓存有效期。片段数据变化很慢，30 分钟足够且能显著减少请求。
     private let cacheTTL: TimeInterval = 30 * 60
+    private let maxCacheEntries = 300
 
     private struct CacheEntry {
         let storedAt: Date
@@ -65,29 +71,52 @@ actor SponsorBlockService {
             return await running.value ?? []
         }
 
-        let task = Task<[SponsorSegment]?, Never> { [servers, session] in
+        let orderedServers: [String]
+        if let preferred = preferredServer, let idx = servers.firstIndex(of: preferred) {
+            var copy = servers
+            copy.remove(at: idx)
+            copy.insert(preferred, at: 0)
+            orderedServers = copy
+        } else {
+            orderedServers = servers
+        }
+
+        let task = Task<[SponsorSegment]?, Never> { [orderedServers, session] in
             let prefix = Self.hashPrefix(bvid)
-            for server in servers {
+            for server in orderedServers {
                 guard let url = URL(string: "\(server)/api/skipSegments/\(prefix)") else { continue }
                 do {
                     let segments = try await Self.fetch(from: url, bvid: bvid, session: session)
+                    self.recordPreferredServer(server)
                     AppLog.player.debug("空降助手：\(server) 返回 \(segments.count) 条片段 bvid=\(bvid) prefix=\(prefix)")
                     return segments
                 } catch {
                     AppLog.player.debug("空降助手：\(server) 失败（\(error.localizedDescription)），尝试下一个地址")
                 }
             }
-            AppLog.player.debug("空降助手：所有地址都失败，bvid=\(bvid) 本次不做缓存与处理")
+            AppLog.player.warning("空降助手：所有节点均不可用，bvid=\(bvid)")
             return nil
         }
         inFlight[bvid] = task
         let result = await task.value
         inFlight[bvid] = nil
         if let result {
-            cache[bvid] = CacheEntry(storedAt: Date(), segments: result)
+            let now = Date()
+            if cache.count >= maxCacheEntries {
+                cache = cache.filter { now.timeIntervalSince($0.value.storedAt) < cacheTTL }
+                if cache.count >= maxCacheEntries,
+                   let oldest = cache.min(by: { $0.value.storedAt < $1.value.storedAt })?.key {
+                    cache.removeValue(forKey: oldest)
+                }
+            }
+            cache[bvid] = CacheEntry(storedAt: now, segments: result)
             return result
         }
         return []
+    }
+
+    private func recordPreferredServer(_ server: String) {
+        preferredServer = server
     }
 
     /// 清空缓存（设置变更或用户手动刷新时用）。
@@ -117,6 +146,12 @@ actor SponsorBlockService {
         // 404 = 这个前缀下没有任何片段，是正常情况而不是错误
         if http.statusCode == 404 { return [] }
         guard (200..<300).contains(http.statusCode) else { throw APIError.http(http.statusCode) }
+        // 若被节点 302 重定向到异源停服公告页，直接视为失败以便切下一个可用节点
+        if let finalHost = http.url?.host?.lowercased(),
+           let expectedHost = url.host?.lowercased(),
+           finalHost != expectedHost {
+            throw APIError.invalidResponse
+        }
 
         let entries = try JSONDecoder().decode([HashedEntry].self, from: data)
         // 同前缀下会有一批视频，只取属于这个 bvid 的

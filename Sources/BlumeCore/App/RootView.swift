@@ -56,7 +56,7 @@ public struct RootView: View {
     @EnvironmentObject private var session: SessionStore
     @EnvironmentObject private var router: AppRouter
     @AppStorage("appearance") private var appearance = AppearanceMode.system.rawValue
-    @State private var selection: SidebarItem? = LaunchArgs.initialTab() ?? Self.restoredTab() ?? .home
+    @State private var selection: SidebarItem? = LaunchArgs.initialTab() ?? .home
     @State private var showLogin = false
     @State private var showAccountPanel = false
     @State private var searchText = ""
@@ -65,7 +65,7 @@ public struct RootView: View {
     @ObservedObject private var downloadManager = DownloadManager.shared
     @AppStorage(HomeFeedGridMetrics.customColumnsKey) private var homeCustomColumns = 0
     /// 已访问过的根页面（keep-alive 名单）：访问过就常驻，切走只藏不删。
-    @State private var visited: [SidebarItem] = [LaunchArgs.initialTab() ?? Self.restoredTab() ?? .home]
+    @State private var visited: [SidebarItem] = [LaunchArgs.initialTab() ?? .home]
     /// 搜索推荐词（App Store 搜索框那种边打边出）。
     @State private var searchSuggestions: [String] = []
     /// 推荐词的防抖任务。
@@ -162,9 +162,6 @@ public struct RootView: View {
             LoginView()
         }
         .onAppear(perform: bindMainWindow)
-        .biliOnChange(of: selection) { _, new in
-            Self.persistTabSelection(new)
-        }
         #else
         // iOS 统一 4 个顶层标签：首页 / 分区 / 动态 / 我的（iPhone 底栏、iPad 顶栏，
         // iPad 上 `sidebarAdaptable` 可一键切成侧边栏）。
@@ -183,24 +180,7 @@ public struct RootView: View {
             .biliAccountCard()
             .overlay(alignment: .bottom) { DownloadToastHost() }
             .preferredColorScheme(colorScheme)
-            .biliOnChange(of: selection) { _, new in
-                Self.persistTabSelection(new)
-            }
         #endif
-    }
-
-    private static func restoredTab() -> SidebarItem? {
-        guard let raw = BrowseStateStore.lastTabRaw(),
-              let item = SidebarItem(rawValue: raw),
-              item != .search, item != .settings else {
-            return nil
-        }
-        return item
-    }
-
-    private static func persistTabSelection(_ item: SidebarItem?) {
-        guard let item, item != .search, item != .settings else { return }
-        BrowseStateStore.saveLastTabRaw(item.rawValue)
     }
 
     #if os(macOS)
@@ -541,7 +521,7 @@ extension RootView {
 /// 账户信息不在这一页：入口移到右上角头像（`RootTopBar`），形态对齐 App Store；
 /// 分区也升级成了顶层标签，于是这一页只剩三个列表板块。
 private struct MineView: View {
-    @State private var selection = LaunchArgs.initialSegment() ?? BrowseStateStore.lastMineSegment()
+    @State private var selection = LaunchArgs.initialSegment() ?? 0
 
     var body: some View {
         SegmentedPages(titles: ["收藏", "历史", "稍后再看", "关注", "缓存"],
@@ -554,9 +534,6 @@ private struct MineView: View {
                            AnyView(OfflineCacheView()),
                        ])
             .navigationBarTitleDisplayMode(.inline)
-            .biliOnChange(of: selection) { _, new in
-                BrowseStateStore.saveLastMineSegment(new)
-            }
     }
 }
 #else

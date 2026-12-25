@@ -488,6 +488,7 @@ final class IOSPlayerBarModel: ObservableObject {
     func seek(to seconds: Double) {
         let clamped = max(seconds, 0)
         position = clamped
+        pendingSeekTarget = (clamped, CACurrentMediaTime())
         config.onSeek(clamped)
         pokeActivity()
     }
@@ -500,22 +501,29 @@ final class IOSPlayerBarModel: ObservableObject {
         Task { @MainActor [weak self] in self?.refresh() }
     }
 
-    func beginScrub() {
+    func beginScrub(initialPosition: Double? = nil, knownDuration: Double? = nil) {
+        if let knownDuration, knownDuration.isFinite, knownDuration > 0 {
+            duration = knownDuration
+        }
         guard duration > 0 else { return }
+        let start = initialPosition.flatMap { $0.isFinite ? min(max($0, 0), duration) : nil } ?? position
+        position = start
         isScrubbing = true
-        scrubPreview = position
+        scrubPreview = start
         lastLiveScrubAt = 0
         if PlayerController.shared.player === player {
             PlayerController.shared.isUserScrubbing = true
         }
     }
 
-    func updateScrub(_ value: Double) {
+    func updateScrub(_ value: Double, wakingBar: Bool = true) {
         guard duration > 0 else { return }
         let clamped = min(max(value, 0), duration)
         isScrubbing = true
         scrubPreview = clamped
-        pokeActivity()
+        if wakingBar {
+            pokeActivity()
+        }
         // 随拉随放：拖动期间按 120ms 节流实时关键帧跳转，手指滑到哪画面跟到哪
         let now = CACurrentMediaTime()
         if now - lastLiveScrubAt >= 0.12 {
@@ -524,19 +532,30 @@ final class IOSPlayerBarModel: ObservableObject {
         }
     }
 
-    func endScrub() {
-        let target = scrubPreview
+    func endScrub(targetOverride: Double? = nil, wakingBar: Bool = true) {
+        let target = targetOverride ?? scrubPreview
         isScrubbing = false
         scrubPreview = nil
         if PlayerController.shared.player === player {
             PlayerController.shared.isUserScrubbing = false
         }
         if let target {
-            position = target
-            pendingSeekTarget = (target, CACurrentMediaTime())
-            config.onSeek(target)
+            let clamped = duration > 0 ? min(max(target, 0), duration) : max(target, 0)
+            position = clamped
+            pendingSeekTarget = (clamped, CACurrentMediaTime())
+            config.onSeek(clamped)
         }
-        pokeActivity()
+        if wakingBar {
+            pokeActivity()
+        }
+    }
+
+    func cancelScrub() {
+        isScrubbing = false
+        scrubPreview = nil
+        if PlayerController.shared.player === player {
+            PlayerController.shared.isUserScrubbing = false
+        }
     }
 
     func setSpeed(_ newSpeed: Float) {

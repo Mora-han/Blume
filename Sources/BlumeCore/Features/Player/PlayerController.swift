@@ -96,6 +96,8 @@ final class PlayerController: ObservableObject {
     /// 播放页的挂载代次：每次有播放页挂上来就 +1。离开播放页时记下当时的代次，
     /// 窗口期内代次没变才真的停（切标签那种「销毁后马上重建」会把它取消掉）。
     private var attachGeneration = 0
+    /// 当前持有单例播放器的 `VideoDetailView` 实例 ID：避免子视频页晚到的 `onDisappear` 误杀刚切回来的原视频。
+    private var activeOwnerID: UUID?
     /// 离开播放页后的延迟停止任务。
     private var pendingDetachStop: Task<Void, Never>?
 
@@ -151,7 +153,9 @@ final class PlayerController: ObservableObject {
     /// 进度、缓冲都还在，回到本页时仍是暂停状态——「进入新界面自动暂停」的手感，
     /// 想继续看按一下播放即可，不会自动播起来。暂停状态的 `AVPlayer` 不解码、
     /// 不拉流，占用可以忽略。
-    func pauseForNavigation() {
+    func pauseForNavigation(owner: UUID? = nil, bvid: String? = nil) {
+        if let owner, let active = activeOwnerID, active != owner { return }
+        if let bvid, !self.bvid.isEmpty, self.bvid != bvid { return }
         flushHistory()
         guard let player, player.timeControlStatus == .playing else { return }
         player.pause()
@@ -182,8 +186,11 @@ final class PlayerController: ObservableObject {
         loadedKey == "\(bvid):\(cid)"
     }
 
-    /// 播放页视图挂上来（首次进入 / 被重建）：取消「离开页面」的延迟停止。
-    func attachView() {
+    /// 播放页视图挂上来（首次进入 / 返回重现 / 被重建）：记录当前活跃宿主并取消「离开页面」的延迟停止。
+    func attachView(owner: UUID? = nil) {
+        if let owner {
+            activeOwnerID = owner
+        }
         attachGeneration += 1
         pendingDetachStop?.cancel()
         pendingDetachStop = nil
@@ -192,15 +199,20 @@ final class PlayerController: ObservableObject {
     /// 用户真的离开了播放页（弹出、退出）：延迟一小会儿停掉播放器——释放资源、
     /// 上报观看进度。
     ///
-    /// 留这个窗口是因为「离开」和「换个页面渲染同一集」在 SwiftUI 里挨得很近：
-    /// 窗口期内有新的播放页挂上来（`attachView`）就取消这次停止。
-    /// `shouldStop` 会在真正动手前再确认一次：期间又变成「被盖住 / 切走」就不停。
-    func scheduleStopAfterDeparture(shouldStop: @escaping @MainActor () -> Bool) {
+    /// 必须同时校验 `owner` 与 `bvid`：若返回上一页时原页面已先触发 `onAppear`，
+    /// 子页面晚到的 `onDisappear` 绝不能把刚切回来的原视频停掉或置回 `.idle`。
+    func scheduleStopAfterDeparture(owner: UUID? = nil,
+                                    bvid: String? = nil,
+                                    shouldStop: @escaping @MainActor () -> Bool) {
+        if let owner, let active = activeOwnerID, active != owner { return }
+        if let bvid, !self.bvid.isEmpty, self.bvid != bvid { return }
         let generation = attachGeneration
         pendingDetachStop?.cancel()
         pendingDetachStop = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 800_000_000)
             guard !Task.isCancelled, let self, self.attachGeneration == generation else { return }
+            if let owner, let active = self.activeOwnerID, active != owner { return }
+            if let bvid, !self.bvid.isEmpty, self.bvid != bvid { return }
             guard shouldStop() else { return }
             self.stop()
         }
@@ -276,7 +288,10 @@ final class PlayerController: ObservableObject {
 
     func load(aid: Int, bvid: String, cid: Int) async {
         let key = "\(bvid):\(cid)"
-        guard loadedKey != key else { return }
+        // 仅在同视频且播放器处于健康加载/就绪态时跳过；若曾被停到 .idle 或 player 已被释放则必须重载
+        if loadedKey == key, player != nil, state != .idle, state != .failed {
+            return
+        }
         // 切换视频 / 分P 前先抢报上一条的观看进度，避免丢失
         if loadedKey != nil {
             flushHistory()

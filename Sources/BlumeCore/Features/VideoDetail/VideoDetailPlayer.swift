@@ -461,7 +461,7 @@ extension VideoDetailView {
         PlaybackMenuState.shared.unbind()
         closePlaybackWindow()
         danmaku.reset()
-        player.pauseForNavigation()
+        player.pauseForNavigation(owner: viewInstanceID, bvid: detail?.view.bvid ?? bvid)
     }
 
     /// 回到本页：画面停在离开时的位置（**保持暂停**，不自动续播），把弹幕补回来。

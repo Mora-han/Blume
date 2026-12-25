@@ -152,7 +152,7 @@ struct RecommendView: View {
             #endif
             .nativeScrollAnchor(key: "recommend.\(sourceRaw)",
                                 isContentReady: !items.isEmpty,
-                                restoreAcrossLaunch: !resetScrollOnLoad,
+                                restoreAcrossLaunch: false,
                                 resetToken: scrollResetToken)
         }
         .biliOnChange(of: session.loggedIn) { _, _ in

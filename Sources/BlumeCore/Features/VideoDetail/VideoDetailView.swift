@@ -141,6 +141,8 @@ struct VideoDetailView: View {
 
     /// 本页首次出现时导航栈的深度（记录后，栈变深=被新页面覆盖，变回=回到本页）
     @State var navBaseCount = 0
+    /// 本 `VideoDetailView` 实例的唯一标识，用于单例播放器的所有权校验。
+    @State var viewInstanceID = UUID()
     /// `tabVisibility.$isVisible` 的基线：订阅瞬间会回放当前值，第一次只立基线。
     @State var visibilityBaseline: Bool?
 
@@ -175,7 +177,14 @@ struct VideoDetailView: View {
         .onAppear {
             navBaseCount = router.path.count
             bindPlaybackMenu()
-            player.attachView()
+            player.attachView(owner: viewInstanceID)
+            // 从子视频页（例如侧栏 UP 主页点开的新视频）返回时，确保原视频在单例播放器被占走或停止后能立即恢复
+            if let data = detail,
+               tabVisibility.isVisible,
+               router.path.count == navBaseCount,
+               (player.player == nil || player.state == .idle || !player.isLoaded(bvid: data.view.bvid, cid: activePageCid)) {
+                Task { await load() }
+            }
             #if os(iOS)
             // 调试参数 `-landscape`：模拟器没有旋转 UI，横屏排版靠它触发
             PlayerDebugHooks.armOrientationIfNeeded()
@@ -212,14 +221,12 @@ struct VideoDetailView: View {
             // 全屏中与否由发起转场的那一方写进状态（见 `IOSPlayerViewController`）；
             // macOS 没有这个形态，恒为 false，行为与改动前完全一致。
             guard !PlayerPresentationState.shared.isFullscreen else { return }
-            // `onDisappear` 既可能是「被新页面盖住 / 切走标签」，也可能是「真的退出
-            // 播放页」：两种情况都先原地暂停——进度留着、不再出声，也省掉重新拉流。
-            player.pauseForNavigation()
-            // 真的退出播放页（既没被新页面盖着、也没切走标签）就顺手安排停掉播放器，
-            // 释放资源并上报观看进度；切标签会销毁并重建播放页，那种情况由
-            // `attachView` 的代次把它取消掉。
+            let owner = viewInstanceID
+            let departingBvid = detail?.view.bvid ?? bvid
+            // 仅当单例播放器仍属于本页实例与本视频时才暂停/计划停止，避免子视频退场时误杀已切回的原视频
+            player.pauseForNavigation(owner: owner, bvid: departingBvid)
             let base = navBaseCount
-            player.scheduleStopAfterDeparture { [tabVisibility, router] in
+            player.scheduleStopAfterDeparture(owner: owner, bvid: departingBvid) { [tabVisibility, router] in
                 tabVisibility.isVisible && router.path.count <= base
             }
             danmaku.reset()
@@ -319,10 +326,8 @@ struct VideoDetailView: View {
 
     func load() async {
         if let data = detail {
-            // 返回后再进入：恢复播放器与弹幕。播放器是全局单例，里面装的**可能不是
-            // 这个视频**（连着点开另一个视频时会被换掉），所以按 bvid/cid 判断，
-            // 不是同一个才重新拉流；是同一个就直接沿用（暂停位置原地保留）。
-            if player.player == nil || !player.isLoaded(bvid: data.view.bvid, cid: activePageCid) {
+            player.attachView(owner: viewInstanceID)
+            if player.player == nil || player.state == .idle || !player.isLoaded(bvid: data.view.bvid, cid: activePageCid) {
                 await player.load(aid: data.view.aid, bvid: data.view.bvid, cid: activePageCid)
                 await loadDanmaku(cid: activePageCid)
             }

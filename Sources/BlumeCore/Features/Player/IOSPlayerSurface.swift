@@ -632,7 +632,9 @@ final class IOSPlayerViewController: UIViewController {
                     let current = player?.currentTime().seconds ?? 0
                     let dur = player?.currentItem?.duration.seconds ?? 0
                     guard dur.isFinite && dur > 0 else { return }
-                    panMode = .scrub(startTime: current.isFinite ? current : 0, duration: dur)
+                    let start = current.isFinite ? current : 0
+                    panMode = .scrub(startTime: start, duration: dur)
+                    model.beginScrub(initialPosition: start, knownDuration: dur)
                 } else {
                     if panStartPoint.x < stageView.bounds.width * 0.5 {
                         let current = Double(stageView.window?.windowScene?.screen.brightness ?? 0.5)
@@ -654,12 +656,8 @@ final class IOSPlayerViewController: UIViewController {
                 let delta = Double(translation.x / width) * span
                 let target = min(max(startTime + delta, 0), duration)
                 model.setGestureHUD(.scrub(target: target, duration: duration, delta: target - startTime))
-                // 随拉随放：横滑期间每 120ms 实时刷新关键帧画面
-                let now = CACurrentMediaTime()
-                if now - lastPanSeekAt >= 0.12 {
-                    lastPanSeekAt = now
-                    model.seek(to: target)
-                }
+                // 走统一的 scrubPreview 状态机：拖动期间锁定进度条 1:1 跟手不回弹，并按 120ms 节流预览画面
+                model.updateScrub(target, wakingBar: false)
             case .brightness(let startValue):
                 let height = max(stageView.bounds.height, 160)
                 let next = min(max(startValue - Double(translation.y / height), 0), 1)
@@ -672,13 +670,17 @@ final class IOSPlayerViewController: UIViewController {
                 model.setGestureHUD(.volume(next))
             }
         case .ended, .cancelled, .failed:
-            if case .scrub(let startTime, let duration) = panMode, gesture.state == .ended {
-                let width = max(stageView.bounds.width, 200)
-                let span = min(max(duration, 30), 150)
-                let delta = Double(translation.x / width) * span
-                let target = min(max(startTime + delta, 0), duration)
-                model.seek(to: target)
-                lightHaptic.impactOccurred()
+            if case .scrub(let startTime, let duration) = panMode {
+                if gesture.state == .ended {
+                    let width = max(stageView.bounds.width, 200)
+                    let span = min(max(duration, 30), 150)
+                    let delta = Double(translation.x / width) * span
+                    let target = min(max(startTime + delta, 0), duration)
+                    model.endScrub(targetOverride: target, wakingBar: false)
+                    lightHaptic.impactOccurred()
+                } else {
+                    model.cancelScrub()
+                }
             }
             panMode = .undecided
             model.setGestureHUD(nil)
