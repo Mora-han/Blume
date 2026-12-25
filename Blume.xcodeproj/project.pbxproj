@@ -1,0 +1,424 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		2F5226C3B1E56D6A0880571A /* BuildInfo.generated.swift in Sources */ = {isa = PBXBuildFile; fileRef = F56CA03BD5B05632EC290608 /* BuildInfo.generated.swift */; };
+		2F7ECBBF1FB14FEAC91F3460 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 13F6608E0908BA5129EAF426 /* LaunchScreen.storyboard */; };
+		673A7AADD66068C264FB2DA0 /* Bilibiliclient.icon in Resources */ = {isa = PBXBuildFile; fileRef = D89B36FCB6917297D5B0FCD7 /* Bilibiliclient.icon */; };
+		69575DBA92F4B07B2A0E9D37 /* BlumeiOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29ECBD5DC0B605316A7EDD11 /* BlumeiOSApp.swift */; };
+		8D144571010B6807126EADAD /* LaunchScreen.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 093D2BEC788D62E3B3F03FCE /* LaunchScreen.xcassets */; };
+		DBE7C50BB1439267292EE145 /* splash-art.png in Resources */ = {isa = PBXBuildFile; fileRef = F4A46BBC3582E05E7DCE3E04 /* splash-art.png */; };
+		E66251A1C2DAC1215290426B /* BlumeCore in Frameworks */ = {isa = PBXBuildFile; productRef = 2804C55091DBE3BEC56032D9 /* BlumeCore */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		093D2BEC788D62E3B3F03FCE /* LaunchScreen.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = LaunchScreen.xcassets; sourceTree = "<group>"; };
+		0DB4EA75F1FC868EAAFC753F /* BilibiliClient */ = {isa = PBXFileReference; lastKnownFileType = folder; name = BilibiliClient; path = .; sourceTree = SOURCE_ROOT; };
+		0E4D43A48BA5DAC7C0B2CCE6 /* Blume.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Blume.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		13F6608E0908BA5129EAF426 /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
+		29ECBD5DC0B605316A7EDD11 /* BlumeiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BlumeiOSApp.swift; sourceTree = "<group>"; };
+		D89B36FCB6917297D5B0FCD7 /* Bilibiliclient.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = Bilibiliclient.icon; sourceTree = "<group>"; };
+		F4A46BBC3582E05E7DCE3E04 /* splash-art.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "splash-art.png"; sourceTree = "<group>"; };
+		F56CA03BD5B05632EC290608 /* BuildInfo.generated.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuildInfo.generated.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		B944C06B0DBD7EF30410B310 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E66251A1C2DAC1215290426B /* BlumeCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		022BEB81DEDC3997DE9DECDC /* App */ = {
+			isa = PBXGroup;
+			children = (
+				29ECBD5DC0B605316A7EDD11 /* BlumeiOSApp.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		03AF1CA17BC478B4B2CE72BE /* BlumeiOS */ = {
+			isa = PBXGroup;
+			children = (
+				022BEB81DEDC3997DE9DECDC /* App */,
+			);
+			path = BlumeiOS;
+			sourceTree = "<group>";
+		};
+		4A51E221CFD22727373F8113 /* iOSResources */ = {
+			isa = PBXGroup;
+			children = (
+				13F6608E0908BA5129EAF426 /* LaunchScreen.storyboard */,
+				F4A46BBC3582E05E7DCE3E04 /* splash-art.png */,
+			);
+			path = iOSResources;
+			sourceTree = "<group>";
+		};
+		569D2FD48521F0B9AB61CE67 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				0DB4EA75F1FC868EAAFC753F /* BilibiliClient */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		788985E869192C9EE16207B5 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				0E4D43A48BA5DAC7C0B2CCE6 /* Blume.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		7D7BB2786C61CCBAE0381745 = {
+			isa = PBXGroup;
+			children = (
+				882D23A8035F219B7DB2998C /* assets */,
+				4A51E221CFD22727373F8113 /* iOSResources */,
+				569D2FD48521F0B9AB61CE67 /* Packages */,
+				EDB1E43B24EFAC1ED6B3958B /* Sources */,
+				788985E869192C9EE16207B5 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		882D23A8035F219B7DB2998C /* assets */ = {
+			isa = PBXGroup;
+			children = (
+				D89B36FCB6917297D5B0FCD7 /* Bilibiliclient.icon */,
+				093D2BEC788D62E3B3F03FCE /* LaunchScreen.xcassets */,
+			);
+			path = assets;
+			sourceTree = "<group>";
+		};
+		D041B487BE815C7126F430A1 /* BlumeCore */ = {
+			isa = PBXGroup;
+			children = (
+				DC06B907146DD593CF31369B /* Generated */,
+			);
+			path = BlumeCore;
+			sourceTree = "<group>";
+		};
+		DC06B907146DD593CF31369B /* Generated */ = {
+			isa = PBXGroup;
+			children = (
+				F56CA03BD5B05632EC290608 /* BuildInfo.generated.swift */,
+			);
+			path = Generated;
+			sourceTree = "<group>";
+		};
+		EDB1E43B24EFAC1ED6B3958B /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				D041B487BE815C7126F430A1 /* BlumeCore */,
+				03AF1CA17BC478B4B2CE72BE /* BlumeiOS */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		3B8B70406BA309EBF0D74BDD /* BlumeIOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E86C61612A58511572ACCDDB /* Build configuration list for PBXNativeTarget "BlumeIOS" */;
+			buildPhases = (
+				F7DEAD86C3C039ADE0DD7B0B /* Sources */,
+				C2CB91343E375C53C497CFD7 /* Resources */,
+				B944C06B0DBD7EF30410B310 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = BlumeIOS;
+			packageProductDependencies = (
+				2804C55091DBE3BEC56032D9 /* BlumeCore */,
+			);
+			productName = BlumeIOS;
+			productReference = 0E4D43A48BA5DAC7C0B2CCE6 /* Blume.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		6C2F1FEE8227381E9EC86A43 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					3B8B70406BA309EBF0D74BDD = {
+						DevelopmentTeam = W8XC874X4A;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = AFD3DCA6D7AFA0FF9DBFF0DF /* Build configuration list for PBXProject "Blume" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 7D7BB2786C61CCBAE0381745;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				424430D497D8D6B78615B87C /* XCLocalSwiftPackageReference "." */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 788985E869192C9EE16207B5 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				3B8B70406BA309EBF0D74BDD /* BlumeIOS */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		C2CB91343E375C53C497CFD7 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				673A7AADD66068C264FB2DA0 /* Bilibiliclient.icon in Resources */,
+				2F7ECBBF1FB14FEAC91F3460 /* LaunchScreen.storyboard in Resources */,
+				8D144571010B6807126EADAD /* LaunchScreen.xcassets in Resources */,
+				DBE7C50BB1439267292EE145 /* splash-art.png in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		F7DEAD86C3C039ADE0DD7B0B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				69575DBA92F4B07B2A0E9D37 /* BlumeiOSApp.swift in Sources */,
+				2F5226C3B1E56D6A0880571A /* BuildInfo.generated.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		DAC75289E47907BDBD40763F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		DE10EBE8E47EE7D6D1F8C25C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = Bilibiliclient;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 342;
+				DEVELOPMENT_TEAM = W8XC874X4A;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Xcode/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.12.77;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mora.Blume;
+				PRODUCT_NAME = Blume;
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		DF40DADE31EEC8AB917FE230 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = Bilibiliclient;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 342;
+				DEVELOPMENT_TEAM = W8XC874X4A;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Xcode/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.12.77;
+				PRODUCT_BUNDLE_IDENTIFIER = com.mora.Blume;
+				PRODUCT_NAME = Blume;
+				SDKROOT = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		ECDCAFF3B115CE281CE857EF /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		AFD3DCA6D7AFA0FF9DBFF0DF /* Build configuration list for PBXProject "Blume" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DAC75289E47907BDBD40763F /* Debug */,
+				ECDCAFF3B115CE281CE857EF /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		E86C61612A58511572ACCDDB /* Build configuration list for PBXNativeTarget "BlumeIOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DF40DADE31EEC8AB917FE230 /* Debug */,
+				DE10EBE8E47EE7D6D1F8C25C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		424430D497D8D6B78615B87C /* XCLocalSwiftPackageReference "." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = .;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		2804C55091DBE3BEC56032D9 /* BlumeCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BlumeCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 6C2F1FEE8227381E9EC86A43 /* Project object */;
+}

@@ -1,7 +1,7 @@
-# Bilibili Client
+# Blume · 彼光
 
 一个原生哔哩哔哩客户端，使用 SwiftUI 构建，同时面向 **macOS 与 iPadOS / iOS**：
-业务代码共享一份（`BilibiliClientCore`），只在真正跨不过去的平台能力处做分支。
+业务代码共享一份（`BlumeCore`），只在真正跨不过去的平台能力处做分支。
 
 > 当前版本：**1.12.3** · 最低系统要求：**macOS 26.0** 或 **iOS / iPadOS 15.0**
 
@@ -31,7 +31,7 @@
 
 ### macOS
 
-从 [Releases](https://github.com/Mora-han/BilibiliClient/releases) 下载 `BilibiliClient-<版本>.zip`，解压后将 App 移动到“应用程序”文件夹。
+从 [Releases](https://github.com/Mora-han/BilibiliClient/releases) 下载 `Blume-<版本>.zip`，解压后将 App 移动到“应用程序”文件夹。
 
 已经在用旧版本的话不用手动下载：App 内置 Sparkle 自动更新，设置页里也有「检查更新」入口。
 
@@ -39,7 +39,7 @@
 
 ### iPhone / iPad
 
-从同一个 Releases 页面下载 `BilibiliClient-<版本>-unsigned.ipa`。
+从同一个 Releases 页面下载 `Blume-<版本>-unsigned.ipa`。
 
 - 要求 **iOS / iPadOS 15.0** 及以上，同时支持 iPhone 与 iPad
 - 这是**未签名包**，系统不会直接安装，需要用自签工具（[AltStore](https://altstore.io)、[Sideloadly](https://sideloadly.io)、TrollStore 或 Xcode）以你自己的 Apple ID 重签名后再装
@@ -73,10 +73,10 @@
 `@executable_path/Frameworks` 这条 rpath（必须在签名之前，否则签名失效）→ 删掉指向本机
 Xcode 的绝对路径 rpath → **构建期自检**，任何「系统里没有的强依赖」直接让构建失败。
 
-全部降级集中在一处：`Sources/BilibiliClientCore/Support/Compatibility.swift` 与
+全部降级集中在一处：`Sources/BlumeCore/Support/Compatibility.swift` 与
 `CompatNavigation.swift`。想在新系统上预览旧档观感，启动时加 `-legacyUI 1` 即可。
 
-### **如果提示被系统拦截，打开系统设置，隐私与安全性，找到“安全性”，找到 BilibiliClient，点 “仍要打开”**
+### **如果提示被系统拦截，打开系统设置，隐私与安全性，找到“安全性”，找到 Blume，点 “仍要打开”**
 
 ## 从源码运行
 
@@ -96,22 +96,22 @@ macOS 构建产物位于 `dist/`，iOS 产物位于 `dist/ios/`。
 
 ### 在 Xcode 里连真机调试
 
-**请打开 `BilibiliClient.xcodeproj`，不要直接打开 `Package.swift`。**
+**请打开 `Blume.xcodeproj`，不要直接打开 `Package.swift`。**
 
 包工程有两个坑，都来自「SwiftPM 的 `.executableTarget` 在真机平台只产出裸可执行文件、
 不产 `.app` bundle」这一点：
 
-1. 直接开 `Package.swift` 时默认选中的是 `BilibiliClient-Package`（聚合 scheme，构建
-   所有 target）。它会尝试为 iOS 构建 macOS 专属的 `BilibiliClient`，从而把
+1. 直接开 `Package.swift` 时默认选中的是 `Blume-Package`（聚合 scheme，构建
+   所有 target）。它会尝试为 iOS 构建 macOS 专属的 `Blume`，从而把
    **Sparkle**（其 XCFramework 没有 iOS slice）拉进来，报
    `no library for this platform was found in ... Sparkle.xcframework`。
 2. 就算换对 scheme，SwiftPM 也不产 `.app`，Xcode 没有可签名的对象，真机安装报
    **`The executable is not codesigned`**。`build_ios_app.sh` 是手工拼 bundle 再
    ad-hoc 签名，只够模拟器用。
 
-`BilibiliClient.xcodeproj` 只含一个 iOS App target，引用现有源码（不复制），并且
-**只依赖 `BilibiliClientCore` 这一个 product**，所以 Sparkle 根本不会进入 iOS 构建。
-打开它 → scheme 选 `BilibiliClientIOS` → 选你的 iPad → Run 即可。
+`Blume.xcodeproj` 只含一个 iOS App target，引用现有源码（不复制），并且
+**只依赖 `BlumeCore` 这一个 product**，所以 Sparkle 根本不会进入 iOS 构建。
+打开它 → scheme 选 `BlumeIOS` → 选你的 iPad → Run 即可。
 
 首次需要在 **Xcode ▸ Settings ▸ Accounts** 登录 Apple ID，自动签名才能签发
 provisioning profile（只装了证书、没登录账号时会报 `No Account for Team`）。
@@ -123,7 +123,7 @@ provisioning profile（只装了证书、没登录账号时会报 `No Account fo
 ```
 
 它会从 `version.txt` 注入版本号，避免和命令行打包的版本漂移。生成的
-`BilibiliClient.xcodeproj` 也提交进仓库，因此不装 xcodegen 也能直接打开。
+`Blume.xcodeproj` 也提交进仓库，因此不装 xcodegen 也能直接打开。
 `build_app.sh` / `build_ios_app.sh` 走的是 `swift build`，与本工程完全无关。
 
 ## 平台差异

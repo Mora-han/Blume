@@ -5,9 +5,9 @@
 #   ./scripts/build_ios_app.sh --simulator     # 模拟器 arm64，产出可装进 iPad/iPhone 模拟器的 .app
 #   ./scripts/build_ios_app.sh debug           # debug 配置
 #
-# 产物（默认写 dist/ios/，不覆盖 macOS 的 dist/BilibiliClient.app）：
-#   dist/ios/BilibiliClient.app                App 包
-#   dist/ios/BilibiliClient-unsigned.ipa       未签名 IPA（真机构建时）
+# 产物（默认写 dist/ios/，不覆盖 macOS 的 dist/Blume.app）：
+#   dist/ios/Blume.app                App 包
+#   dist/ios/Blume-unsigned.ipa       未签名 IPA（真机构建时）
 #
 # 与 macOS 的 scripts/build_app.sh 完全独立：那边仍然只用 swift build 打 macOS 包，
 # 本脚本不参与、也不影响 macOS 的构建、签名与发布流程。
@@ -15,8 +15,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-APP_NAME="BilibiliClient"
-PRODUCT="BilibiliClientiOS"          # Package.swift 里的 iOS executableTarget
+APP_NAME="Blume"
+PRODUCT="BlumeiOS"          # Package.swift 里的 iOS executableTarget
 ICON_NAME="Bilibiliclient"
 ICON_SOURCE="assets/Bilibiliclient.icon"
 # 启动屏底色（命名色 LaunchBackground，白/黑两种外观）：storyboard 按名字引用，必须编进
@@ -55,8 +55,8 @@ case "$SDK_KIND" in
 esac
 
 # 生成构建信息（版本号单点来源：version.txt，与 macOS 侧共用同一份）
-mkdir -p "Sources/BilibiliClientCore/Generated"
-cat > "Sources/BilibiliClientCore/Generated/BuildInfo.generated.swift" <<SWIFT
+mkdir -p "Sources/BlumeCore/Generated"
+cat > "Sources/BlumeCore/Generated/BuildInfo.generated.swift" <<SWIFT
 // 由 scripts/build_app.sh / scripts/build_ios_app.sh 自动生成，请勿手改。
 public enum BuildInfo {
     public static let version = "$VERSION"
@@ -180,7 +180,7 @@ cp "$SPLASH_ART" "$APP_DIR/"
 
 # 与 Xcode 工程（project.yml 的 PRODUCT_BUNDLE_IDENTIFIER）保持一致，
 # 否则侧载装的版本和 Xcode 真机调试的版本会被当成两个不同的 App。
-BUNDLE_ID="${BUNDLE_ID:-com.mora.BilibiliClient}"
+BUNDLE_ID="${BUNDLE_ID:-com.mora.Blume}"
 
 python3 - "$APP_DIR/Info.plist" "$ICON_PLIST" "$VERSION" "$BUILD" "$BUNDLE_ID" "$APP_NAME" <<'PY'
 import plistlib, sys
@@ -192,7 +192,7 @@ with open(icon_plist_path, "rb") as f:
 plist = {
     "CFBundleDevelopmentRegion": "zh_CN",
     "CFBundleLocalizations": ["zh-Hans"],
-    "CFBundleDisplayName": "Bilibili Client",
+    "CFBundleDisplayName": "Blume",
     "CFBundleName": app_name,
     "CFBundleExecutable": app_name,
     "CFBundleIdentifier": bundle_id,
@@ -231,6 +231,13 @@ plist = {
     "LSSupportsOpeningDocumentsInPlace": True,
     # 后台继续播放（与 macOS 的「关闭窗口后行为」无关，是 iOS 必需的能力）
     "UIBackgroundModes": ["audio"],
+    "NSUserActivityTypes": ["com.mora.blume.viewVideo", "com.mora.blume.viewLive"],
+    "CFBundleURLTypes": [
+        {
+            "CFBundleURLName": "com.mora.blume",
+            "CFBundleURLSchemes": ["blume", "bilibiliclient"],
+        }
+    ],
     "NSPhotoLibraryAddUsageDescription": "用于将动态与评论中的图片保存到系统相册",
 }
 plist.update(icons)
@@ -241,7 +248,7 @@ print("Wrote", out_path)
 PY
 
 # ---- 签名 ----
-# 模拟器包必须 ad-hoc 签名才能装；真机 IPA 保持未签名，交给自签工具处理
+# 模拟器包必须 ad-hoc 签名才能装；真机未签包也做 ad-hoc 便于自签工具识别并重写。
 # （与 MeloX 的 build_ios_unsigned.sh 一致）。
 # 这里**不加** --entitlements：adhoc 签名携带 entitlements（尤其是
 # `com.apple.developer.default-data-protection`）会让系统在启动时判定

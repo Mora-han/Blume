@@ -5,7 +5,7 @@ iOS 冷启动的开屏分两层，**底色与图案都共用同一份资源、�
 | 层 | 谁在显示 | 覆盖的时间段 | 文件 |
 | --- | --- | --- | --- |
 | 系统启动屏 | iOS | 进程起到首帧之间 | `iOSResources/LaunchScreen.storyboard`（`UILaunchStoryboardName` 指定） |
-| 应用内遮罩 | 本 App | 首帧起到首屏第一页有结果之间（随后淡出） | `Sources/BilibiliClientiOS/App/LaunchOverlay.swift` |
+| 应用内遮罩 | 本 App | 首帧起到首屏第一页有结果之间（随后淡出） | `Sources/BlumeiOS/App/LaunchOverlay.swift` |
 
 两层都画：底色 `LaunchBackground`（命名色，白/黑两种外观）+ 图案 `splash-art.png`，都是「铺满整屏 +
 等比缩放」。图案从第一帧就在屏幕上，所以遮罩层没有淡入，只负责盖住还在加载的首屏骨架屏。

@@ -17,7 +17,7 @@
      贴满 → 图案占屏宽 67.4%；iPad 屏更宽（≥ 0.51，11" 实测 0.69）改成按高度贴满 → 图案自动
      缩到屏宽约 50%、屏高约 58%。两种比例下图案都居中：手机上被动不到，iPad 上不会顶满。
      应用内遮罩
-     （Sources/BilibiliClientiOS/App/LaunchOverlay.swift）用同一条规则画同一张图，
+     （Sources/BlumeiOS/App/LaunchOverlay.swift）用同一条规则画同一张图，
      于是两层交接看不到任何变化。
 
      storyboard 是编译期产物：读不到设置、也不会动；任何动态都归应用内遮罩。 -->

@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-APP_NAME="BilibiliClient"
+APP_NAME="Blume"
 CONFIG="${1:-release}"
 VERSION="$(cat version.txt)"
 BUILD="${BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
@@ -23,8 +23,8 @@ fi
 echo "Using SDK: $SDKROOT"
 
 # 生成构建信息（版本号单点来源：version.txt）
-mkdir -p "Sources/BilibiliClientCore/Generated"
-cat > "Sources/BilibiliClientCore/Generated/BuildInfo.generated.swift" <<SWIFT
+mkdir -p "Sources/BlumeCore/Generated"
+cat > "Sources/BlumeCore/Generated/BuildInfo.generated.swift" <<SWIFT
 // 由 scripts/build_app.sh / scripts/build_ios_app.sh 自动生成，请勿手改。
 public enum BuildInfo {
     public static let version = "$VERSION"
@@ -32,7 +32,7 @@ public enum BuildInfo {
 }
 SWIFT
 
-if ! build_log=$(swift build -c "$CONFIG" --product BilibiliClient --disable-sandbox 2>&1); then
+if ! build_log=$(swift build -c "$CONFIG" --product Blume --disable-sandbox 2>&1); then
   # 沙箱环境偶发阻止 dSYM 生成：只要 release 二进制已产出且失败点确实是 dSYM，就直接使用
   if [ "$CONFIG" = "release" ] && [ -x ".build/out/Products/Release/$APP_NAME" ] \
      && printf '%s' "$build_log" | grep -q "GenerateDSYMFile"; then
@@ -40,7 +40,7 @@ if ! build_log=$(swift build -c "$CONFIG" --product BilibiliClient --disable-san
   elif [ "$CONFIG" = "release" ]; then
     echo "Release build failed, 回退到 debug 构建..."
     CONFIG="debug"
-    swift build -c "$CONFIG" --product BilibiliClient --disable-sandbox
+    swift build -c "$CONFIG" --product Blume --disable-sandbox
   else
     printf '%s\n' "$build_log" | tail -30
     exit 1
@@ -85,13 +85,19 @@ cp "$ICON_BUILD_DIR/Assets.car" "$APP_DIR/Contents/Resources/Assets.car"
 SPARKLE_FEED_URL="${SPARKLE_FEED_URL:-https://raw.githubusercontent.com/Mora-han/BilibiliClient/main/docs/appcast.xml}"
 SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY:-9cFE7AG3SzRLHsDfRsNHfPJeJ8Za/oH6Yrz4kYGoUwQ=}"
 SPARKLE_ATS=""
-case "$SPARKLE_FEED_URL" in
-  *127.0.0.1*|*localhost*) SPARKLE_ATS='    <key>NSAppTransportSecurity</key>
+SPARKLE_HOST="$(python3 -c 'import urllib.parse,sys; print(urllib.parse.urlparse(sys.argv[1]).hostname or "")' "$SPARKLE_FEED_URL")"
+case "$SPARKLE_HOST" in
+  127.0.0.1|localhost|::1) SPARKLE_ATS='    <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>' ;;
 esac
+xml_escape() {
+  python3 -c 'import html,sys; print(html.escape(sys.argv[1], quote=True))' "$1"
+}
+SPARKLE_FEED_URL_XML="$(xml_escape "$SPARKLE_FEED_URL")"
+SPARKLE_PUBLIC_KEY_XML="$(xml_escape "$SPARKLE_PUBLIC_KEY")"
 
 cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -101,7 +107,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <key>CFBundleIconName</key>
     <string>${ICON_NAME}</string>
     <key>CFBundleExecutable</key>
-    <string>BilibiliClient</string>
+    <string>Blume</string>
     <!-- 声明为简体中文 App：系统提供的菜单（编辑/显示/窗口/帮助等）随之汉化 -->
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_CN</string>
@@ -110,9 +116,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
         <string>zh-Hans</string>
     </array>
     <key>CFBundleIdentifier</key>
-    <string>com.codex.bilibili-client</string>
+    <string>com.mora.Blume</string>
     <key>CFBundleName</key>
-    <string>Bilibili Client</string>
+    <string>Blume</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -125,11 +131,23 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.mora.blume</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>blume</string>
+                <string>bilibiliclient</string>
+            </array>
+        </dict>
+    </array>
     <!-- 自动更新：appcast 地址、EdDSA 公钥、自动检查 -->
     <key>SUFeedURL</key>
-    <string>${SPARKLE_FEED_URL}</string>
+    <string>${SPARKLE_FEED_URL_XML}</string>
     <key>SUPublicEDKey</key>
-    <string>${SPARKLE_PUBLIC_KEY}</string>
+    <string>${SPARKLE_PUBLIC_KEY_XML}</string>
     <key>SUEnableAutomaticChecks</key>
     <true/>
     <key>SUScheduledCheckInterval</key>
@@ -151,15 +169,27 @@ if [ -z "${SIGN_IDENTITY:-}" ]; then
     | head -1 | tr -d '"')"
 fi
 if [ -n "$SIGN_IDENTITY" ]; then
-  # 嵌套代码（Sparkle.framework 及其 XPC/Helper）必须先签，再签外层 .app
-  if [ -d "$APP_DIR/Contents/Frameworks" ]; then
-    codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DIR/Contents/Frameworks/Sparkle.framework" 2>/dev/null || true
+  # 按由内到外顺序签名（避免 --deep 破坏 Sparkle 嵌套 XPC/Helper 权限）
+  SPARKLE_FW="$APP_DIR/Contents/Frameworks/Sparkle.framework"
+  if [ -d "$SPARKLE_FW" ]; then
+    find "$SPARKLE_FW" -type d \( -name "*.xpc" -o -name "*.app" \) -print0 | while IFS= read -r -d '' nested; do
+      codesign --force --options runtime --sign "$SIGN_IDENTITY" "$nested"
+    done
+    codesign --force --sign "$SIGN_IDENTITY" "$SPARKLE_FW"
   fi
-  codesign --force --sign "$SIGN_IDENTITY" "$APP_DIR" 2>/dev/null \
-    || codesign --force --sign - "$APP_DIR" 2>/dev/null || true
-  echo "Signed with: $SIGN_IDENTITY"
+  if [ "$CONFIG" = "release" ]; then
+    codesign --force --sign "$SIGN_IDENTITY" "$APP_DIR"
+    echo "Signed with: $SIGN_IDENTITY"
+  else
+    if codesign --force --sign "$SIGN_IDENTITY" "$APP_DIR"; then
+      echo "Signed with: $SIGN_IDENTITY"
+    else
+      codesign --force --sign - "$APP_DIR"
+      echo "Signed ad-hoc (开发证书签名失败，仅 debug 回退)"
+    fi
+  fi
 else
-  codesign --force --sign - "$APP_DIR" 2>/dev/null || true
+  codesign --force --sign - "$APP_DIR"
   echo "Signed ad-hoc (未找到开发证书)"
 fi
 echo "Built: $APP_DIR"
@@ -181,7 +211,7 @@ fi
 # 编译完成后自动打开最新的 App 方便查看（设 NO_OPEN=1 可跳过）。
 # 先结束正在运行的旧实例，确保打开的是本次编译产物而不是旧二进制。
 if [ "${NO_OPEN:-0}" != "1" ]; then
-  pkill -f "$APP_NAME.app/Contents/MacOS/$APP_NAME" 2>/dev/null || true
+  pkill -f "$APP_DIR/Contents/MacOS/$APP_NAME" 2>/dev/null || true
   sleep 0.3
   open "$APP_DIR"
   echo "Opened: $APP_DIR"
