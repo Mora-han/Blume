@@ -82,7 +82,7 @@ cp "$ICON_BUILD_DIR/Assets.car" "$APP_DIR/Contents/Resources/Assets.car"
 
 # 自动更新（Sparkle）：feed 地址与公钥。SPARKLE_FEED_URL 可用环境变量覆盖，
 # 便于本地起一个 http 服务做端到端演示（本地地址会自动放开 ATS 本地网络限制）。
-SPARKLE_FEED_URL="${SPARKLE_FEED_URL:-https://raw.githubusercontent.com/Mora-han/BilibiliClient/main/docs/appcast.xml}"
+SPARKLE_FEED_URL="${SPARKLE_FEED_URL:-https://raw.githubusercontent.com/Mora-han/Blume/main/docs/appcast.xml}"
 SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY:-9cFE7AG3SzRLHsDfRsNHfPJeJ8Za/oH6Yrz4kYGoUwQ=}"
 SPARKLE_ATS=""
 SPARKLE_HOST="$(python3 -c 'import urllib.parse,sys; print(urllib.parse.urlparse(sys.argv[1]).hostname or "")' "$SPARKLE_FEED_URL")"

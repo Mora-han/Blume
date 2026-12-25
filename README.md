@@ -1,165 +1,270 @@
+<div align="center">
+
+<img src="docs/screenshots/app-icon.png" width="112" height="112" alt="Blume App Icon" />
+
 # Blume · 彼光
 
-一个原生哔哩哔哩客户端，使用 SwiftUI 构建，同时面向 **macOS 与 iPadOS / iOS**：
-业务代码共享一份（`BlumeCore`），只在真正跨不过去的平台能力处做分支。
+**原生、克制、电影感的哔哩哔哩三端客户端**
 
-> 当前版本：**1.12.3** · 最低系统要求：**macOS 26.0** 或 **iOS / iPadOS 15.0**
+为 **macOS**、**iPadOS** 与 **iOS** 而生 · 100% SwiftUI & AVFoundation 原生构建 · 共享核心架构
 
-## 功能
+[![Version](https://img.shields.io/badge/version-1.12.80-FF6699?style=flat-square)](https://github.com/Mora-han/Blume/releases)
+[![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20iPadOS%20%7C%20iOS-111111?style=flat-square&logo=apple&logoColor=white)](#-安装指南)
+[![Requirements](https://img.shields.io/badge/system-macOS%2026%2B%20%7C%20iOS%2026%2B-007AFF?style=flat-square)](#-系统要求)
+[![Swift](https://img.shields.io/badge/Swift-Native%20SwiftUI-F05138?style=flat-square&logo=swift&logoColor=white)](#-架构与技术实现)
+[![License](https://img.shields.io/badge/usage-Personal%20Study-6E7681?style=flat-square)](#-免责声明)
 
-- 扫码登录，登录状态安全保存在 macOS 钥匙串中
-- 首页推荐、热门、分区、关注动态、搜索
-- 收藏夹、历史记录、稍后再看
-- 系统原生全屏播放与弹幕显示
-- 视频/直播默认就是页面里的普通播放组件，滚动、缩放随页面自然变化；点“分离窗口”才按需创建独立窗口并把同一播放组件搬进去，关闭窗口即收回页面
-- 播放画面与全屏沿用系统 `AVPlayerView`，播放控件改为自绘的液态玻璃圆角矩形控制栏：顶部一整排调进度，下面一排放播放、倍速、弹幕开关、弹幕设置、清晰度、画中画、全屏，鼠标移动时浮现、播放中闲置片刻自动收起，深浅外观随系统自适应，画面其余区域完全干净
-- 全屏一律交给系统：控制栏上的全屏按钮（或双击画面）走 AVKit 原生全屏，画面从当前位置平滑放大铺满屏幕、退出缩回原位，弹幕全程跟随；控制栏在全屏里同样可用
-- 分离窗口保留标准标题栏，绿色按钮与 Esc 都能进出全屏（悬停屏幕顶部即可呼出标题栏与绿键），不再出现“进了全屏出不来”
-- 画面上不放多余按钮：观看人数、弹幕设置、分离窗口统一收在视频下方那一行（与清晰度切换同排）；直播的控制栏自动变体为无时间轴的简洁版
-- 清晰度切换与投币、分享一样使用液态玻璃小卡片弹层，风格统一
-- 进出全屏时弹幕与画面严丝合缝：缩放跟随就发生在系统重新布局播放器的那一拍里（与画面同一次 CA 事务），不做任何“追赶画面”的近似动画，因此既不抖动也不滞后；滚动/顶部与底部弹幕分别绕画面顶边、底边缩放，配合后台预热的目标尺寸位图与一帧原子重建，全程没有瞬移、闪断，文字始终清晰
-- 顶部菜单栏整体汉化，并新增“播放”菜单：进入视频播放页后可直接开关弹幕、分离/吸附窗口、进出视频全屏（⌘D / ⌘⇧D / ⌘F）
-- 弹幕挂在画面之上、控制栏之下，互不遮挡；空格播放/暂停、←→ 快退快进、长按 → 2 倍速等页面快捷键照旧可用
-- 直播入口与直播间（热门/推荐列表、实时弹幕区）
-- 点赞、投币、收藏、稍后再看、分享
-- 评论、回复、UP 主主页、关注与取消关注
-- 菜单栏模式常驻展示用户关注动态
-- 浅色/深色/跟随系统、卡片/列表显示模式；iPhone 设置里可切换卡片「一行一个 / 一行两个」
-- 原生悬停动画，支持系统“减少动态效果”
+[功能亮点](#-核心功能) · [界面预览](#-界面预览) · [安装指南](#-安装指南) · [从源码构建](#-从源码构建) · [平台差异](#-三端差异与设计取舍) · [隐私与安全](#-隐私与安全)
 
-## 安装
+</div>
+
+---
+
+## ✨ 设计理念
+
+> *Blume — 源自电影镜头里的「辉光 / 光晕」，也留有一丝 B 站的印记；中文名「彼光」，取「彼端微光，映于屏幕」之意。*
+
+**Blume · 彼光** 的核心理念很简单：**完全以最原生的液态玻璃体验打开 B 站**。
+
+- **纯粹原生与液态玻璃** — 从顶栏、导航胶囊、播控条到弹层卡片，全面拥抱 iOS 26 / iPadOS 26 / macOS 26 原生液态玻璃材质与系统交互语言，每一处圆角、折射、悬停与转场都贴合 Apple 生态本色。
+- **克制的界面，饱满的画面** — 信息流干净紧凑，播放器把画面还给视频本身；不该出现在画面上的按钮，绝不遮挡你正在看的内容。
+- **工程洁癖级播放体验** — 自研本地回环 DASH 引擎、多节点对冲竞速、零拷贝双轨离线缓存、CoreText 无重影弹幕，一切只为「点开即播、拖动跟手、切全屏丝滑」。
+- **隐私与安全当真** — 会话凭证从不发送给 CDN/PCDN 节点，敏感信息本地 `0o600` 隔离存储且排除云备份，Release 日志自动脱敏。
+
+---
+
+## 📸 界面预览
+
+### iPhone · 液态玻璃与单手沉浸
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/iphone-home-light.png" alt="iPhone 首页浅色模式" />
+      <br /><sub><b>首页推荐（浅色）</b> · 悬浮液态玻璃导航</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/iphone-home-dark.png" alt="iPhone 首页深色模式" />
+      <br /><sub><b>首页推荐（深色）</b> · 自适应高对比度</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/iphone-player.png" alt="iPhone 视频播放页" />
+      <br /><sub><b>沉浸播放页</b> · 实时弹幕 & 液态玻璃控制栏</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/iphone-zones.png" alt="iPhone 分区浏览" />
+      <br /><sub><b>分区浏览</b> · 紧凑双列分类卡片</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/iphone-settings.png" alt="iPhone 设置页" />
+      <br /><sub><b>应用内设置</b> · 账户卡二级页，不挤占系统设置</sub>
+    </td>
+    <td align="center" width="33%">
+      <br />
+      <b>还有更多细节</b>
+      <br /><br />
+      <sub>动态无空洞瀑布流 · 离线双轨秒播<br />横滑跟手进度条 · 左亮度 / 右音量<br />长按画面 2× 快进 · 原生画中画<br />内置 H5 网页登录 & 扫码登录</sub>
+    </td>
+  </tr>
+</table>
+
+### iPad · 大屏效率与分栏观看
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/ipad-home.png" alt="iPad 首页四列网格" />
+      <br /><sub><b>四列自适应推荐流（浅色）</b> · 支持设置滑块自由调节列数</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/ipad-home-dark.png" alt="iPad 首页深色模式" />
+      <br /><sub><b>四列自适应推荐流（深色）</b> · 顶部标签可一键切侧边栏</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/ipad-player.png" alt="iPad 分栏视频播放页" />
+      <br /><sub><b>分栏播放页</b> · 左侧视频与信息，右侧评论图集 & 可拖动分隔条</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/ipad-live.png" alt="iPad 直播广场" />
+      <br /><sub><b>直播广场</b> · 四列实时直播卡片与在线热度</sub>
+    </td>
+  </tr>
+</table>
+
+### macOS · 桌面级影音体验
+
+> macOS 版采用纯原生 `NavigationSplitView` + `AVPlayerLayer` 播放器（无私有 API、无黑边抖动），支持独立可置顶分离播放窗、平滑全屏过渡、顶部汉化「播放」菜单（`⌘D` / `⌘⇧D` / `⌘F`）、菜单栏常驻动态卡片与迷你播控条、以及 Sparkle 自动更新。
+>
+> *如需在仓库页面补充 macOS 实机截图，将 `macos-home.png` 与 `macos-player.png` 放入 `docs/screenshots/` 即可直接引用。*
+
+---
+
+## 🚀 核心功能
+
+### 🎬 播放与弹幕引擎
+- **自研本地回环 DASH 引擎**：将音视频分片无感转为本地 HLS，配合 **主 / 备 CDN 对冲竞速（Hedged Request）** 与历史最快节点记忆，大幅提升起播与拖动速度。
+- **纯原生 `AVPlayerLayer` 渲染**：macOS、iPadOS、iOS 三端统一零黑边缩放、原生 `AVPictureInPictureController` 画中画与 AirPlay。
+- **高帧率无重影弹幕**：2-pass CoreText 位图渲染管线，进出全屏与画面同一 CA 事务严丝合缝缩放；支持不透明度、字号、显示区域、防重叠、滚动/顶/底分类与速度调节。
+- **细节拉满的播控交互**：
+  - 官方 PBP 高能进度条波形 + 视频章节分段刻度 + CC 外挂字幕（兼容嵌套/重叠字幕）
+  - 移动端：按住画面横滑 1:1 预览进度（无回弹抖动）、左侧上下调亮度、右侧上下调音量、长按 2× 快进、后台音频续播、全屏锁屏
+  - macOS：空格播放/暂停、`←/→` 快退快进、长按 `→` 2× 快进（失焦自动释放）、`Z/X/C` 倍速、`⌘D/⌘⇧D/⌘F` 菜单快捷键、独立分离窗口置顶与比例自适应、鼠标悬停预览与 OSD 提示
+
+### ⏭️ 空降助手（Re:BilibiliSponsorBlock）
+- 默认接入官方继任项目 **[Re:BilibiliSponsorBlock](https://github.com/BilibiliSponsorBlock/server_list)** 的多个实测可用主服与镜像节点，自动记忆最快可用节点。
+- 进度条内嵌彩色片段标记，支持 **自动跳过 / 仅标记不跳 / 静音通过** 及全分类独立开关。
+- 跳过后呈现独立 **一键回退** 提示卡（iOS 上即使手动收起控制栏仍可见可点），本场播放内不再重复跳过。
+
+### 💾 极速离线缓存
+- **双轨零拷贝直写**：默认 `video.mp4` + `audio.mp4` 分离落盘，通过 `AVMutableComposition` 秒开播放，省 50% 磁盘写入与 0 秒合流等待。
+- **按需无损导出**：一键导出单个标准 `.mp4`（单飞防重），同时支持导出兼容 IINA / VLC / MPV / Infuse 的 **`.ass` 特效弹幕** 与 **`.srt` 字幕**。
+- **断点续传与安全校验**：8s 断流看门狗自动切换备选 CDN；变更清晰度/编码/音质重新入队时自动清理旧分片防止拼接损坏；iOS 产物直通系统「文件」App。
+
+### 📡 直播间
+- 热门/推荐直播广场、多清晰度无缝切换与断流一键刷新。
+- 原生 WebSocket 实时弹幕/礼物/进场/醒目留言（SC），支持 **8 MB 解压上限保护**、自动重连与聊天区隐藏进场消息。
+- **观察者叶子隔离架构**：高热度房间高频刷屏不会触发整个直播间或播放器重算。
+
+### 🧭 完整内容与社区生态
+- **双源首页推荐**：支持 **网页端 / App 端** 推荐源切换，带防重复去重与刷新失败轻提示；**冷启动默认回到首页 → 推荐顶部**，热切换后台完整保留当前位置。
+- **动态无空洞瀑布流**：增量 `O(delta)` 高度缓存，顶部关注 UP 主更新红点横向过滤条，支持 **发布文字动态、转发与删除**。
+- **热门 / 分区 / 搜索**：多端点容错搜索（取消搜索绝不误触发风控冷却）、实时搜索建议、热搜榜、视频 / UP / 直播分类检索与筛选。
+- **个人媒体库**：收藏夹、历史记录（自动续播 & 播放中定期上报）、稍后再看、关注列表、UP 主主页（宽屏/iPad 支持右侧评论区原位展开）。
+- **互动与富文本**：点赞、投币、收藏、三连、发评论/回复、动态大表情与行内表情混排、时间戳空降跳转、BV 号站内直开、全屏可缩放图片灯箱（iOS 下滑关闭，macOS 放大平移 + 快捷键 + 异步保存）。
+
+### 🎨 外观与个性化
+- 浅色 / 深色 / 跟随系统主题切换。
+- 卡片 / 列表显示模式；设置中提供 **视频卡片列数 & 动态列数滑块**（最左侧「自动」随屏幕自适应，亦可手动锁定多列，macOS 另支持 `⌘±` 快捷调节）。
+- 原生悬停与触感反馈，尊重系统「减少动态效果」。
+- 外部深链与 Apple Handoff：支持 `blume://`、`bilibiliclient://`、`bilibili://` 与 B 站网页链接直达视频 / 直播 / UP 主页。
+
+---
+
+## 💻 系统要求
+
+| 平台 | 最低系统版本 | 备注 |
+| :--- | :--- | :--- |
+| **macOS** | **macOS 26.0+** | Apple Silicon (`arm64`)，支持菜单栏常驻与 Sparkle 自动更新 |
+| **iPadOS** | **iPadOS 26.0+** | 支持全方向旋转、Split View / Stage Manager / 侧边栏切换 |
+| **iOS** | **iOS 26.0+** | 支持后台音频播放、画中画与系统「文件」App 访问缓存 |
+
+---
+
+## 📦 安装指南
 
 ### macOS
 
-从 [Releases](https://github.com/Mora-han/BilibiliClient/releases) 下载 `Blume-<版本>.zip`，解压后将 App 移动到“应用程序”文件夹。
-
-已经在用旧版本的话不用手动下载：App 内置 Sparkle 自动更新，设置页里也有「检查更新」入口。
-
-首次使用需要自行扫码登录。登录信息仅保存在当前 Mac 的本地钥匙串中，不会随安装包分享。
+1. 前往 [Releases](https://github.com/Mora-han/Blume/releases) 下载最新版 `Blume-<版本>.zip`。
+2. 解压后将 `Blume.app` 拖入 `/Applications`（应用程序）文件夹。
+3. **首次打开若被系统拦截**：前往 **系统设置 → 隐私与安全性 → 安全性**，找到 `Blume` 点击 **「仍要打开」**。
+4. 内置 **Sparkle** 自动更新（EdDSA 签名校验），后续可在 **设置 → 检查更新** 一键升级。
 
 ### iPhone / iPad
 
-从同一个 Releases 页面下载 `Blume-<版本>-unsigned.ipa`。
+1. 从同一个 [Releases](https://github.com/Mora-han/Blume/releases) 页面下载 `Blume-<版本>-unsigned.ipa`（或自行构建）。
+2. 使用任意自签工具重签名后安装：
+   - [AltStore](https://altstore.io) / [SideStore](https://sidestore.io)
+   - [Sideloadly](https://sideloadly.io)
+   - TrollStore / Xcode 真机调试
+3. 免费 Apple ID 签名有效期为 7 天，到期重新续签覆盖安装即可（应用内数据与登录状态不会丢失，凭证存储在沙盒受保护文件中，不依赖易随重签失效的单一钥匙串策略）。
 
-- 要求 **iOS / iPadOS 15.0** 及以上，同时支持 iPhone 与 iPad
-- 这是**未签名包**，系统不会直接安装，需要用自签工具（[AltStore](https://altstore.io)、[Sideloadly](https://sideloadly.io)、TrollStore 或 Xcode）以你自己的 Apple ID 重签名后再装
-- 免费 Apple ID 的签名 7 天后过期，到期重新签一次即可，数据不会丢
-- iOS 版**没有应用内自动更新**（不支持 Sparkle），升级要重新下载 IPA 覆盖安装
-- 功能与 macOS 版一致，播放器、导航等平台差异见下方「平台差异」
+> **提示**：由于项目已更名为 **Blume**（Bundle ID 改为 `com.mora.Blume`），与旧版 `BilibiliClient` 可同时并存，首次启动需重新登录一次。
 
-### 关于旧系统（iOS 15 ~ 17）
+---
 
-同一份产物在**新系统上保留全部原生新特性**，在旧系统上自动切换到等价实现，功能不缺：
+## 🛠️ 从源码构建
 
-| 能力 | iOS 26（新档） | iOS 15 ~ 17（旧档） |
-| --- | --- | --- |
-| 液态玻璃材质 | 系统 `glassEffect` | `.ultraThinMaterial` + 细描边 |
-| 卡片 → 详情页转场 | App Store 式 zoom 放大 | 系统默认横向 push |
-| 顶栏分段胶囊 / 头像玻璃 | 真液态玻璃 + 系统按压缩放 | 半透明底 + 灰色按下态 |
-| 标签栏 | 新 `Tab` 语法，iPad 可切侧边栏 | 经典底部分页栏 |
-| 空/错误占位 | `ContentUnavailableView` | 同版式自绘 |
-| 分享 | `ShareLink` | `UIActivityViewController` |
-| 滚动几何驱动的自动翻页 | 原生 `onScrollGeometryChange` | 观察 `UIScrollView` 的同义实现 |
+### 环境依赖
+- macOS 26.0+ & Xcode 26 / Swift 工具链
+- 可选：`brew install xcodegen`（仅修改 `project.yml` 后重新生成 Xcode 工程时需要）
 
-### 打包时的一条硬性约束：Swift 兼容库必须内嵌
-
-用 Xcode 27 的 toolchain 编出来的产物会带一条**强依赖** `@rpath/libswiftCompatibilitySpan.dylib`
-（来自 `swift-collections` 里 `Deque` 用到的 `OutputSpan` 符号）。iOS 15 / 16 / 17 的系统里
-**没有**这个库，它只存在于 Xcode 的 toolchain 目录——dyld 找不到就直接杀进程，表现为
-「点图标瞬间闪退、一条日志都不留」。
-
-`swift build` 不像 Xcode 那样自动拷这类库进包，所以 `scripts/build_ios_app.sh` 会：
-读出产物所有的 `@rpath` 依赖 → 从 toolchain 拷进 `Frameworks/` → 补
-`@executable_path/Frameworks` 这条 rpath（必须在签名之前，否则签名失效）→ 删掉指向本机
-Xcode 的绝对路径 rpath → **构建期自检**，任何「系统里没有的强依赖」直接让构建失败。
-
-全部降级集中在一处：`Sources/BlumeCore/Support/Compatibility.swift` 与
-`CompatNavigation.swift`。想在新系统上预览旧档观感，启动时加 `-legacyUI 1` 即可。
-
-### **如果提示被系统拦截，打开系统设置，隐私与安全性，找到“安全性”，找到 Blume，点 “仍要打开”**
-
-## 从源码运行
-
-要求 macOS 26.0+ / iOS 15.0+、Xcode 26 或匹配版本的 Swift 工具链。
+### 命令行打包
 
 ```bash
-# macOS
-swift run
+# 克隆仓库
+git clone https://github.com/Mora-han/Blume.git
+cd Blume
+
+# macOS 发布包（产出 dist/Blume.app 并自动打开）
 ./scripts/build_app.sh release
 
-# iOS / iPadOS（模拟器加 --simulator；默认产出未签名 IPA）
+# iOS / iPadOS 模拟器调试包（产出 dist/ios/Blume.app）
 ./scripts/build_ios_app.sh --simulator debug
+
+# iOS / iPadOS 真机未签 IPA（产出 dist/ios/Blume-unsigned.ipa）
 ./scripts/build_ios_app.sh release
 ```
 
-macOS 构建产物位于 `dist/`，iOS 产物位于 `dist/ios/`。
+> - `build_app.sh` 会按由内到外顺序签署 Sparkle 嵌套 XPC/Helper，并注入 URL Schemes 与更新源信息。
+> - `build_ios_app.sh` 会自动内嵌 Swift 向后兼容库、编译 Icon Composer 图标与 LaunchScreen，并执行 `@rpath` 依赖自检。
 
-### 在 Xcode 里连真机调试
+### Xcode 真机调试
 
-**请打开 `Blume.xcodeproj`，不要直接打开 `Package.swift`。**
+请直接打开 **`Blume.xcodeproj`**（**不要**直接打开 `Package.swift`，避免聚合 scheme 把 macOS 专属的 Sparkle 拉进 iOS 构建）：
 
-包工程有两个坑，都来自「SwiftPM 的 `.executableTarget` 在真机平台只产出裸可执行文件、
-不产 `.app` bundle」这一点：
+1. 打开 `Blume.xcodeproj`，Scheme 选择 `BlumeIOS`。
+2. 在 **Xcode → Settings → Accounts** 登录你的 Apple ID。
+3. 选中目标 iPhone / iPad，点击 **Run** 即可。
 
-1. 直接开 `Package.swift` 时默认选中的是 `Blume-Package`（聚合 scheme，构建
-   所有 target）。它会尝试为 iOS 构建 macOS 专属的 `Blume`，从而把
-   **Sparkle**（其 XCFramework 没有 iOS slice）拉进来，报
-   `no library for this platform was found in ... Sparkle.xcframework`。
-2. 就算换对 scheme，SwiftPM 也不产 `.app`，Xcode 没有可签名的对象，真机安装报
-   **`The executable is not codesigned`**。`build_ios_app.sh` 是手工拼 bundle 再
-   ad-hoc 签名，只够模拟器用。
-
-`Blume.xcodeproj` 只含一个 iOS App target，引用现有源码（不复制），并且
-**只依赖 `BlumeCore` 这一个 product**，所以 Sparkle 根本不会进入 iOS 构建。
-打开它 → scheme 选 `BlumeIOS` → 选你的 iPad → Run 即可。
-
-首次需要在 **Xcode ▸ Settings ▸ Accounts** 登录 Apple ID，自动签名才能签发
-provisioning profile（只装了证书、没登录账号时会报 `No Account for Team`）。
-
-工程由 `project.yml` 描述，改完跑：
+如修改了 `project.yml`，请执行：
 
 ```bash
-./scripts/gen_xcode_project.sh     # 需要 brew install xcodegen
+./scripts/gen_xcode_project.sh
 ```
 
-它会从 `version.txt` 注入版本号，避免和命令行打包的版本漂移。生成的
-`Blume.xcodeproj` 也提交进仓库，因此不装 xcodegen 也能直接打开。
-`build_app.sh` / `build_ios_app.sh` 走的是 `swift build`，与本工程完全无关。
+---
 
-## 平台差异
+## ⚖️ 三端差异与设计取舍
 
-同一份业务代码跑在两个平台上，凡是「系统本来就长不一样」的地方按各平台惯例走；
-真正的功能取舍只有下面这几条，都是明确决定过的：
+同一份 `BlumeCore` 驱动三个平台，只在系统交互惯例真正不同的地方做原生分支：
 
-| | macOS | iPadOS / iOS |
-| --- | --- | --- |
-| 播放器 | `AVPlayerView` + 自绘液态玻璃控制栏 | 自建播放器：`AVPlayerLayer` + 自绘控制栏（进度/倍速/画质/弹幕/画中画/AirPlay/全屏 + 栏内面板），全屏与投屏为自建 |
-| 弹幕设置 | 控制栏弹出卡片 | 控制栏内横向面板（页内窄画面也放得下） |
-| 把画面带离页面 | 「分离窗口」独立窗口 | 系统**画中画** |
-| 导航 | `NavigationSplitView` 侧边栏 | iPhone 底部标签栏；iPad 顶部标签栏可一键切侧边栏（Apple Music 式） |
-| 设置入口 | 菜单「设置…」/ ⌘, | 点右上角头像弹出账户卡，卡内「设置」是这张卡里的二级页（**不再放进系统「设置」**）。iPad 上是屏幕正中、可上下拖动的卡片；iPhone 上是从底部滑入的 sheet |
-| 登录 | 扫二维码 | 保留二维码；iPhone 上额外提示「请用另一台设备扫码」 |
-| 自动更新 | Sparkle，设置里有更新入口 | 无（不做应用内更新入口） |
-| 关闭窗口行为 | 菜单栏常驻 / 询问 / 完全退出 | 无此项（iOS 没有窗口与菜单栏概念） |
+| 特性 | macOS | iPadOS | iOS |
+| :--- | :--- | :--- | :--- |
+| 顶层导航 | `NavigationSplitView` 侧边栏 | 顶部分段标签（可一键切侧边栏） | 底部悬浮液态玻璃标签栏 |
+| 播放页布局 | 双栏自适应 + 可拖动分栏 | 双栏自适应 + 原位 UP 主页侧栏 | 竖屏页签 / 横屏全屏沉浸 |
+| 离页观看 | 独立可置顶「分离窗口」 | 系统画中画（PiP） | 系统画中画（PiP） |
+| 弹幕设置 | 控制栏原生下拉菜单 | 控制栏弹出卡片 | 控制栏弹出卡片 |
+| 卡片列数滑块 | 视频 `0...8` · 动态 `0...6`（另支持 `⌘±`） | 视频 `0...8` · 动态 `0...6` | 视频 `0...5` · 动态 `0...4` |
+| 菜单栏常驻 | 支持动态流 + 迷你播控条 + 下载角标 | — | — |
+| 应用内更新 | Sparkle（EdDSA 签名） | 覆盖安装 IPA | 覆盖安装 IPA |
+| 登录方式 | 扫码登录 | 扫码 / H5 网页登录 | 扫码 / H5 网页登录 |
 
-其余一切（首页/热门/分区/直播/动态/搜索/收藏/历史/稍后再看、弹幕、评论、UP 主、投币点赞等）两个平台完全一致。
+---
 
-## 技术实现
+## 🔒 隐私与安全
 
-- SwiftUI、AVFoundation / AVKit 与各平台原生窗口/播放行为
-- 本地 HTTP 代理将部分 DASH 分片转换为 HLS
-- Bilibili Web REST API 与 WBI 签名（`w_rid` / `wts`）
-- macOS Keychain Cookie（iOS 用 Keychain 同一套）、URLCache 图片缓存和 SwiftUI Lazy 容器
-- Icon Composer + `actool` 编译原生 `Assets.car`
+- **零 Cookie 外泄**：账号凭证（`SESSDATA` / `bili_jct` / `DedeUserID`）仅向 HTTPS 的 `bilibili.com` / `.bilibili.com` 接口发送；所有视频/音频 CDN 与 PCDN 节点及跨域重定向均剥离 `Cookie`。
+- **本地凭证隔离存储**：主存储位于 `Library/Application Support/<BundleID>/session.json`（创建即 `0o600`、排除 iCloud/iTunes 备份、iOS `completeUntilFirstUserAuthentication` 硬件加密保护），钥匙串使用 `AfterFirstUnlockThisDeviceOnly` 作为加密副本，并带串行队列与代数防竞态。
+- **H5 登录安全限制**：严格校验域名后缀与导航白名单，读取 `localStorage` 前验证 HTTPS 与目标域名。
+- **安全解析与日志脱敏**：MP4/SIDX 二进制解析与直播弹幕解压具备溢出/死循环/8 MB 上限保护；离线下载校验单路径段与目录前缀防止路径穿越；Release 日志默认 `privacy: .private`。
 
-接口实现参考 [bilibili-API-collect](https://github.com/SocialSisterYi/bilibili-API-collect)。
+---
 
-## 未来功能
+## 🏗️ 架构与技术实现
 
-- 发送弹幕，评论
-- 很多还没想到的功能
-- ...
+```text
+Sources/
+├── BlumeCore/              # 三端共享核心（SwiftUI / AVFoundation / 网络 / 缓存 / 弹幕 / 直播 / 空降）
+│   ├── App/                # 路由、顶栏、分段容器、菜单栏面板、自动更新协议
+│   ├── Networking/         # APIClient、WBI 签名、设备指纹、凭证存储
+│   ├── Session/            # 登录态与 Cookie 续期
+│   ├── Features/           # Home / Dynamic / Search / VideoDetail / Player / Danmaku / Live / Sponsor / Download / Library / Comment / Profile / Settings
+│   ├── UI/                 # 液态玻璃组件、富文本与表情、灯箱、骨架屏、图片缓存
+│   └── Support/            # 滚动位置保留、深链、格式化、日志、平台兼容层
+├── Blume/                  # macOS 入口与 Sparkle 控制器
+└── BlumeiOS/               # iOS / iPadOS 入口
+```
 
-## 免责声明
+- 接口协议参考社区项目 [bilibili-API-collect](https://github.com/SocialSisterYi/bilibili-API-collect)
+- 空降助手数据服务来自 [Re:BilibiliSponsorBlock / server_list](https://github.com/BilibiliSponsorBlock/server_list)
+- 图标采用 Icon Composer + `actool` 编译原生分层 `Assets.car`
 
-本项目仅用于个人学习与研究。请遵守 Bilibili 用户协议和相关法律法规，不要滥用接口或用于未经授权的商业用途。
+---
+
+## 📄 免责声明
+
+本项目仅供个人学习与技术交流使用，与哔哩哔哩（Bilibili）官方无任何关联。请遵守哔哩哔哩用户协议与当地法律法规，请勿滥用接口或将本项目用于任何商业用途。

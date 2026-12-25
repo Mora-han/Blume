@@ -309,7 +309,7 @@ private struct AboutDetailView: View {
 
             Section {
                 Button {
-                    if let url = URL(string: "https://github.com/Mora-han/BilibiliClient") {
+                    if let url = URL(string: "https://github.com/Mora-han/Blume") {
                         AppPlatform.openExternally(url)
                     }
                 } label: {

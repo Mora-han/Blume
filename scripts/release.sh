@@ -42,7 +42,7 @@ if [ -f "$RELEASE_DIR/${ZIP_NAME%.zip}.md" ]; then
   cp "$RELEASE_DIR/${ZIP_NAME%.zip}.md" "$STAGE_DIR/"
 fi
 "$BIN_DIR/generate_appcast" "$STAGE_DIR" \
-  --download-url-prefix "https://github.com/Mora-han/BilibiliClient/releases/download/v${VERSION}/"
+  --download-url-prefix "https://github.com/Mora-han/Blume/releases/download/v${VERSION}/"
 cp "$STAGE_DIR/appcast.xml" "$RELEASE_DIR/appcast.xml"
 
 echo "==> 本地发布物："
@@ -64,4 +64,4 @@ fi
 
 echo
 echo "提示：App 的 SUFeedURL 默认指向"
-echo "  https://raw.githubusercontent.com/Mora-han/BilibiliClient/main/docs/appcast.xml"
+echo "  https://raw.githubusercontent.com/Mora-han/Blume/main/docs/appcast.xml"
