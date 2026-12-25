@@ -6,6 +6,7 @@ import BlumeCore
 struct BlumeiOSApp: App {
     @StateObject private var session = SessionStore.shared
     @StateObject private var router = AppRouter.shared
+    @ObservedObject private var updateChecker = IOSUpdateChecker.shared
 
     init() {
         AppLog.bootstrap()
@@ -26,6 +27,12 @@ struct BlumeiOSApp: App {
                     router.handleUserActivity(activity)
                 }
                 .modifier(ScenePhaseRestoreModifier(session: session))
+                .task {
+                    await updateChecker.checkOnLaunchIfNeeded()
+                }
+                .sheet(item: $updateChecker.launchUpdate) { update in
+                    IOSUpdateSheet(update: update)
+                }
         }
     }
 }

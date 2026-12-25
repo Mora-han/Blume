@@ -21,6 +21,7 @@ struct IOSSettingsView: View {
     @AppStorage("favoriteBehavior") private var favoriteBehavior = FavoriteBehavior.defaultFolder.rawValue
     @AppStorage(RecommendSource.storageKey) private var recommendSource = RecommendSource.web.rawValue
     @ObservedObject private var appAuth = AppFeedAuthStore.shared
+    @ObservedObject private var updateChecker = IOSUpdateChecker.shared
     @State private var showAppAuth = false
     // 空降助手（键名与 SponsorPreferences 共用，播放器侧直接读 UserDefaults）
     @AppStorage(SponsorPreferences.enabledKey) private var sponsorEnabled = true
@@ -54,10 +55,22 @@ struct IOSSettingsView: View {
             displaySection
             favoriteSection
             storageSection
+            updateSection
         }
         .onAppear { refreshCacheSize() }
         .sheet(isPresented: $showAppAuth) {
             AppFeedAuthView()
+        }
+        .sheet(item: $updateChecker.manualUpdate) { update in
+            IOSUpdateSheet(update: update)
+        }
+        .alert("版本更新", isPresented: Binding(
+            get: { updateChecker.manualAlertMessage != nil },
+            set: { if !$0 { updateChecker.manualAlertMessage = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(updateChecker.manualAlertMessage ?? "")
         }
     }
 
@@ -278,6 +291,55 @@ struct IOSSettingsView: View {
             }
         } header: {
             Text("存储")
+        }
+    }
+
+    // MARK: - 版本更新
+
+    private var updateSection: some View {
+        Section {
+            HStack {
+                Text("当前版本")
+                Spacer()
+                Text("\(BuildInfo.version)（\(BuildInfo.build)）")
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+
+            Toggle("启动时自动检查更新", isOn: Binding(
+                get: { updateChecker.autoCheckEnabled },
+                set: { updateChecker.autoCheckEnabled = $0 }
+            ))
+
+            Button {
+                if let update = updateChecker.latestUpdate {
+                    updateChecker.manualUpdate = update
+                } else {
+                    Task { await updateChecker.checkManually() }
+                }
+            } label: {
+                HStack {
+                    if let update = updateChecker.latestUpdate {
+                        Label("发现新版本 \(update.version)", systemImage: "sparkles")
+                            .foregroundStyle(Color.accentColor)
+                    } else {
+                        Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    Spacer()
+                    if updateChecker.isChecking {
+                        ProgressView()
+                    }
+                }
+            }
+            .disabled(updateChecker.isChecking)
+        } header: {
+            Text("版本更新")
+        } footer: {
+            if let last = updateChecker.lastCheckDate {
+                Text("上次检查：\(last.formatted(date: .abbreviated, time: .shortened))。iOS 沙盒不支持应用内替换安装包，检测到新版后可前往下载 IPA 覆盖重签。")
+            } else {
+                Text("iOS 沙盒不支持应用内替换安装包，检测到新版后可前往下载 IPA 覆盖重签。")
+            }
         }
     }
 }

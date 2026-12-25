@@ -8,7 +8,7 @@
 
 为 **macOS**、**iPadOS** 与 **iOS** 而生 · 100% SwiftUI & AVFoundation 原生构建 · 共享核心架构
 
-[![Version](https://img.shields.io/badge/version-1.12.81-FF6699?style=flat-square)](https://github.com/Mora-han/Blume/releases)
+[![Version](https://img.shields.io/badge/version-2.0.0-FF6699?style=flat-square)](https://github.com/Mora-han/Blume/releases)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20iPadOS%20%7C%20iOS-111111?style=flat-square&logo=apple&logoColor=white)](#-安装指南)
 [![Requirements](https://img.shields.io/badge/system-macOS%2026%2B%20%7C%20iOS%2026%2B-007AFF?style=flat-square)](#-系统要求)
 [![Swift](https://img.shields.io/badge/Swift-Native%20SwiftUI-F05138?style=flat-square&logo=swift&logoColor=white)](#-架构与技术实现)
@@ -249,7 +249,7 @@ cd Blume
 | 弹幕设置 | 控制栏原生下拉菜单 | 控制栏弹出卡片 | 控制栏弹出卡片 |
 | 卡片列数滑块 | 视频 `0...8` · 动态 `0...6`（另支持 `⌘±`） | 视频 `0...8` · 动态 `0...6` | 视频 `0...5` · 动态 `0...4` |
 | 菜单栏常驻 | 支持动态流 + 迷你播控条 + 下载角标 | — | — |
-| 应用内更新 | Sparkle（EdDSA 签名） | 覆盖安装 IPA | 覆盖安装 IPA |
+| 应用内更新 | Sparkle（EdDSA 签名） | 应用内检查提示 + 覆盖安装 IPA | 应用内检查提示 + 覆盖安装 IPA |
 | 登录方式 | 扫码登录 | 扫码 / H5 网页登录 | 扫码 / H5 网页登录 |
 
 ---

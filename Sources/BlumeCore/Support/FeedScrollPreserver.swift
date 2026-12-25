@@ -182,7 +182,10 @@ private struct NativeScrollAnchorProbe: UIViewRepresentable {
                     BrowseStateStore.saveScrollOffset(0, for: key)
                 }
                 if !keyChanged, let sv = trackedScrollView {
-                    setScrolledY(0, in: sv)
+                    let isRefreshing = sv.refreshControl?.isRefreshing == true
+                    if !sv.isTracking, !sv.isDragging, !isRefreshing, liveScrolledY(in: sv) > 1 {
+                        setScrolledY(0, in: sv)
+                    }
                 }
             }
 
@@ -239,6 +242,9 @@ private struct NativeScrollAnchorProbe: UIViewRepresentable {
         }
 
         private func setScrolledY(_ targetY: CGFloat, in sv: UIScrollView) {
+            if targetY <= 0, (sv.refreshControl?.isRefreshing == true || liveScrolledY(in: sv) <= 1) {
+                return
+            }
             let maxY = maxScrolledY(in: sv)
             guard maxY > 0 else { return }
             let clamped = min(max(0, targetY), maxY)

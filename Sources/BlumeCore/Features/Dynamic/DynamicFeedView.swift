@@ -228,7 +228,11 @@ struct DynamicFeedView: View {
                     // 同时保持 iOS/iPadOS 原生滚动锚点稳定、切后台不回顶不弹跳，
                     // 并支持双指捏合切换列数时卡片平滑弹簧过渡。
                     let cols = columnCount
-                    DynamicMasonryLayout(columnCount: cols, spacing: 12) {
+                    DynamicMasonryLayout(
+                        columnCount: cols,
+                        spacing: 12,
+                        firstItemID: filteredItems.first?.idStr ?? ""
+                    ) {
                         ForEach(filteredItems) { item in
                             DynamicCardView(
                                 item: item,
@@ -238,7 +242,7 @@ struct DynamicFeedView: View {
                             .equatable()
                         }
                     }
-                    .id("\(filter.rawValue)-\(selectedUpMid ?? 0)-\(items.first?.idStr ?? "")")
+                    .id("\(filter.rawValue)-\(selectedUpMid ?? 0)")
                     .frame(maxWidth: .infinity)
                     .environment(\.dynamicCardCompact, usesCompactCards)
                 } else {
@@ -1419,11 +1423,13 @@ extension DynamicItem.ModuleDynamic.Major.Opus {
 private struct DynamicMasonryLayout: Layout {
     let columnCount: Int
     var spacing: CGFloat = 12
+    var firstItemID: String = ""
 
     struct LayoutCache {
         var width: CGFloat = -1
         var columns: Int = 0
         var count: Int = 0
+        var firstItemID: String = ""
         var colWidth: CGFloat = 0
         var colHeights: [CGFloat] = []
         var heights: [CGFloat] = []
@@ -1436,8 +1442,8 @@ private struct DynamicMasonryLayout: Layout {
     }
 
     func updateCache(_ cache: inout LayoutCache, subviews: Subviews) {
-        // 仅在卡片数量减少（刷新/筛选）时清空缓存；翻页追加时保留已有高度缓存，将重排降至 O(delta)。
-        if subviews.count < cache.count {
+        // 仅在卡片数量减少或首条变化（刷新/筛选）时清空缓存；翻页追加时保留已有高度缓存，将重排降至 O(delta)。
+        if subviews.count < cache.count || cache.firstItemID != firstItemID {
             cache.width = -1
         }
     }
@@ -1447,6 +1453,7 @@ private struct DynamicMasonryLayout: Layout {
         let sameGeometry = abs(cache.width - totalWidth) <= 0.5
             && cache.columns == count
             && cache.colHeights.count == count
+            && cache.firstItemID == firstItemID
 
         if sameGeometry, cache.count == subviews.count, cache.heights.count == subviews.count {
             return
@@ -1479,6 +1486,7 @@ private struct DynamicMasonryLayout: Layout {
         cache.width = totalWidth
         cache.columns = count
         cache.count = subviews.count
+        cache.firstItemID = firstItemID
         cache.colWidth = colWidth
         cache.colHeights = colHeights
         cache.heights = heights
