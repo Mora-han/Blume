@@ -8,7 +8,7 @@
 
 为 **macOS**、**iPadOS** 与 **iOS** 而生 · 100% SwiftUI & AVFoundation 原生构建 · 共享核心架构
 
-[![Version](https://img.shields.io/badge/version-1.12.80-FF6699?style=flat-square)](https://github.com/Mora-han/Blume/releases)
+[![Version](https://img.shields.io/badge/version-1.12.81-FF6699?style=flat-square)](https://github.com/Mora-han/Blume/releases)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20iPadOS%20%7C%20iOS-111111?style=flat-square&logo=apple&logoColor=white)](#-安装指南)
 [![Requirements](https://img.shields.io/badge/system-macOS%2026%2B%20%7C%20iOS%2026%2B-007AFF?style=flat-square)](#-系统要求)
 [![Swift](https://img.shields.io/badge/Swift-Native%20SwiftUI-F05138?style=flat-square&logo=swift&logoColor=white)](#-架构与技术实现)
@@ -97,9 +97,28 @@
 
 ### macOS · 桌面级影音体验
 
-> macOS 版采用纯原生 `NavigationSplitView` + `AVPlayerLayer` 播放器（无私有 API、无黑边抖动），支持独立可置顶分离播放窗、平滑全屏过渡、顶部汉化「播放」菜单（`⌘D` / `⌘⇧D` / `⌘F`）、菜单栏常驻动态卡片与迷你播控条、以及 Sparkle 自动更新。
->
-> *如需在仓库页面补充 macOS 实机截图，将 `macos-home.png` 与 `macos-player.png` 放入 `docs/screenshots/` 即可直接引用。*
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/macos-home.png" alt="macOS 首页推荐" />
+      <br /><sub><b>首页推荐（深色）</b> · 液态玻璃侧边栏 & 四列视频网格</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/macos-player.png" alt="macOS 视频播放页" />
+      <br /><sub><b>双栏播放页</b> · 原生 AVPlayerLayer、实时弹幕 & 图文评论</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/macos-dynamic.png" alt="macOS 动态瀑布流" />
+      <br /><sub><b>动态瀑布流</b> · 无空洞多列排布，支持发布 / 转发 / 删除</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/macos-live.png" alt="macOS 直播广场" />
+      <br /><sub><b>直播广场</b> · 四列实时直播卡片与在线热度</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
