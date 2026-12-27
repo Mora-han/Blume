@@ -69,11 +69,11 @@ struct DownloadActionItem: View {
         .help("下载这个视频")
         .popover(isPresented: $showPicker, arrowEdge: .bottom) {
             pickerContent
-                .animation(.snappy(duration: 0.2), value: mode)
-                .animation(.snappy(duration: 0.2), value: isLoadingOptions)
+                .animation(.biliSnappy(duration: 0.2), value: mode)
+                .animation(.biliSnappy(duration: 0.2), value: isLoadingOptions)
                 .biliPresentationCompactPopover()
         }
-        .onChange(of: request.cid) { _, _ in
+        .biliOnChange(of: request.cid) { _, _ in
             loadedKey = nil
         }
     }
@@ -249,7 +249,7 @@ struct DownloadActionItem: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .onChange(of: selectedCodec) { _, _ in
+                .biliOnChange(of: selectedCodec) { _, _ in
                     loadedKey = nil
                     Task { await loadStreamOptionsIfNeeded(force: true) }
                 }

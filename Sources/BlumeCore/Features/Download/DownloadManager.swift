@@ -538,9 +538,9 @@ final class DownloadManager: ObservableObject {
             toastMessage = text
         }
         toastTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(2.2))
+            await Task.biliSleep(seconds: 2.2)
             guard !Task.isCancelled else { return }
-            withAnimation(.snappy(duration: 0.2)) {
+            withAnimation(.biliSnappy(duration: 0.2)) {
                 self?.toastMessage = nil
             }
         }
@@ -604,7 +604,7 @@ final class DownloadManager: ObservableObject {
         guard heartbeatTask == nil else { return }
         heartbeatTask = Task { @MainActor [weak self] in
             while let self, !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(500))
+                await Task.biliSleep(milliseconds: 500)
                 guard !Task.isCancelled else { return }
                 guard !self.workers.isEmpty else {
                     self.heartbeatTask = nil

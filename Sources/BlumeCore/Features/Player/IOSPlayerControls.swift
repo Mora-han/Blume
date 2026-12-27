@@ -192,7 +192,7 @@ final class IOSPlayerBarModel: ObservableObject {
         hudDismissTask?.cancel()
         gestureHUD = hud
         hudDismissTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(duration))
+            await Task.biliSleep(seconds: duration)
             guard !Task.isCancelled else { return }
             self?.gestureHUD = nil
         }
@@ -701,7 +701,7 @@ struct IOSPlayerControlOverlay: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(model.isLocked ? "解锁屏幕" : "锁定屏幕")
-                    .sensoryFeedback(.impact(weight: .medium), trigger: model.isLocked)
+                    .biliSensoryFeedback(.impactMedium, trigger: model.isLocked)
                     .padding(.leading, max(safeLeading, 16))
                     Spacer()
                 }
@@ -1304,7 +1304,7 @@ struct IOSPlayerControlOverlay: View {
             .font(.system(size: prominent ? BarMetrics.prominentIconSize : BarMetrics.iconSize,
                           weight: prominent ? .semibold : .medium))
             .foregroundStyle(dimmed ? .white.opacity(0.48) : .white)
-            .contentTransition(.symbolEffect(.replace))
+            .biliSymbolReplaceTransition()
             .frame(width: width, height: BarMetrics.hitHeight)
             .background(panelSelection(selected))
             .contentShape(Rectangle())

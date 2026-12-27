@@ -73,8 +73,13 @@ extension View {
     }
 
     /// 目的端：挂在 `navigationDestination` 里的详情页上，声明「zoom 落到这里」。
+    @ViewBuilder
     func videoHeroDestination(_ bvid: String, in ns: Namespace.ID) -> some View {
-        navigationTransition(.zoom(sourceID: VideoHeroID(bvid: bvid), in: ns))
+        if #available(iOS 18.0, *) {
+            navigationTransition(.zoom(sourceID: VideoHeroID(bvid: bvid), in: ns))
+        } else {
+            self
+        }
     }
 }
 
@@ -84,7 +89,7 @@ private struct VideoHeroSource: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if let ns, !bvid.isEmpty {
+        if #available(iOS 18.0, *), let ns, !bvid.isEmpty {
             content.matchedTransitionSource(id: VideoHeroID(bvid: bvid), in: ns)
         } else {
             content

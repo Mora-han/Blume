@@ -28,7 +28,9 @@ struct LiveFeedView: View {
     }
 
     var body: some View {
-        ScrollView {
+        BiliRefreshableScrollView {
+            await refresh()
+        } content: {
             VStack(alignment: .leading, spacing: 14) {
                 if isLoading && rooms.isEmpty {
                     VideoFeedSkeleton(mode: displayMode)
@@ -72,7 +74,6 @@ struct LiveFeedView: View {
         .navigationTitle("直播")
         #endif
         .autoLoadMore { await loadMore() }
-        .feedRefreshable { await refresh() }
         #if os(macOS)
         // 独立刷新按钮只留 macOS；iOS 用下拉刷新（见 RecommendView 同处说明）
         .toolbar {

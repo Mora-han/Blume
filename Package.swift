@@ -7,7 +7,7 @@ let package = Package(
     // 不改变 macOS 侧的构建、产物与发布流程。
     //
     // 分档说明见 `Sources/BlumeCore/Support/Compatibility.swift` 顶部。
-    platforms: [.macOS(.v26), .iOS(.v26)],
+    platforms: [.macOS(.v13), .iOS(.v15)],
     // 显式声明产品。虽然 SwiftPM 会为每个 target 隐式生成同名产物，但 Xcode 的
     // 工程引用（`Blume.xcodeproj` 里对 `BlumeCore` 的依赖）
     // 必须能找到显式声明的 library product，否则报 "Missing package product"。

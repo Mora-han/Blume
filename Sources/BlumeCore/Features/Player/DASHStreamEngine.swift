@@ -271,7 +271,7 @@ final class DASHStreamEngine: @unchecked Sendable {
         return try await withThrowingTaskGroup(of: (Data, HTTPURLResponse).self) { group in
             let (triggerStream, triggerContinuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
             let timerTask = Task {
-                try? await Task.sleep(for: .milliseconds(220))
+                await Task.biliSleep(milliseconds: 220)
                 guard !Task.isCancelled else { return }
                 triggerContinuation.yield(())
                 triggerContinuation.finish()
@@ -483,7 +483,7 @@ final class DASHStreamEngine: @unchecked Sendable {
                 stateLock.withLock { port = raw }
                 return raw
             }
-            try await Task.sleep(for: .milliseconds(5))
+            await Task.biliSleep(milliseconds: 5)
         }
         newListener.cancel()
         throw APIError.invalidResponse

@@ -29,11 +29,13 @@ struct FollowingListView: View {
     }
 
     var body: some View {
-        ScrollView {
+        BiliRefreshableScrollView {
+            await refresh()
+        } content: {
             VStack(alignment: .leading, spacing: 12) {
                 if !session.loggedIn {
                     VStack(spacing: 14) {
-                        ContentUnavailableView("登录后查看关注列表", systemImage: "person.2")
+                        BiliContentUnavailable(title: "登录后查看关注列表", systemImage: "person.2", message: nil, actionTitle: nil, action: nil)
                         Button("立即登录") {
                             showLogin = true
                         }
@@ -52,9 +54,12 @@ struct FollowingListView: View {
                             await load()
                         }
                     } else if visibleUsers.isEmpty {
-                        ContentUnavailableView(
-                            filterText.isEmpty ? "还没有关注任何 UP 主" : "没有找到匹配的 UP 主",
-                            systemImage: "person.2"
+                        BiliContentUnavailable(
+                            title: filterText.isEmpty ? "还没有关注任何 UP 主" : "没有找到匹配的 UP 主",
+                            systemImage: "person.2",
+                            message: nil,
+                            actionTitle: nil,
+                            action: nil
                         )
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 48)
@@ -83,7 +88,6 @@ struct FollowingListView: View {
             .nativeScrollAnchor(key: "following",
                                 isContentReady: !users.isEmpty)
         }
-        .feedRefreshable { await refresh() }
         .refreshNoticeOverlay($refreshNotice)
         .autoLoadMore {
             if filterText.isEmpty {

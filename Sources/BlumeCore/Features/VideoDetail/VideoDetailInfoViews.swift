@@ -260,7 +260,7 @@ extension VideoDetailView {
         .pickerStyle(.segmented)
         .labelsHidden()
         #if os(iOS)
-        .sensoryFeedback(.selection, trigger: sidePanelTab)
+        .biliSensoryFeedback(.selection, trigger: sidePanelTab)
         #endif
     }
 
@@ -269,7 +269,7 @@ extension VideoDetailView {
     func relatedVideosList() -> some View {
         let items = detail?.related ?? []
         if items.isEmpty {
-            ContentUnavailableView("暂无相关推荐", systemImage: "film.stack")
+            BiliContentUnavailable(title: "暂无相关推荐", systemImage: "film.stack", message: nil, actionTitle: nil, action: nil)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 36)
         } else {
@@ -417,7 +417,7 @@ extension VideoDetailView {
                 }
             }
         }
-        .sensoryFeedback(.selection, trigger: inspectorUpMid)
+        .biliSensoryFeedback(.selection, trigger: inspectorUpMid)
         .background(Color(uiColor: .secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay {

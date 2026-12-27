@@ -648,7 +648,7 @@ struct PlayerControlBar: View {
         } label: {
             Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
                 .font(.system(size: 12, weight: .semibold))
-                .contentTransition(.symbolEffect(.replace))
+                .biliSymbolReplaceTransition()
                 .frame(width: 26, height: 22)
         }
         .controlPill()

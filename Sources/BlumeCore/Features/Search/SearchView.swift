@@ -113,22 +113,13 @@ struct SearchView: View {
                 Divider()
             }
             resultArea
-                .feedRefreshable {
-                    await search(reset: true, keepingResults: true)
-                }
                 .refreshNoticeOverlay($refreshNotice)
         }
         #if os(iOS)
         .navigationTitle("搜索")
-        .searchable(text: $input, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索视频 / UP 主")
+        .modifier(SearchSuggestionsModifier(input: $input, suggestions: suggestions))
         .onSubmit(of: .search) { submitInput() }
-        .searchSuggestions {
-            ForEach(suggestions, id: \.self) { word in
-                Label(word, systemImage: "magnifyingglass")
-                    .searchCompletion(word)
-            }
-        }
-        .onChange(of: input) { oldValue, newValue in
+        .biliOnChange(of: input) { oldValue, newValue in
             suggestTask?.cancel()
             let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
@@ -149,7 +140,7 @@ struct SearchView: View {
                 return
             }
             suggestTask = Task {
-                try? await Task.sleep(for: .milliseconds(250))
+                await Task.biliSleep(milliseconds: 250)
                 guard !Task.isCancelled else { return }
                 let words = await SearchSuggestService().suggest(term: trimmed)
                 guard !Task.isCancelled else { return }
@@ -381,7 +372,7 @@ struct SearchView: View {
                 .labelsHidden()
                 .frame(maxWidth: 240)
                 #if os(iOS)
-                .sensoryFeedback(.selection, trigger: category)
+                .biliSensoryFeedback(.selection, trigger: category)
                 #endif
                 .biliOnChange(of: category) { _, _ in
                     Task { await search(reset: true) }
@@ -499,7 +490,9 @@ struct SearchView: View {
                            systemImage: "magnifyingglass")
                 .frame(maxWidth: .infinity, minHeight: 200)
         } else {
-            ScrollView {
+            BiliRefreshableScrollView {
+                await search(reset: true, keepingResults: true)
+            } content: {
                 VStack(spacing: 0) {
                     switch category {
                     case .video:
@@ -791,3 +784,32 @@ struct SearchView: View {
         isLoadingMore = false
     }
 }
+
+#if os(iOS)
+private struct SearchSuggestionsModifier: ViewModifier {
+    @Binding var input: String
+    let suggestions: [String]
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content
+                .searchable(text: $input, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索视频 / UP 主")
+                .searchSuggestions {
+                    ForEach(suggestions, id: \.self) { word in
+                        Label(word, systemImage: "magnifyingglass")
+                            .searchCompletion(word)
+                    }
+                }
+        } else {
+            content
+                .searchable(text: $input, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索视频 / UP 主") {
+                    ForEach(suggestions, id: \.self) { word in
+                        Label(word, systemImage: "magnifyingglass")
+                            .searchCompletion(word)
+                    }
+                }
+        }
+    }
+}
+#endif

@@ -115,13 +115,13 @@ actor VideoStartupPreloader {
     private struct CacheEntry<Value> {
         let value: Value
         let cookieHash: Int
-        let expiresAt: ContinuousClock.Instant
+        let expiresAt: CFAbsoluteTime
     }
 
     private let service = VideoService()
-    private let detailTTL: Duration = .seconds(45)
-    private let playURLTTL: Duration = .seconds(45)
-    private let headerTTL: Duration = .seconds(45)
+    private let detailTTL: TimeInterval = 45
+    private let playURLTTL: TimeInterval = 45
+    private let headerTTL: TimeInterval = 45
     private let maxEntries = 16
 
     private var detailCache: [String: CacheEntry<VideoDetailData>] = [:]
@@ -183,7 +183,7 @@ actor VideoStartupPreloader {
     }
 
     func detail(bvid: String) async throws -> VideoDetailData {
-        let now = ContinuousClock.now
+        let now = CFAbsoluteTimeGetCurrent()
         let cookieHash = APIClient.shared.cookieHeader.hashValue
         if let hit = detailCache[bvid], hit.cookieHash == cookieHash, hit.expiresAt > now {
             return hit.value
@@ -199,10 +199,11 @@ actor VideoStartupPreloader {
         do {
             let value = try await task.value
             if detailInFlight[key] == task { detailInFlight[key] = nil }
-            prune(&detailCache, now: .now)
+            let updatedNow = CFAbsoluteTimeGetCurrent()
+            prune(&detailCache, now: updatedNow)
             detailCache[bvid] = CacheEntry(value: value,
                                            cookieHash: cookieHash,
-                                           expiresAt: .now + detailTTL)
+                                           expiresAt: updatedNow + detailTTL)
             return value
         } catch {
             if detailInFlight[key] == task { detailInFlight[key] = nil }
@@ -211,7 +212,7 @@ actor VideoStartupPreloader {
     }
 
     func playURLDASH(bvid: String, cid: Int, qn: Int = 80, bypassCache: Bool = false) async throws -> PlayURLData {
-        let now = ContinuousClock.now
+        let now = CFAbsoluteTimeGetCurrent()
         let cookieHash = APIClient.shared.cookieHeader.hashValue
         let cacheKey = "\(bvid):\(cid):\(qn)"
         if !bypassCache,
@@ -233,10 +234,11 @@ actor VideoStartupPreloader {
         do {
             let value = try await task.value
             if playURLInFlight[flightKey] == task { playURLInFlight[flightKey] = nil }
-            prune(&playURLCache, now: .now)
+            let updatedNow = CFAbsoluteTimeGetCurrent()
+            prune(&playURLCache, now: updatedNow)
             playURLCache[cacheKey] = CacheEntry(value: value,
                                                 cookieHash: cookieHash,
-                                                expiresAt: .now + playURLTTL)
+                                                expiresAt: updatedNow + playURLTTL)
             return value
         } catch {
             if playURLInFlight[flightKey] == task { playURLInFlight[flightKey] = nil }
@@ -248,7 +250,7 @@ actor VideoStartupPreloader {
     func fetchCombinedHeader(urls: [URL], range: String) async throws -> Data {
         guard let first = urls.first else { throw APIError.invalidResponse }
         let cacheKey = "\(first.path)|\(range)"
-        let now = ContinuousClock.now
+        let now = CFAbsoluteTimeGetCurrent()
         if let hit = headerCache[cacheKey], hit.expiresAt > now {
             return hit.value
         }
@@ -262,10 +264,11 @@ actor VideoStartupPreloader {
         do {
             let data = try await task.value
             if headerInFlight[cacheKey] == task { headerInFlight[cacheKey] = nil }
-            prune(&headerCache, now: .now)
+            let updatedNow = CFAbsoluteTimeGetCurrent()
+            prune(&headerCache, now: updatedNow)
             headerCache[cacheKey] = CacheEntry(value: data,
                                                cookieHash: 0,
-                                               expiresAt: .now + headerTTL)
+                                               expiresAt: updatedNow + headerTTL)
             return data
         } catch {
             if headerInFlight[cacheKey] == task { headerInFlight[cacheKey] = nil }
@@ -273,7 +276,7 @@ actor VideoStartupPreloader {
         }
     }
 
-    private func prune<T>(_ dict: inout [String: CacheEntry<T>], now: ContinuousClock.Instant) {
+    private func prune<T>(_ dict: inout [String: CacheEntry<T>], now: CFAbsoluteTime) {
         dict = dict.filter { $0.value.expiresAt > now }
         while dict.count >= maxEntries,
               let oldestKey = dict.min(by: { $0.value.expiresAt < $1.value.expiresAt })?.key {

@@ -88,7 +88,9 @@ struct FavoritesView: View {
     }
 
     private var content: some View {
-        ScrollView {
+        BiliRefreshableScrollView {
+            await refresh()
+        } content: {
             VStack(alignment: .leading, spacing: 14) {
                 if !folders.isEmpty {
                     folderChips
@@ -212,7 +214,6 @@ struct FavoritesView: View {
             .nativeScrollAnchor(key: "favorites.\(selectedFolderId ?? 0)",
                                 isContentReady: !medias.isEmpty)
         }
-        .feedRefreshable { await refresh() }
         .refreshNoticeOverlay($refreshNotice)
         .autoLoadMore { await loadMore() }
     }

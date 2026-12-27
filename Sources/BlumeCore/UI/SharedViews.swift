@@ -43,7 +43,7 @@ struct FavoritePickerView: View {
 
     var body: some View {
         #if os(iOS)
-        NavigationStack {
+        BiliModalNavigation {
             List(folders) { folder in
                 let isSelected = selectedIds.contains(folder.id)
                 Button {
@@ -77,12 +77,12 @@ struct FavoritePickerView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("确定") { commit() }
-                        .fontWeight(.semibold)
+                        .biliFontWeight(.semibold)
                 }
             }
         }
-        .presentationDetents([.medium, .large])
-        .sensoryFeedback(.selection, trigger: selectedIds)
+        .biliMediumSheetDetent()
+        .biliSensoryFeedback(.selection, trigger: selectedIds)
         #else
         VStack(alignment: .leading, spacing: 12) {
             Text("选择收藏夹").font(.headline)
@@ -301,7 +301,7 @@ struct VideoFeedLayout<CardContent: View, RowContent: View>: View {
                 cardContent
             }
             .frame(maxWidth: .infinity)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+            .biliOnGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
                 // 忽略切后台/过渡帧产生的瞬时 0 宽，避免网格列数突变并丢失滚动位置
                 guard newWidth >= 100 else { return }
                 if abs(newWidth - containerWidth) > 2 {
@@ -602,11 +602,37 @@ struct LoadErrorView: View {
 /// 流式换行布局：子视图自左向右排布，超出可用宽度自动换行。
 ///
 /// 两档实现，调用点（标签 chips、最近搜索）完全不用改：
-/// - iOS 16+ / macOS：走 `Layout` 协议（原生、参与布局、无需回写状态）；
-/// - iOS 15：`Layout` 协议不存在，改用 `_VariadicView` 逐子视图测量后按行重排，
-///   排版规则与原生版逐条一致（同样的 `spacing` 与「放不下就换行」）。
-/// 原生 SwiftUI `Layout` 自动换行流式布局（标签 chips、最近搜索通用）。
-struct FlowLayout: Layout {
+/// 流式换行布局（标签 chips、最近搜索通用）：
+/// - iOS 16+ / macOS 13+：原生 SwiftUI `Layout` 协议；
+/// - iOS 15：原生 `LazyVGrid` 自适应列（零私有 API）。
+struct FlowLayout<Content: View>: View {
+    var spacing: CGFloat = 8
+    @ViewBuilder var content: () -> Content
+
+    init(spacing: CGFloat = 8, @ViewBuilder content: @escaping () -> Content) {
+        self.spacing = spacing
+        self.content = content
+    }
+
+    var body: some View {
+        if #available(iOS 16.0, macOS 13.0, *) {
+            NativeFlowLayout(spacing: spacing) {
+                content()
+            }
+        } else {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 84), spacing: spacing)],
+                alignment: .leading,
+                spacing: spacing
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+@available(iOS 16.0, macOS 13.0, *)
+private struct NativeFlowLayout: Layout {
     var spacing: CGFloat = 8
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -759,7 +785,7 @@ private struct VideoContextMenuModifier: ViewModifier {
             }
 
             if let videoURL {
-                ShareLink(item: videoURL, subject: title.map { Text($0) }) {
+                BiliShareButton(item: videoURL, title: title) {
                     Label("分享视频", systemImage: "square.and.arrow.up")
                 }
             }

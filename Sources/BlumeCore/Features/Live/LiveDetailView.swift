@@ -469,7 +469,7 @@ struct LiveDetailView: View {
                     .pickerStyle(.segmented)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .sensoryFeedback(.selection, trigger: portraitTab)
+                    .biliSensoryFeedback(.selection, trigger: portraitTab)
 
                     Divider()
 
@@ -596,8 +596,8 @@ struct LiveDetailView: View {
         .frame(width: 18)
         .frame(maxHeight: .infinity)
         .contentShape(Rectangle().inset(by: -4))
-        .sensoryFeedback(.selection, trigger: isDraggingSplitDivider)
-        .sensoryFeedback(.impact(flexibility: .rigid, intensity: 0.5), trigger: splitBoundHitCount)
+        .biliSensoryFeedback(.selection, trigger: isDraggingSplitDivider)
+        .biliSensoryFeedback(.impactRigid, trigger: splitBoundHitCount)
         #else
         .frame(width: 12)
         .frame(maxHeight: .infinity)
@@ -674,7 +674,7 @@ struct LiveDetailView: View {
         .pickerStyle(.segmented)
         .labelsHidden()
         #if os(iOS)
-        .sensoryFeedback(.selection, trigger: sidePanelTab)
+        .biliSensoryFeedback(.selection, trigger: sidePanelTab)
         #endif
     }
 
@@ -885,11 +885,11 @@ struct LiveDetailView: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(link, forType: .string)
         #endif
-        withAnimation(.snappy(duration: 0.2)) {
+        withAnimation(.biliSnappy(duration: 0.2)) {
             copiedLinkToast = true
         }
         Task {
-            try? await Task.sleep(for: .seconds(1.5))
+            await Task.biliSleep(seconds: 1.5)
             await MainActor.run {
                 withAnimation(.easeOut(duration: 0.2)) {
                     copiedLinkToast = false
@@ -1179,7 +1179,7 @@ struct LiveDetailView: View {
     @ViewBuilder
     private var moreLivesList: some View {
         if recommendedRooms.isEmpty {
-            ContentUnavailableView("暂无更多推荐直播", systemImage: "dot.radiowaves.left.and.right")
+            BiliContentUnavailable(title: "暂无更多推荐直播", systemImage: "dot.radiowaves.left.and.right", message: nil, actionTitle: nil, action: nil)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 36)
         } else {

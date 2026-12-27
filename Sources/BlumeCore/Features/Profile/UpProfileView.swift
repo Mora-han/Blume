@@ -123,7 +123,9 @@ struct UpProfileView: View {
     }
 
     private var profileScrollView: some View {
-        ScrollView {
+        BiliRefreshableScrollView {
+            await refreshCurrentTab()
+        } content: {
             VStack(alignment: .leading, spacing: isEmbeddedInInspector ? 14 : 18) {
                 headerArea
 
@@ -135,7 +137,7 @@ struct UpProfileView: View {
                 .labelsHidden()
                 .frame(maxWidth: isEmbeddedInInspector ? .infinity : 280)
                 #if os(iOS)
-                .sensoryFeedback(.selection, trigger: selectedTab)
+                .biliSensoryFeedback(.selection, trigger: selectedTab)
                 #endif
 
                 if selectedTab == .videos {
@@ -159,7 +161,6 @@ struct UpProfileView: View {
                 await loadMoreDynamics()
             }
         }
-        .feedRefreshable { await refreshCurrentTab() }
         .refreshNoticeOverlay($refreshNotice)
         .biliOnChange(of: selectedTab) { _, tab in
             if tab == .dynamics && !hasLoadedDynamics {
@@ -550,7 +551,7 @@ struct UpProfileView: View {
                 await loadDynamics()
             }
         } else if dynamicItems.isEmpty {
-            ContentUnavailableView("TA 还没有发布动态", systemImage: "text.bubble")
+            BiliContentUnavailable(title: "TA 还没有发布动态", systemImage: "text.bubble", message: nil, actionTitle: nil, action: nil)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 40)
         } else {

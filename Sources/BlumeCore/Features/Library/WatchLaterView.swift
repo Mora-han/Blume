@@ -81,7 +81,9 @@ struct WatchLaterView: View {
     }
 
     private var content: some View {
-        ScrollView {
+        BiliRefreshableScrollView {
+            await refresh()
+        } content: {
             VStack(alignment: .leading, spacing: 12) {
                 if isLoading && items.isEmpty {
                     VideoFeedSkeleton(mode: displayMode)
@@ -190,7 +192,6 @@ struct WatchLaterView: View {
             .nativeScrollAnchor(key: "watchLater",
                                 isContentReady: !items.isEmpty)
         }
-        .feedRefreshable { await refresh() }
         .refreshNoticeOverlay($refreshNotice)
     }
 

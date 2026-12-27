@@ -217,7 +217,7 @@ struct ImageLightboxView: View {
             saveToast = text
         }
         Task {
-            try? await Task.sleep(for: .milliseconds(1400))
+            await Task.biliSleep(milliseconds: 1400)
             withAnimation(.easeInOut(duration: 0.2)) {
                 saveToast = nil
             }

@@ -81,7 +81,7 @@ final class PlayerController: ObservableObject {
     private var presentationSizeObservation: NSKeyValueObservation?
     private var hasAttemptedMP4Fallback = false
     /// 起播耗时统计：用于量化验证 `load → playURL → media → asset → playing` 的优化收益
-    private var startupClockStart: ContinuousClock.Instant?
+    private var startupClockStart: CFAbsoluteTime?
     private var startupTargetKey: String?
     /// Seek 合并控制：拖动/连点期间只保留最新目标，避免多个 AVPlayer.seek 串行排队卡死
     private var isSeekInFlight = false
@@ -304,7 +304,7 @@ final class PlayerController: ObservableObject {
         self.cid = cid
         isSwitchingQuality = false
         videoAspectRatio = nil
-        startupClockStart = .now
+        startupClockStart = CFAbsoluteTimeGetCurrent()
         startupTargetKey = key
         await resetAndLoad(qn: 80, generation: gen, bypassPreloadCache: false)
     }
@@ -320,7 +320,7 @@ final class PlayerController: ObservableObject {
         self.cid = cid
         isSwitchingQuality = false
         videoAspectRatio = nil
-        startupClockStart = .now
+        startupClockStart = CFAbsoluteTimeGetCurrent()
         startupTargetKey = key
         await resetAndLoad(qn: 80, generation: gen, bypassPreloadCache: true)
     }
@@ -588,8 +588,7 @@ final class PlayerController: ObservableObject {
             installItem(item, resumeAt: resumeAt, autoPlay: autoPlay, replaceExisting: replaceExistingPlayer)
             startReportLoop()
             let elapsedMS = startupClockStart.map {
-                let d = $0.duration(to: .now)
-                return Int((Double(d.components.seconds) * 1000.0) + (Double(d.components.attoseconds) / 1e15))
+                Int((CFAbsoluteTimeGetCurrent() - $0) * 1000.0)
             }
             AppLog.player.info("播放源：DASH qn=\(video.id) \(video.width ?? 0)x\(video.height ?? 0) codecs=\(video.codecs ?? "-") bvid=\(bvid) cid=\(cid) assetReady=\(elapsedMS ?? -1)ms")
             return nil
@@ -683,8 +682,7 @@ final class PlayerController: ObservableObject {
                     item.preferredForwardBufferDuration = 20.0
                 }
                 if isPlaying, let start = self.startupClockStart {
-                    let d = start.duration(to: .now)
-                    let ms = Int((Double(d.components.seconds) * 1000.0) + (Double(d.components.attoseconds) / 1e15))
+                    let ms = Int((CFAbsoluteTimeGetCurrent() - start) * 1000.0)
                     let key = self.startupTargetKey ?? "-"
                     self.startupClockStart = nil
                     self.startupTargetKey = nil

@@ -69,7 +69,7 @@ enum PlayerDebugHooks {
         guard PlayerDebugArgs.forceLandscape else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
-                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+                BiliOrientation.request(.landscapeRight, in: scene)
             }
             log("requested landscape")
         }

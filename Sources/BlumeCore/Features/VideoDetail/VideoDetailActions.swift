@@ -334,7 +334,7 @@ extension VideoDetailView {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-            .onChange(of: commentSort) { _, _ in
+            .biliOnChange(of: commentSort) { _, _ in
                 Task { await loadComments(aid: aid, force: true) }
             }
         }
@@ -362,10 +362,10 @@ extension VideoDetailView {
                 .padding(.top, 6)
             }
             HStack(spacing: 8) {
-                TextField(replyTarget == nil ? "发一条友善的评论…" : "输入回复内容…",
-                          text: $commentDraft,
-                          axis: .vertical)
-                    .lineLimit(1...4)
+                BiliCommentTextField(
+                    placeholder: replyTarget == nil ? "发一条友善的评论…" : "输入回复内容…",
+                    text: $commentDraft
+                )
                     .textFieldStyle(.plain)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)

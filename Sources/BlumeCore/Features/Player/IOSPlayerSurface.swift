@@ -478,9 +478,8 @@ final class IOSPlayerViewController: UIViewController {
         fullscreenVC = target
 
         // iPhone 进入全屏时请求横屏（iPad 尊重用户当前方向）
-        if UIDevice.current.userInterfaceIdiom == .phone,
-           let scene = view.window?.windowScene {
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            BiliOrientation.request(.landscapeRight, in: view.window?.windowScene)
         }
 
         presenter.present(target, animated: true)
@@ -519,9 +518,8 @@ final class IOSPlayerViewController: UIViewController {
         UIView.animate(withDuration: 0.18) {
             self.danmakuOverlay?.alpha = 1
         }
-        if UIDevice.current.userInterfaceIdiom == .phone,
-           let scene = view.window?.windowScene {
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            BiliOrientation.request(.portrait, in: view.window?.windowScene)
         }
     }
 

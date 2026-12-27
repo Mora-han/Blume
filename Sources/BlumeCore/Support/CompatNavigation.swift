@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 站内所有可推入页面的集中定义（纯原生 `NavigationStack` + `navigationDestination`）。
+/// 站内所有可推入页面的集中定义（iOS 16+ / macOS 13+ 走原生 `NavigationStack`，iOS 15 走原生 `NavigationView(.stack)`）。
 public enum RouteKey: Hashable {
     case video(bvid: String)
     case up(mid: Int)
@@ -38,15 +38,31 @@ public struct AppRoute: Hashable {
 
 // MARK: - 路由 → 页面
 
+private struct BiliTabVisibilityKey: EnvironmentKey {
+    static let defaultValue: TabVisibility? = nil
+}
+
+extension EnvironmentValues {
+    var biliTabVisibility: TabVisibility? {
+        get { self[BiliTabVisibilityKey.self] }
+        set { self[BiliTabVisibilityKey.self] = newValue }
+    }
+}
+
 extension RouteKey {
     @ViewBuilder
-    func destination(vis: TabVisibility, heroNS: Namespace.ID) -> some View {
+    func destination(vis: TabVisibility, heroNS: Namespace.ID?) -> some View {
         Group {
             switch self {
             case .video(let bvid):
-                VideoDetailView(bvid: bvid)
-                    .environmentObject(vis)
-                    .videoHeroDestination(bvid, in: heroNS)
+                if let heroNS {
+                    VideoDetailView(bvid: bvid)
+                        .environmentObject(vis)
+                        .videoHeroDestination(bvid, in: heroNS)
+                } else {
+                    VideoDetailView(bvid: bvid)
+                        .environmentObject(vis)
+                }
             case .up(let mid):
                 UpProfileView(mid: mid)
             case .partition(let tid, let name):
@@ -111,6 +127,8 @@ extension AppRoute: BiliRoute {
 struct BiliLink<Label: View>: View {
     public let key: RouteKey
     @ViewBuilder var label: Label
+    @Environment(\.biliTabVisibility) private var envVis
+    @Environment(\.videoHeroNS) private var envHeroNS
 
     init(key: RouteKey, @ViewBuilder label: () -> Label) {
         self.key = key
@@ -121,11 +139,23 @@ struct BiliLink<Label: View>: View {
         self.init(key: value.routeKey, label: label)
     }
 
+    @ViewBuilder
     var body: some View {
-        NavigationLink(value: AppRoute(key)) {
-            label
+        if #available(iOS 16.0, macOS 13.0, *) {
+            NavigationLink(value: AppRoute(key)) {
+                label
+            }
+            .modifier(VideoPrewarmModifier(key: key))
+        } else {
+            NavigationLink {
+                key.destination(vis: envVis ?? TabVisibility(), heroNS: envHeroNS)
+                    .environment(\.biliTabVisibility, envVis)
+                    .environment(\.videoHeroNS, envHeroNS)
+            } label: {
+                label
+            }
+            .modifier(VideoPrewarmModifier(key: key))
         }
-        .modifier(VideoPrewarmModifier(key: key))
     }
 }
 
@@ -148,7 +178,7 @@ private struct VideoPrewarmModifier: ViewModifier {
                     hoverTask = nil
                     guard hovering else { return }
                     hoverTask = Task {
-                        try? await Task.sleep(for: .milliseconds(180))
+                        await Task.biliSleep(milliseconds: 180)
                         guard !Task.isCancelled else { return }
                         VideoStartupPreloader.shared.prewarm(bvid: bvid)
                     }
@@ -172,7 +202,32 @@ private struct VideoPrewarmModifier: ViewModifier {
     }
 }
 
-// MARK: - 纯原生 NavigationStack 容器
+// MARK: - 弹窗内轻量导航容器（iOS 16+ / macOS 13+ 用 NavigationStack，iOS 15 用 NavigationView(.stack)）
+
+struct BiliModalNavigation<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        if #available(iOS 16.0, macOS 13.0, *) {
+            NavigationStack {
+                content()
+            }
+        } else {
+            #if os(iOS)
+            NavigationView {
+                content()
+            }
+            .navigationViewStyle(.stack)
+            #else
+            NavigationView {
+                content()
+            }
+            #endif
+        }
+    }
+}
+
+// MARK: - 主标签导航栈容器（iOS 16+ / macOS 13+ 用 NavigationStack，iOS 15 用原生 NavigationView(.stack)）
 
 struct BiliNavigationStack<Content: View>: View {
     @Binding var path: [AppRoute]
@@ -181,11 +236,32 @@ struct BiliNavigationStack<Content: View>: View {
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        NavigationStack(path: $path) {
-            content()
-                .navigationDestination(for: AppRoute.self) { route in
-                    route.key.destination(vis: vis, heroNS: heroNS)
-                }
+        if #available(iOS 16.0, macOS 13.0, *) {
+            NavigationStack(path: $path) {
+                content()
+                    .navigationDestination(for: AppRoute.self) { route in
+                        route.key.destination(vis: vis, heroNS: heroNS)
+                            .environment(\.biliTabVisibility, vis)
+                            .environment(\.videoHeroNS, heroNS)
+                    }
+            }
+            .environment(\.biliTabVisibility, vis)
+            .environment(\.videoHeroNS, heroNS)
+        } else {
+            #if os(iOS)
+            NavigationView {
+                content()
+            }
+            .navigationViewStyle(.stack)
+            .environment(\.biliTabVisibility, vis)
+            .environment(\.videoHeroNS, heroNS)
+            #else
+            NavigationView {
+                content()
+            }
+            .environment(\.biliTabVisibility, vis)
+            .environment(\.videoHeroNS, heroNS)
+            #endif
         }
     }
 }

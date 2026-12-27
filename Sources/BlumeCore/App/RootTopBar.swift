@@ -257,15 +257,29 @@ private struct AccountCardLink<Label: View>: View {
     let route: AccountCardRoute
     @ViewBuilder var label: Label
 
+    @ViewBuilder
     var body: some View {
-        NavigationLink(value: route) { label }
+        if #available(iOS 16.0, *) {
+            NavigationLink(value: route) { label }
+        } else {
+            NavigationLink {
+                route.destination
+            } label: {
+                label
+            }
+        }
     }
 }
 
 extension View {
+    @ViewBuilder
     func navigationDestinationCompat(path: Binding<[AccountCardRoute]>,
                                      @ViewBuilder destination: @escaping (AccountCardRoute) -> some View) -> some View {
-        navigationDestination(for: AccountCardRoute.self, destination: destination)
+        if #available(iOS 16.0, *) {
+            navigationDestination(for: AccountCardRoute.self, destination: destination)
+        } else {
+            self
+        }
     }
 }
 
@@ -274,7 +288,12 @@ struct BiliSheetNavigation<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        NavigationStack(path: $path) { content }
+        if #available(iOS 16.0, *) {
+            NavigationStack(path: $path) { content }
+        } else {
+            NavigationView { content }
+                .navigationViewStyle(.stack)
+        }
     }
 }
 #endif

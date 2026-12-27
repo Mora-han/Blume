@@ -154,7 +154,7 @@ enum DirectStreamDownloader {
         private func startWatchdog() {
             let task = Task.detached(priority: .utility) { [weak self] in
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(1))
+                    await Task.biliSleep(seconds: 1)
                     guard let self, !Task.isCancelled else { return }
                     let shouldAbort: Bool = self.lock.withLock {
                         guard !self.finished else { return false }

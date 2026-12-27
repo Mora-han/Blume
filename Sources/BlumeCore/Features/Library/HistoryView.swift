@@ -87,7 +87,9 @@ struct HistoryView: View {
     }
 
     private var content: some View {
-        ScrollView {
+        BiliRefreshableScrollView {
+            await refresh()
+        } content: {
             VStack(alignment: .leading, spacing: 12) {
                 if isLoading && items.isEmpty {
                     VideoFeedSkeleton(mode: displayMode)
@@ -155,7 +157,6 @@ struct HistoryView: View {
             .nativeScrollAnchor(key: "history",
                                 isContentReady: !items.isEmpty)
         }
-        .feedRefreshable { await refresh() }
         .refreshNoticeOverlay($refreshNotice)
         .autoLoadMore { await loadMore() }
     }

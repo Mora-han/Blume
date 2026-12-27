@@ -56,21 +56,21 @@ private struct AccountCardHost: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            // iOS 26 原生 sheet：iPad 宽屏自动居中 formSheet，iPhone / Slide Over 自动底部大卡
+            // iOS 26 原生 sheet：iPad 宽屏自动居中 formSheet，iPhone / Slide Over 自动底部大卡；低版本自动回退
             .sheet(isPresented: $presentation.isPresented) {
                 Group {
                     if horizontalSizeClass == .regular {
-                        cardContent.presentationSizing(.form)
+                        cardContent.biliPresentationSizingForm()
                     } else {
-                        cardContent.presentationSizing(.fitted)
+                        cardContent.biliPresentationSizingFitted()
                     }
                 }
-                .presentationCornerRadius(30)
-                .presentationBackground(Color(uiColor: .systemGroupedBackground))
+                .biliPresentationCorner(30)
+                .biliPresentationBackground(Color(uiColor: .systemGroupedBackground))
             }
             .task {
                 guard LaunchArgs.accountPreview, !presentation.isPresented else { return }
-                try? await Task.sleep(for: .milliseconds(600))
+                await Task.biliSleep(milliseconds: 600)
                 presentation.isPresented = true
                 await runReopenProbeIfNeeded()
             }
@@ -80,9 +80,9 @@ private struct AccountCardHost: ViewModifier {
     private func runReopenProbeIfNeeded() async {
         #if DEBUG
         guard ProcessInfo.processInfo.arguments.contains("-accountReopen") else { return }
-        try? await Task.sleep(for: .milliseconds(2500))
+        await Task.biliSleep(milliseconds: 2500)
         presentation.isPresented = false
-        try? await Task.sleep(for: .milliseconds(1200))
+        await Task.biliSleep(milliseconds: 1200)
         presentation.isPresented = true
         #endif
     }

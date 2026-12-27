@@ -76,7 +76,7 @@ struct VideoCardView: View, Equatable {
 
             Text(title)
                 .font(titleFont)
-                .lineLimit(2, reservesSpace: true)
+                .biliLineLimit(2, reservesSpace: true)
                 .multilineTextAlignment(.leading)
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, alignment: .topLeading)

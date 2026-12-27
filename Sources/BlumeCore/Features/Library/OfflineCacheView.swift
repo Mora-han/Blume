@@ -55,7 +55,9 @@ struct OfflineCacheView: View {
     private var totalCompletedBytes: Int64 { manager.totalCompletedBytes + totalLegacyBytes }
 
     var body: some View {
-        ScrollView {
+        BiliRefreshableScrollView {
+            await refreshLegacyFiles()
+        } content: {
             VStack(alignment: .leading, spacing: 14) {
                 headerBar
 
@@ -85,7 +87,6 @@ struct OfflineCacheView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .feedRefreshable { await refreshLegacyFiles() }
         .task {
             if !activeTasks.isEmpty {
                 tab = .active
@@ -220,10 +221,12 @@ struct OfflineCacheView: View {
     @ViewBuilder
     private var activeSection: some View {
         if activeTasks.isEmpty {
-            ContentUnavailableView(
-                "当前没有下载任务",
+            BiliContentUnavailable(
+                title: "当前没有下载任务",
                 systemImage: "arrow.down.circle",
-                description: Text("在任意视频详情页点击「下载」，或在收藏夹/稍后再看一键缓存")
+                message: "在任意视频详情页点击「下载」，或在收藏夹/稍后再看一键缓存",
+                actionTitle: nil,
+                action: nil
             )
             .frame(maxWidth: .infinity)
             .padding(.vertical, 64)
@@ -329,10 +332,12 @@ struct OfflineCacheView: View {
     @ViewBuilder
     private var completedSection: some View {
         if completedTasks.isEmpty && legacyItems.isEmpty {
-            ContentUnavailableView(
-                "暂无离线缓存视频",
+            BiliContentUnavailable(
+                title: "暂无离线缓存视频",
                 systemImage: "arrow.down.circle",
-                description: Text("在任意视频详情页点击「下载」缓存后，可在这里随时离线观看")
+                message: "在任意视频详情页点击「下载」缓存后，可在这里随时离线观看",
+                actionTitle: nil,
+                action: nil
             )
             .frame(maxWidth: .infinity)
             .padding(.vertical, 64)
@@ -397,7 +402,7 @@ struct OfflineCacheView: View {
 
             Menu {
                 if let videoURL = DownloadManager.resolvedVideoURL(for: task) {
-                    ShareLink(item: videoURL) {
+                    BiliShareButton(item: videoURL) {
                         Label("分享 / 导出视频 MP4", systemImage: "square.and.arrow.up")
                     }
                     Button(revealTitle, systemImage: "folder") {
@@ -417,7 +422,7 @@ struct OfflineCacheView: View {
                 }
                 if task.hasDanmaku, let assURL = manager.exportASSURL(for: task) {
                     Divider()
-                    ShareLink(item: assURL) {
+                    BiliShareButton(item: assURL) {
                         Label("导出 .ass 弹幕（IINA/VLC/Infuse）", systemImage: "text.bubble")
                     }
                     #if os(macOS)
@@ -430,7 +435,7 @@ struct OfflineCacheView: View {
                     Divider()
                     ForEach(task.subtitles) { sub in
                         if let srtURL = manager.exportSRTURL(for: task, subtitle: sub) {
-                            ShareLink(item: srtURL) {
+                            BiliShareButton(item: srtURL) {
                                 Label("导出 .srt 字幕（\(sub.lanDoc)）", systemImage: "captions.bubble")
                             }
                         }
@@ -441,7 +446,7 @@ struct OfflineCacheView: View {
                     if case .managed(let current, _) = playingTarget, current.id == task.id {
                         playingTarget = nil
                     }
-                    withAnimation(.snappy(duration: 0.2)) {
+                    withAnimation(.biliSnappy(duration: 0.2)) {
                         manager.deleteTask(id: task.id)
                     }
                 }
@@ -583,10 +588,10 @@ struct OfflineCacheView: View {
     }
 
     private func showNotice(_ text: String) {
-        withAnimation(.snappy(duration: 0.2)) { actionNotice = text }
+        withAnimation(.biliSnappy(duration: 0.2)) { actionNotice = text }
         Task {
-            try? await Task.sleep(for: .seconds(2.2))
-            withAnimation(.snappy(duration: 0.2)) {
+            await Task.biliSleep(seconds: 2.2)
+            withAnimation(.biliSnappy(duration: 0.2)) {
                 if actionNotice == text { actionNotice = nil }
             }
         }

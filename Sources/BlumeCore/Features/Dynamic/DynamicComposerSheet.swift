@@ -32,7 +32,7 @@ struct DynamicComposerSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        BiliModalNavigation {
             VStack(alignment: .leading, spacing: 14) {
                 ZStack(alignment: .topLeading) {
                     if draft.isEmpty {
@@ -45,7 +45,7 @@ struct DynamicComposerSheet: View {
                     }
                     TextEditor(text: $draft)
                         .font(.body)
-                        .scrollContentBackground(.hidden)
+                        .biliHideScrollContentBackground()
                         .focused($isFocused)
                         .disabled(isSubmitting)
                         .frame(minHeight: isRepost ? 110 : 180)
@@ -101,7 +101,7 @@ struct DynamicComposerSheet: View {
                             ProgressView().controlSize(.small)
                         } else {
                             Text(isRepost ? "转发" : "发布")
-                                .fontWeight(.semibold)
+                                .biliFontWeight(.semibold)
                         }
                     }
                     .disabled(!canSubmit)
@@ -177,7 +177,7 @@ struct DynamicRepostButton: View {
         .buttonStyle(.plain)
         .help("转发")
         .accessibilityLabel("转发动态")
-        .onChange(of: initialCount) { _, newValue in
+        .biliOnChange(of: initialCount) { _, newValue in
             count = newValue
         }
         .sheet(isPresented: $showLogin) { LoginView() }

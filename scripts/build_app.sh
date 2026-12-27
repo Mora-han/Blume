@@ -7,6 +7,7 @@ APP_NAME="Blume"
 CONFIG="${1:-release}"
 VERSION="$(cat version.txt)"
 BUILD="${BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
+MIN_MACOS="13.0"
 ICON_SOURCE="assets/Bilibiliclient.icon"
 ICON_NAME="Bilibiliclient"
 ACTOOL="${ACTOOL:-/Applications/Xcode-beta.app/Contents/Developer/usr/bin/actool}"
@@ -20,7 +21,15 @@ if [ -z "${SDKROOT:-}" ]; then
   fi
 fi
 
-echo "Using SDK: $SDKROOT"
+# 从实际 SDKROOT 读取 SDK 版本号（而非硬编码）。
+# Swift 6.4 默认的 swiftbuild 后端会把 Mach-O LC_BUILD_VERSION.sdk 错写成 minos（13.0），
+# 导致 macOS 26/27 将本 App 判定为 Ventura 时代的老应用而整套回退旧 UI。
+# 显式传入 -platform_version 可保留 minos=13.0（兼容旧系统）同时把 sdk 写回真实版本，
+# 让同一个 .app 在不同 macOS 上自动启用对应世代的原生控件。
+SDK_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["Version"])' "$SDKROOT/SDKSettings.json" 2>/dev/null || xcrun --sdk macosx --show-sdk-version)"
+LINKER_FLAGS=(-Xlinker -platform_version -Xlinker macos -Xlinker "$MIN_MACOS" -Xlinker "$SDK_VERSION")
+
+echo "Using SDK: $SDKROOT (minos=$MIN_MACOS, sdk=$SDK_VERSION)"
 
 # 生成构建信息（版本号单点来源：version.txt）
 mkdir -p "Sources/BlumeCore/Generated"
@@ -32,7 +41,7 @@ public enum BuildInfo {
 }
 SWIFT
 
-if ! build_log=$(swift build -c "$CONFIG" --product Blume --disable-sandbox 2>&1); then
+if ! build_log=$(swift build -c "$CONFIG" --product Blume --disable-sandbox "${LINKER_FLAGS[@]}" 2>&1); then
   # 沙箱环境偶发阻止 dSYM 生成：只要 release 二进制已产出且失败点确实是 dSYM，就直接使用
   if [ "$CONFIG" = "release" ] && [ -x ".build/out/Products/Release/$APP_NAME" ] \
      && printf '%s' "$build_log" | grep -q "GenerateDSYMFile"; then
@@ -40,7 +49,7 @@ if ! build_log=$(swift build -c "$CONFIG" --product Blume --disable-sandbox 2>&1
   elif [ "$CONFIG" = "release" ]; then
     echo "Release build failed, 回退到 debug 构建..."
     CONFIG="debug"
-    swift build -c "$CONFIG" --product Blume --disable-sandbox
+    swift build -c "$CONFIG" --product Blume --disable-sandbox "${LINKER_FLAGS[@]}"
   else
     printf '%s\n' "$build_log" | tail -30
     exit 1
@@ -71,9 +80,17 @@ if [ -d "$SPARKLE_SRC" ]; then
 fi
 # 使用 Icon Composer 原生资源编译流程，保留 macOS 26 的分层、明暗和材质效果。
 ICON_BUILD_DIR="$(mktemp -d)"
+# 编译前校验 linked SDK 版本，防止回归到 swiftbuild 把 sdk 错写成 minos 的问题。
+MACHO_VER="$(otool -l "$APP_DIR/Contents/MacOS/$APP_NAME" | awk '/LC_BUILD_VERSION/{f=1} f&&/minos /{m=$2} f&&/sdk /{s=$2; print m"/"s; exit}')"
+echo "LC_BUILD_VERSION (minos/sdk): $MACHO_VER"
+if [ "$MACHO_VER" != "$MIN_MACOS/$SDK_VERSION" ]; then
+  echo "错误：期望 LC_BUILD_VERSION=$MIN_MACOS/$SDK_VERSION，实际为 $MACHO_VER" >&2
+  exit 1
+fi
+
 "$ACTOOL" --compile "$ICON_BUILD_DIR" \
   --platform macosx \
-  --minimum-deployment-target 26.0 \
+  --minimum-deployment-target "$MIN_MACOS" \
   --app-icon "$ICON_NAME" \
   --output-partial-info-plist "$ICON_BUILD_DIR/partial.plist" \
   "$ICON_SOURCE" >/dev/null
@@ -126,7 +143,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key>
     <string>${BUILD}</string>
     <key>LSMinimumSystemVersion</key>
-    <string>26.0</string>
+    <string>${MIN_MACOS}</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSPrincipalClass</key>

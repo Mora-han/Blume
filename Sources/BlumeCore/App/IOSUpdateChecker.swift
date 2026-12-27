@@ -235,7 +235,7 @@ public struct IOSUpdateSheet: View {
     }
 
     public var body: some View {
-        NavigationStack {
+        BiliModalNavigation {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -308,7 +308,7 @@ public struct IOSUpdateSheet: View {
                 .background(.bar)
             }
         }
-        .presentationDetents([.medium, .large])
+        .biliMediumSheetDetent()
     }
 }
 #endif

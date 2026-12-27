@@ -105,16 +105,13 @@ struct DynamicFeedView: View {
         #else
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .toolbar {
-            #if os(iOS)
-            // 与首页 /「我的」保持 100% 家族式顶栏：iPad 放在左上角与系统 Tab Bar 齐平，
-            // iPhone 居中；隐藏外层共享底板避免与分段控件自带胶囊重影。
-            ToolbarItem(placement: horizontalSizeClass == .regular ? .topBarLeading : .principal) {
+        #if os(iOS)
+        .modifier(BiliTopBarContent {
+            ToolbarItem(placement: horizontalSizeClass == .regular ? .biliLeading : .principal) {
                 filterPicker
             }
-            .sharedBackgroundVisibility(.hidden)
-            if session.loggedIn {
-                ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .biliTrailing) {
+                if session.loggedIn {
                     Button {
                         showComposer = true
                     } label: {
@@ -123,7 +120,9 @@ struct DynamicFeedView: View {
                     .accessibilityLabel("发布动态")
                 }
             }
-            #else
+        })
+        #else
+        .toolbar {
             if isTabVisible {
                 ToolbarItem(placement: .principal) {
                     filterPicker
@@ -148,8 +147,8 @@ struct DynamicFeedView: View {
                     .help("刷新")
                 }
             }
-            #endif
         }
+        #endif
         .overlay {
             if !isLoading, let errorMessage, items.isEmpty {
                 LoadErrorView(message: errorMessage) {
@@ -201,13 +200,15 @@ struct DynamicFeedView: View {
         .labelsHidden()
         .fixedSize()
         #if os(iOS)
-        .sensoryFeedback(.selection, trigger: filter)
+        .biliSensoryFeedback(.selection, trigger: filter)
         #endif
     }
 
     /// 动态内容列表（顶部关注 UP 主横向过滤条 + 自适应多列平衡瀑布流 + 下拉刷新与自动翻页）
     private var feedContent: some View {
-        ScrollView {
+        BiliRefreshableScrollView {
+            await refresh()
+        } content: {
             VStack(spacing: 12) {
                 if session.loggedIn && !portalUps.isEmpty {
                     portalUpStrip
@@ -216,30 +217,48 @@ struct DynamicFeedView: View {
                 if isLoading && items.isEmpty {
                     DynamicFeedSkeleton(mode: displayMode)
                 } else if filteredItems.isEmpty && !items.isEmpty {
-                    ContentUnavailableView(
-                        filter == .video ? "当前页暂无视频动态" : "当前页暂无图文动态",
+                    BiliContentUnavailable(
+                        title: filter == .video ? "当前页暂无视频动态" : "当前页暂无图文动态",
                         systemImage: filter == .video ? "film" : "text.below.photo",
-                        description: Text("下滑加载更多或切换回「全部」查看")
+                        message: "下滑加载更多或切换回「全部」查看",
+                        actionTitle: nil,
+                        action: nil
                     )
                     .padding(.vertical, 48)
                 } else if columnCount > 1 {
-                    // 单一连续瀑布流布局（非并行 LazyVStack、无分块断层）：
-                    // 按真实测量高度紧贴最短列排布，彻底消除卡片大小不一导致的中间留白，
-                    // 同时保持 iOS/iPadOS 原生滚动锚点稳定、切后台不回顶不弹跳，
-                    // 并支持双指捏合切换列数时卡片平滑弹簧过渡。
                     let cols = columnCount
-                    DynamicMasonryLayout(
-                        columnCount: cols,
-                        spacing: 12,
-                        firstItemID: filteredItems.first?.idStr ?? ""
-                    ) {
-                        ForEach(filteredItems) { item in
-                            DynamicCardView(
-                                item: item,
-                                onRequestDelete: canDelete(item) ? { pendingDeleteItem = item } : nil,
-                                onReposted: { refreshNotice = .info("已转发") }
-                            )
-                            .equatable()
+                    Group {
+                        if #available(iOS 16.0, macOS 13.0, *) {
+                            DynamicMasonryLayout(
+                                columnCount: cols,
+                                spacing: 12,
+                                firstItemID: filteredItems.first?.idStr ?? ""
+                            ) {
+                                ForEach(filteredItems) { item in
+                                    DynamicCardView(
+                                        item: item,
+                                        onRequestDelete: canDelete(item) ? { pendingDeleteItem = item } : nil,
+                                        onReposted: { refreshNotice = .info("已转发") }
+                                    )
+                                    .equatable()
+                                }
+                            }
+                        } else {
+                            // iOS 15 降级为原生 LazyVGrid 多列网格
+                            LazyVGrid(
+                                columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: cols),
+                                alignment: .leading,
+                                spacing: 12
+                            ) {
+                                ForEach(filteredItems) { item in
+                                    DynamicCardView(
+                                        item: item,
+                                        onRequestDelete: canDelete(item) ? { pendingDeleteItem = item } : nil,
+                                        onReposted: { refreshNotice = .info("已转发") }
+                                    )
+                                    .equatable()
+                                }
+                            }
                         }
                     }
                     .id("\(filter.rawValue)-\(selectedUpMid ?? 0)")
@@ -281,7 +300,7 @@ struct DynamicFeedView: View {
         #if os(iOS)
         .background(Color(uiColor: .systemGroupedBackground))
         #endif
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+        .biliOnGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
             guard newWidth >= 100 else { return }
             #if os(iOS)
             // 首次有效宽度立即应用；非活跃期（旋转/分屏过渡）暂存并在回前台时补应用，避免永久丢失
@@ -313,7 +332,6 @@ struct DynamicFeedView: View {
             }
             #endif
         }
-        .feedRefreshable { await refresh() }
         .autoLoadMore { await loadMore() }
     }
 
@@ -390,7 +408,7 @@ struct DynamicFeedView: View {
                 .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
                 .allowsHitTesting(false)
         }
-        .sensoryFeedback(.selection, trigger: selectedUpMid)
+        .biliSensoryFeedback(.selection, trigger: selectedUpMid)
         #else
         .contentCard(cornerRadius: 14)
         #endif
@@ -1352,9 +1370,9 @@ struct DynamicLikeButton: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: liked ? "heart.fill" : "heart")
-                    .contentTransition(.symbolEffect(.replace))
+                    .biliSymbolReplaceTransition()
                 Text(Formatters.count(count))
-                    .contentTransition(.numericText())
+                    .biliNumericTextTransition()
             }
             .font(.caption)
             .monospacedDigit()
@@ -1366,12 +1384,12 @@ struct DynamicLikeButton: View {
         .help(liked ? "取消点赞" : "点赞")
         .accessibilityLabel(liked ? "取消点赞" : "点赞")
         #if os(iOS)
-        .sensoryFeedback(.impact(weight: .light), trigger: liked)
+        .biliSensoryFeedback(.impactLight, trigger: liked)
         #endif
-        .onChange(of: initialLiked) { _, newValue in
+        .biliOnChange(of: initialLiked) { _, newValue in
             if !isBusy { liked = newValue }
         }
-        .onChange(of: initialCount) { _, newValue in
+        .biliOnChange(of: initialCount) { _, newValue in
             if !isBusy { count = newValue }
         }
         .sheet(isPresented: $showLogin) { LoginView() }
@@ -1420,6 +1438,7 @@ extension DynamicItem.ModuleDynamic.Major.Opus {
 /// 单一连续瀑布流布局（无分块断层、无嵌套/并行 LazyVStack）：
 /// 直接按每张卡片的真实测量高度贪心排入当前最短列，带布局缓存避免重复测量，
 /// 既实现全列表零空洞紧凑排列，又保障原生 `UIScrollView` 稳定滚动锚点与丝滑列数缩放动画。
+@available(iOS 16.0, macOS 13.0, *)
 private struct DynamicMasonryLayout: Layout {
     let columnCount: Int
     var spacing: CGFloat = 12

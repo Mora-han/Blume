@@ -29,7 +29,7 @@ struct LoginView: View {
 
     var body: some View {
         #if os(iOS)
-        NavigationStack {
+        BiliModalNavigation {
             VStack(spacing: 0) {
                 Picker("登录方式", selection: $mode) {
                     ForEach(LoginMode.allCases) { item in
@@ -73,7 +73,7 @@ struct LoginView: View {
                 }
             }
         }
-        .onChange(of: mode) { _, newMode in
+        .biliOnChange(of: mode) { _, newMode in
             if newMode == .qr {
                 refresh()
             } else {

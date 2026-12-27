@@ -72,10 +72,6 @@ public struct RootView: View {
     @State private var suggestTask: Task<Void, Never>?
     /// 搜索框的回车监视器：`.searchable` 的 onSubmit 在本机收不到，见安装处的说明。
     @State private var searchKeyMonitor: NSEventMonitor?
-    /// 打开系统设置场景的官方动作（与菜单项「设置…」同一目标）。
-    /// ⌘, 的菜单 keyEquivalent 在本机不分发（键事件能到 App、但菜单动作不触发，
-    /// 实测过），由键盘监视器直接调用它兜底，行为与点菜单完全一致。
-    @Environment(\.openSettings) private var openSettings
     #endif
 
     enum SidebarItem: String, CaseIterable, Identifiable {
@@ -258,33 +254,36 @@ public struct RootView: View {
     /// 覆盖层（不是强调色高亮），图标固定用强调色着色，与 coolapk 一致；
     /// 搜索框用 `.searchable(placement: .sidebar)`，观感与 App Store 一致。
     private var sidebar: some View {
-        VStack(spacing: 0) {
+        let base = VStack(spacing: 0) {
+            if #unavailable(macOS 15.0) {
+                LegacyMacSidebarSearchBar(
+                    text: $searchText,
+                    suggestions: searchSuggestions,
+                    onSubmit: submitSearch,
+                    onPickSuggestion: { word in
+                        searchText = word
+                        submitSearch()
+                    }
+                )
+                .padding(.horizontal, 10)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+            }
             SourceListSidebar(sections: sidebarSections, selection: selection) { item in
                 AppLog.app.debug("[SIDE] onSelect -> \(item.rawValue) cur=\(selection?.rawValue ?? "-")")
                 selection = item
             }
             accountBar
         }
-        .searchable(text: $searchText, placement: .sidebar, prompt: "搜索视频 / UP 主")
-        .onSubmit(of: .search) { submitSearch() }
-        // 系统原生回车提交：有的系统版本在这个位置只发 `.text` 这一路，
-        // 接上它就能少依赖下面那个键盘监视器（两条都走到也只提交一次同样的词）。
-        .onSubmit(of: .text) { submitSearch() }
-        // 输入只出推荐词、不出结果：打完词按回车（或点一条推荐词）才真正搜索。
-        // 回车在本机收不到 `onSubmit(of: .search)`，由 `installSearchKeyMonitor`
-        // 挂的键盘监视器兜住。
         .biliOnChange(of: searchText) { oldValue, value in
             suggestTask?.cancel()
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
                 submittedQuery = ""
                 searchSuggestions = []
-                // 清空关键词就退出搜索页，避免停在一个空结果页上
                 if selection == .search { selection = .home }
                 return
             }
-            // 点推荐词是一次性把整词填进来（系统补全），不是逐字输入：
-            // 长度跳变 ≥ 2 且新词正好是当前推荐词之一，就当成「选了这条推荐词」直接搜。
             let previous = oldValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.count >= previous.count + 2,
                trimmed.hasPrefix(previous),
@@ -292,30 +291,37 @@ public struct RootView: View {
                 submitSearch()
                 return
             }
-            // 推荐词跟输入同步刷新：停顿 250ms 拉一次，慢一拍不打扰输入
             suggestTask = Task {
-                try? await Task.sleep(nanoseconds: 250_000_000)
+                await Task.biliSleep(milliseconds: 250)
                 guard !Task.isCancelled else { return }
                 let words = await SearchSuggestService().suggest(term: trimmed)
                 guard !Task.isCancelled else { return }
                 searchSuggestions = words
             }
         }
-        // 输入框激活时在下方浮出推荐词列表，点一条即以该词搜索（系统统一渲染，
-        // 和 App Store 的搜索框同款交互）
-        .searchSuggestions {
-            ForEach(searchSuggestions, id: \.self) { word in
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                    Text(word)
-                }
-                .searchCompletion(word)
-            }
-        }
         .onAppear {
             installSearchKeyMonitor()
-            // 设备指纹越早备好越好：搜索、评论这些接口的风控都看它
             Task { await APIClient.shared.ensureFingerprint() }
+        }
+
+        return Group {
+            if #available(macOS 15.0, *) {
+                base
+                    .searchable(text: $searchText, placement: .sidebar, prompt: "搜索视频 / UP 主")
+                    .onSubmit(of: .search) { submitSearch() }
+                    .onSubmit(of: .text) { submitSearch() }
+                    .searchSuggestions {
+                        ForEach(searchSuggestions, id: \.self) { word in
+                            HStack(spacing: 6) {
+                                Image(systemName: "magnifyingglass")
+                                Text(word)
+                            }
+                            .searchCompletion(word)
+                        }
+                    }
+            } else {
+                base
+            }
         }
     }
 
@@ -335,7 +341,7 @@ public struct RootView: View {
         guard searchKeyMonitor == nil else { return }
         searchKeyMonitor = NSEventMonitor(context: .local, matching: .keyDown) { event in
             if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, event.characters == "," {
-                openSettings()
+                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
                 return nil
             }
             let isReturn = event.keyCode == 36 || event.keyCode == 76
@@ -740,32 +746,194 @@ private struct TabNavStack: View {
 
 
 #if os(iOS)
-/// iOS 26 原生标签栏：新 `Tab` 语法 + `sidebarAdaptable`（iPad 可一键切换侧边栏）。
+/// iOS / iPadOS 标签栏：iOS 18+ 使用新 `Tab` + `sidebarAdaptable`（iPad 可切侧栏）；
+/// iOS 15–17 统一降级为原生 `TabView` + `.tabItem`。
 private struct RootTabView: View {
     @Binding var selection: RootView.SidebarItem?
     let submittedQuery: String
     let tabStack: (RootView.SidebarItem) -> AnyView
 
     var body: some View {
-        TabView(selection: $selection) {
-            Tab("首页", systemImage: RootView.SidebarItem.home.icon, value: RootView.SidebarItem.home) {
+        if #available(iOS 18.0, *) {
+            TabView(selection: $selection) {
+                Tab("首页", systemImage: RootView.SidebarItem.home.icon, value: RootView.SidebarItem.home) {
+                    tabStack(.home)
+                }
+                Tab("分区", systemImage: RootView.SidebarItem.zones.icon, value: RootView.SidebarItem.zones) {
+                    tabStack(.zones)
+                }
+                Tab("动态", systemImage: RootView.SidebarItem.dynamics.icon, value: RootView.SidebarItem.dynamics) {
+                    tabStack(.dynamics)
+                }
+                Tab("我的", systemImage: RootView.SidebarItem.mine.icon, value: RootView.SidebarItem.mine) {
+                    tabStack(.mine)
+                }
+                Tab("搜索", systemImage: RootView.SidebarItem.search.icon, value: RootView.SidebarItem.search, role: .search) {
+                    tabStack(.search)
+                }
+            }
+            .tabViewStyle(.sidebarAdaptable)
+            .biliSensoryFeedback(.selection, trigger: selection)
+        } else {
+            TabView(selection: $selection) {
                 tabStack(.home)
-            }
-            Tab("分区", systemImage: RootView.SidebarItem.zones.icon, value: RootView.SidebarItem.zones) {
+                    .tabItem { Label("首页", systemImage: RootView.SidebarItem.home.icon) }
+                    .tag(Optional(RootView.SidebarItem.home))
                 tabStack(.zones)
-            }
-            Tab("动态", systemImage: RootView.SidebarItem.dynamics.icon, value: RootView.SidebarItem.dynamics) {
+                    .tabItem { Label("分区", systemImage: RootView.SidebarItem.zones.icon) }
+                    .tag(Optional(RootView.SidebarItem.zones))
                 tabStack(.dynamics)
-            }
-            Tab("我的", systemImage: RootView.SidebarItem.mine.icon, value: RootView.SidebarItem.mine) {
+                    .tabItem { Label("动态", systemImage: RootView.SidebarItem.dynamics.icon) }
+                    .tag(Optional(RootView.SidebarItem.dynamics))
                 tabStack(.mine)
-            }
-            Tab("搜索", systemImage: RootView.SidebarItem.search.icon, value: RootView.SidebarItem.search, role: .search) {
+                    .tabItem { Label("我的", systemImage: RootView.SidebarItem.mine.icon) }
+                    .tag(Optional(RootView.SidebarItem.mine))
                 tabStack(.search)
+                    .tabItem { Label("搜索", systemImage: RootView.SidebarItem.search.icon) }
+                    .tag(Optional(RootView.SidebarItem.search))
+            }
+            .biliSensoryFeedback(.selection, trigger: selection)
+        }
+    }
+}
+#elseif os(macOS)
+/// macOS 13–14 原生侧边栏搜索框（直接桥接 AppKit `NSSearchField` + 推荐词浮层），
+/// 彻底规避旧版 SwiftUI `.searchable(placement: .sidebar)` 搭配 `NSOutlineView` 时
+/// 搜索框消失、无法回车或无法 `⌘F` 聚焦的问题。
+private struct LegacyMacSidebarSearchBar: View {
+    @Binding var text: String
+    let suggestions: [String]
+    let onSubmit: () -> Void
+    let onPickSuggestion: (String) -> Void
+    @State private var isFocused = false
+
+    private var showSuggestions: Bool {
+        isFocused
+            && !suggestions.isEmpty
+            && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        MacNativeSearchField(
+            text: $text,
+            placeholder: "搜索视频 / UP 主",
+            onSubmit: onSubmit,
+            onFocusChange: { isFocused = $0 }
+        )
+        .frame(height: 28)
+        .popover(isPresented: Binding(
+            get: { showSuggestions },
+            set: { if !$0 { isFocused = false } }
+        ), arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(suggestions.prefix(8), id: \.self) { word in
+                    Button {
+                        isFocused = false
+                        onPickSuggestion(word)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text(word)
+                                .font(.callout)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Spacer(minLength: 8)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 6)
+            .frame(minWidth: 190, maxWidth: 260)
+        }
+    }
+}
+
+private struct MacNativeSearchField: NSViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let onSubmit: () -> Void
+    let onFocusChange: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> NSSearchField {
+        let field = NSSearchField()
+        field.placeholderString = placeholder
+        field.sendsWholeSearchString = false
+        field.sendsSearchStringImmediately = false
+        field.delegate = context.coordinator
+        field.target = context.coordinator
+        field.action = #selector(Coordinator.handleAction(_:))
+        field.stringValue = text
+        return field
+    }
+
+    func updateNSView(_ nsView: NSSearchField, context: Context) {
+        context.coordinator.parent = self
+        if nsView.stringValue != text {
+            nsView.stringValue = text
+        }
+    }
+
+    final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var parent: MacNativeSearchField
+
+        init(_ parent: MacNativeSearchField) {
+            self.parent = parent
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            parent.onFocusChange(true)
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            // 延迟一拍关闭浮层，确保点击推荐词 popover 内的按钮时动作先触发
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                guard let self else { return }
+                self.parent.onFocusChange(false)
             }
         }
-        .tabViewStyle(.sidebarAdaptable)
-        .sensoryFeedback(.selection, trigger: selection)
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSSearchField else { return }
+            let next = field.stringValue
+            if parent.text != next {
+                parent.text = next
+            }
+            parent.onFocusChange(true)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                guard !textView.hasMarkedText() else { return false }
+                parent.onFocusChange(false)
+                parent.onSubmit()
+                return true
+            }
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                parent.onFocusChange(false)
+                return false
+            }
+            return false
+        }
+
+        @objc func handleAction(_ sender: NSSearchField) {
+            let value = sender.stringValue
+            if parent.text != value {
+                parent.text = value
+            }
+            if value.isEmpty {
+                parent.onFocusChange(false)
+            }
+        }
     }
 }
 #endif

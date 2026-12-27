@@ -549,7 +549,11 @@ final class DanmakuPlayerView: NSView {
         danmakuView?.beginSizeTransition(target: targetRect.size)
 
         fsWin.makeKeyAndOrderFront(nil)
-        NSApp.activate()
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
         ensureKeyMonitor()
 
         NSAnimationContext.runAnimationGroup { ctx in
@@ -644,7 +648,11 @@ extension DanmakuPlayerView: AVPictureInPictureControllerDelegate {
                 targetWindow.deminiaturize(nil)
             }
             targetWindow.makeKeyAndOrderFront(nil)
-            NSApp.activate()
+            if #available(macOS 14.0, *) {
+                NSApp.activate()
+            } else {
+                NSApp.activate(ignoringOtherApps: true)
+            }
             targetWindow.contentView?.layoutSubtreeIfNeeded()
             self.stageView.layoutSubtreeIfNeeded()
             self.videoLayerView.layoutSubtreeIfNeeded()

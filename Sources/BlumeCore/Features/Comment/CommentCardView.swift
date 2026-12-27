@@ -284,7 +284,7 @@ private struct CommentPicturePreviewSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
+        BiliModalNavigation {
             ZStack {
                 Color.black.ignoresSafeArea()
                 RemoteImage(url: url, variant: .keepAspect, contentMode: .fit)
@@ -395,13 +395,13 @@ struct CommentLikeButton: View {
         .help(isLiked ? "取消点赞" : "点赞")
         .accessibilityLabel(isLiked ? "取消点赞评论" : "点赞评论")
         #if os(iOS)
-        .sensoryFeedback(.impact(weight: .light), trigger: isLiked)
+        .biliSensoryFeedback(.impactLight, trigger: isLiked)
         #endif
         .opacity(isBusy ? 0.5 : 1)
-        .onChange(of: liked) { _, newValue in
+        .biliOnChange(of: liked) { _, newValue in
             if !isBusy { isLiked = newValue }
         }
-        .onChange(of: likeCount) { _, newValue in
+        .biliOnChange(of: likeCount) { _, newValue in
             if !isBusy { count = newValue }
         }
         .sheet(isPresented: $showLogin) { LoginView() }

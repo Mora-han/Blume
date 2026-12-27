@@ -49,9 +49,10 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+MIN_IOS="15.0"
 case "$SDK_KIND" in
-  iphoneos)        TRIPLE="arm64-apple-ios26.0";            SDK_NAME="iphoneos" ;;
-  iphonesimulator) TRIPLE="arm64-apple-ios26.0-simulator";  SDK_NAME="iphonesimulator" ;;
+  iphoneos)        TRIPLE="arm64-apple-ios${MIN_IOS}";            SDK_NAME="iphoneos";        LD_PLATFORM="ios" ;;
+  iphonesimulator) TRIPLE="arm64-apple-ios${MIN_IOS}-simulator";  SDK_NAME="iphonesimulator"; LD_PLATFORM="ios-simulator" ;;
 esac
 
 # 生成构建信息（版本号单点来源：version.txt，与 macOS 侧共用同一份）
@@ -65,17 +66,23 @@ public enum BuildInfo {
 SWIFT
 
 SDKROOT_PATH="$(xcrun --sdk "$SDK_NAME" --show-sdk-path)"
-echo "Using SDK: $SDKROOT_PATH ($TRIPLE)"
+# 显式传入 -platform_version：Swift 6.4 的 swiftbuild 后端会把 LC_BUILD_VERSION.sdk
+# 错写成 minos（15.0），导致 iOS 26/27 将本 App 判定为 iOS 15 世代老应用而回退旧 UI。
+SDK_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["Version"])' "$SDKROOT_PATH/SDKSettings.json" 2>/dev/null || xcrun --sdk "$SDK_NAME" --show-sdk-version)"
+LINKER_FLAGS=(-Xlinker -platform_version -Xlinker "$LD_PLATFORM" -Xlinker "$MIN_IOS" -Xlinker "$SDK_VERSION")
+echo "Using SDK: $SDKROOT_PATH ($TRIPLE, minos=$MIN_IOS, sdk=$SDK_VERSION)"
 
 # 注意：不要 export SDKROOT —— SwiftPM 连 manifest 都会用它编译，会被 iOS SDK 带偏。
 swift build -c "$CONFIG" \
   --disable-automatic-resolution --disable-sandbox \
   --triple "$TRIPLE" --sdk "$SDKROOT_PATH" \
+  "${LINKER_FLAGS[@]}" \
   --product "$PRODUCT"
 
 BIN_PATH="$(swift build -c "$CONFIG" \
   --disable-automatic-resolution --disable-sandbox \
   --triple "$TRIPLE" --sdk "$SDKROOT_PATH" \
+  "${LINKER_FLAGS[@]}" \
   --show-bin-path)/$PRODUCT"
 
 if [ ! -x "$BIN_PATH" ]; then
@@ -151,9 +158,17 @@ fi
 # ---- 图标 + 启动屏资源：图标沿用 macOS 的 Icon Composer 资源，actool 直接出 iOS 尺寸与
 # ---- CFBundleIcons；启动屏的命名色与图案在同一趟里编进同一个 Assets.car ----
 ICON_BUILD_DIR="$(mktemp -d)"
+# 校验 linked SDK 版本，防止回归到 swiftbuild 把 sdk 错写成 minos 的问题。
+MACHO_VER="$(otool -l "$APP_DIR/$APP_NAME" | awk '/LC_BUILD_VERSION/{f=1} f&&/minos /{m=$2} f&&/sdk /{s=$2; print m"/"s; exit}')"
+echo "LC_BUILD_VERSION (minos/sdk): $MACHO_VER"
+if [ "$MACHO_VER" != "$MIN_IOS/$SDK_VERSION" ]; then
+  echo "错误：期望 LC_BUILD_VERSION=$MIN_IOS/$SDK_VERSION，实际为 $MACHO_VER" >&2
+  exit 1
+fi
+
 "$ACTOOL" --compile "$ICON_BUILD_DIR" \
   --platform "$SDK_NAME" \
-  --minimum-deployment-target 26.0 \
+  --minimum-deployment-target "$MIN_IOS" \
   --app-icon "$ICON_NAME" \
   --output-partial-info-plist "$ICON_BUILD_DIR/partial.plist" \
   "$ICON_SOURCE" \
@@ -182,8 +197,8 @@ cp "$SPLASH_ART" "$APP_DIR/"
 # 否则侧载装的版本和 Xcode 真机调试的版本会被当成两个不同的 App。
 BUNDLE_ID="${BUNDLE_ID:-com.mora.Blume}"
 
-python3 - "$APP_DIR/Info.plist" "$ICON_PLIST" "$VERSION" "$BUILD" "$BUNDLE_ID" "$APP_NAME" <<'PY'
-import plistlib, sys
+MIN_IOS="$MIN_IOS" python3 - "$APP_DIR/Info.plist" "$ICON_PLIST" "$VERSION" "$BUILD" "$BUNDLE_ID" "$APP_NAME" <<'PY'
+import os, plistlib, sys
 
 out_path, icon_plist_path, version, build, bundle_id, app_name = sys.argv[1:7]
 with open(icon_plist_path, "rb") as f:
@@ -201,7 +216,7 @@ plist = {
     "CFBundleVersion": build,
     "CFBundleInfoDictionaryVersion": "6.0",
     "LSRequiresIPhoneOS": True,
-    "MinimumOSVersion": "26.0",
+    "MinimumOSVersion": os.environ["MIN_IOS"],
     # 1=iPhone、2=iPad（MeloX 同款 1,2）
     "UIDeviceFamily": [1, 2],
     # 启动屏：这个键必须存在，否则会跑在兼容模式（iPhone 应用放大模式）下。

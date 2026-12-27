@@ -644,8 +644,8 @@ struct VideoDetailView: View {
         .frame(width: 18)
         .frame(maxHeight: .infinity)
         .contentShape(Rectangle().inset(by: -4))
-        .sensoryFeedback(.selection, trigger: isDraggingSplitDivider)
-        .sensoryFeedback(.impact(flexibility: .rigid, intensity: 0.5), trigger: splitBoundHitCount)
+        .biliSensoryFeedback(.selection, trigger: isDraggingSplitDivider)
+        .biliSensoryFeedback(.impactRigid, trigger: splitBoundHitCount)
         #else
         .frame(width: 12)
         .frame(maxHeight: .infinity)
@@ -828,7 +828,7 @@ struct VideoDetailView: View {
                 .padding(.top, 14)
                 .padding(.bottom, 12)
                 #if os(iOS)
-                .sensoryFeedback(.selection, trigger: portraitTab)
+                .biliSensoryFeedback(.selection, trigger: portraitTab)
                 #endif
 
                 Divider().opacity(0.45)
@@ -879,7 +879,7 @@ struct VideoDetailView: View {
             }
         }
         #if os(iOS)
-        .sensoryFeedback(.selection, trigger: inspectorUpMid)
+        .biliSensoryFeedback(.selection, trigger: inspectorUpMid)
         .background(Color(uiColor: .secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay {
@@ -927,7 +927,7 @@ struct VideoDetailView: View {
                     .pickerStyle(.segmented)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .sensoryFeedback(.selection, trigger: portraitTab)
+                    .biliSensoryFeedback(.selection, trigger: portraitTab)
 
                     Divider()
 

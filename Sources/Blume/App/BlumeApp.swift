@@ -55,10 +55,17 @@ struct BlumeApp: App {
             // 显式声明应用菜单的「设置…」项（官方 SettingsLink 打开上面的场景），
             // 保证菜单项与 ⌘, 一定存在、位置符合 macOS 惯例（关于之后、退出之前）。
             CommandGroup(replacing: .appSettings) {
-                SettingsLink {
-                    Text("设置…")
+                if #available(macOS 14.0, *) {
+                    SettingsLink {
+                        Text("设置…")
+                    }
+                    .keyboardShortcut(",")
+                } else {
+                    Button("设置…") {
+                        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+                    }
+                    .keyboardShortcut(",")
                 }
-                .keyboardShortcut(",")
             }
         }
 

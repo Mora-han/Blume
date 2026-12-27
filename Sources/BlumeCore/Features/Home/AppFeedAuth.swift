@@ -287,7 +287,7 @@ struct AppFeedAuthView: View {
     private static let ciContext = CIContext()
 
     var body: some View {
-        NavigationStack {
+        BiliModalNavigation {
             VStack(spacing: 18) {
                 Text("授权 App 端推荐")
                     .font(.title3.bold())
@@ -374,7 +374,7 @@ struct AppFeedAuthView: View {
 
                 var transientFailures = 0
                 while !Task.isCancelled {
-                    try await Task.sleep(for: .seconds(2))
+                    await Task.biliSleep(seconds: 2)
                     guard !Task.isCancelled else { return }
                     let result: AppFeedAuthStore.PollResult
                     do {

@@ -119,8 +119,8 @@ struct LikeChargeButton: View {
             }
         )
         #if os(iOS)
-        .sensoryFeedback(.impact(weight: .light), trigger: liked)
-        .sensoryFeedback(.success, trigger: chargedPulse)
+        .biliSensoryFeedback(.impactLight, trigger: liked)
+        .biliSensoryFeedback(.success, trigger: chargedPulse)
         #endif
         .onHover { hovering in
             AppPlatform.setPointingHandCursor(hovering)
@@ -241,7 +241,7 @@ struct DanmakuComposerSheet: View {
     ]
 
     var body: some View {
-        NavigationStack {
+        BiliModalNavigation {
             Form {
                 Section("弹幕内容") {
                     TextField("发一条友善的弹幕…", text: $text)
@@ -290,7 +290,7 @@ struct DanmakuComposerSheet: View {
             .navigationTitle("发弹幕 · \(Formatters.duration(Int(max(progressSeconds, 0))))")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            .sensoryFeedback(.selection, trigger: colorHex)
+            .biliSensoryFeedback(.selection, trigger: colorHex)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -300,13 +300,13 @@ struct DanmakuComposerSheet: View {
                     Button("发送") {
                         Task { await send() }
                     }
-                    .fontWeight(.semibold)
+                    .biliFontWeight(.semibold)
                     .disabled(isSending || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
         #if os(iOS)
-        .presentationDetents([.medium])
+        .biliMediumSheetDetent()
         #else
         .frame(minWidth: 380, minHeight: 280)
         #endif

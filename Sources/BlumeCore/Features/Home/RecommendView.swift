@@ -64,7 +64,9 @@ struct RecommendView: View {
     }
 
     var body: some View {
-        ScrollView {
+        BiliRefreshableScrollView {
+            await refresh()
+        } content: {
             VStack(spacing: 0) {
                 if currentSource == .app && !appAuth.isAuthorized {
                     HStack(spacing: 10) {
@@ -169,7 +171,6 @@ struct RecommendView: View {
         .navigationTitle("推荐")
         #endif
         .autoLoadMore { await loadMore() }
-        .feedRefreshable { await refresh() }
         #if os(macOS)
         // 独立刷新按钮只留 macOS（没有下拉手势）；iOS 用下拉刷新（feedRefreshable），
         // 右上角让位给统一的搜索/头像（见 RootTopBar）。

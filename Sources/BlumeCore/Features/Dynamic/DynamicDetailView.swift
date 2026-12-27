@@ -56,10 +56,10 @@ struct DynamicDetailView: View {
         // iOS 15 默认会按大标题排版，标题区吃掉近百 pt；压成 inline
         .modifier(InlineNavTitle())
         .toolbar {
-            if let item, session.loggedIn,
-               let myMid = session.user?.mid, myMid > 0,
-               item.modules.moduleAuthor?.mid == myMid {
-                ToolbarItem {
+            ToolbarItem {
+                if let item, session.loggedIn,
+                   let myMid = session.user?.mid, myMid > 0,
+                   item.modules.moduleAuthor?.mid == myMid {
                     Button(role: .destructive) {
                         showDeleteConfirm = true
                     } label: {
@@ -284,7 +284,7 @@ struct DynamicDetailView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(maxWidth: 144)
-                .onChange(of: commentSort) { _, _ in
+                .biliOnChange(of: commentSort) { _, _ in
                     Task { await loadFirstComments() }
                 }
             }
@@ -422,10 +422,10 @@ struct DynamicDetailView: View {
                 .padding(.top, 6)
             }
             HStack(spacing: 8) {
-                TextField(replyTarget == nil ? "发一条友善的评论…" : "输入回复内容…",
-                          text: $commentDraft,
-                          axis: .vertical)
-                    .lineLimit(1...4)
+                BiliCommentTextField(
+                    placeholder: replyTarget == nil ? "发一条友善的评论…" : "输入回复内容…",
+                    text: $commentDraft
+                )
                     .textFieldStyle(.plain)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)

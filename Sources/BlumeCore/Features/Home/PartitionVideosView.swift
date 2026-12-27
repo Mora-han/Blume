@@ -43,7 +43,9 @@ struct PartitionVideosView: View {
     }
 
     var body: some View {
-        ScrollView {
+        BiliRefreshableScrollView {
+            await refresh()
+        } content: {
             VStack(alignment: .leading, spacing: 14) {
                 if zone.id != 0 {
                     HStack(spacing: 10) {
@@ -171,7 +173,6 @@ struct PartitionVideosView: View {
         // iOS 15 默认会按大标题排版，标题区吃掉近百 pt；压成 inline
         .modifier(InlineNavTitle())
         .autoLoadMore { await loadMore() }
-        .feedRefreshable { await refresh() }
         .refreshNoticeOverlay($refreshNotice)
         .biliOnChange(of: window) { _, _ in
             videos = []
